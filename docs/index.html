@@ -20,6 +20,9 @@
   <nav class="nav" aria-label="Sections">
     <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
   </nav>
+  <a class="builtOn" href="https://stellar.org" target="_blank" rel="noopener" aria-label="Built on Stellar">
+    <span>Built on</span><img src="assets/stellar-logo.png" alt="Stellar" width="96" height="30">
+  </a>
   <span class="modePill"><span class="pulse"></span><span id="net">connecting…</span></span>
 </header>
 
@@ -130,19 +133,40 @@
     <div id="acctOut" aria-live="polite"></div>
   </section>
 
+  <!-- SOROBAN RPC + OFFICIAL DOCS -->
+  <section class="card" id="rpcSection">
+    <div class="cardHead"><div><p class="step">Official rails</p><h2>Soroban RPC · live USDC contract events <span class="dim">testnet</span></h2></div>
+    <span class="chip" id="rpcChip">connecting…</span></div>
+    <p class="hint">Read live from the official Stellar RPC endpoint (<code>soroban-testnet.stellar.org</code>) with <code>getLatestLedger</code> + <code>getEvents</code> filtered to the testnet USDC SEP-41 contract, decoded with the official Stellar SDK. This is the contract-event layer Horizon cannot see.</p>
+    <div id="rpcOut" aria-live="polite"><div class="skeleton">Asking Soroban RPC…</div></div>
+    <div class="docsGrid">
+      <a href="https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations" target="_blank" rel="noopener"><b>Operations list</b><span>payment · path payment · claimable balance · invoke — the classifier shapes</span></a>
+      <a href="https://developers.stellar.org/docs/data/apis/horizon" target="_blank" rel="noopener"><b>Horizon API</b><span>live mainnet operation scan + testnet account lookup</span></a>
+      <a href="https://developers.stellar.org/docs/data/apis/rpc" target="_blank" rel="noopener"><b>Stellar RPC</b><span>getEvents · getLatestLedger · contract events above</span></a>
+      <a href="https://developers.stellar.org/docs/build/agentic-payments/x402" target="_blank" rel="noopener"><b>x402 on Stellar</b><span>exact scheme · PAYMENT-REQUIRED header · SEP-41 USDC</span></a>
+      <a href="https://developers.stellar.org/docs/build/agentic-payments/x402/built-on-stellar" target="_blank" rel="noopener"><b>x402 facilitator</b><span>Built on Stellar facilitator · sponsored fees · testnet</span></a>
+      <a href="https://developers.stellar.org/docs/tools/sdks/client-sdks" target="_blank" rel="noopener"><b>Stellar SDK</b><span>@stellar/stellar-sdk builds, signs and submits testnet settlement</span></a>
+    </div>
+  </section>
+
   <section class="honest">
     <h2>Live vs simulated — honestly labelled</h2>
     <div class="honestGrid">
       <div><h3><span class="dot live"></span>Live</h3><p>Horizon mainnet scan, testnet ledger + account lookup, and the anchored settlement proof above. With the local server + key, allowed payments settle for real on testnet.</p></div>
       <div><h3><span class="dot heur"></span>Heuristic</h3><p>Agent-payment scoring. Horizon has no x402 label, so rows carry score + reasons, never a certainty claim.</p></div>
-      <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Catalog prices are USDC list prices; on-chain settlement asset is native XLM so judges verify without a trustline.</p></div>
+      <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Catalog prices are USDC list prices and the 402 terms name the testnet USDC SEP-41 contract; the anchored settlement proof is native XLM, facilitator verification needs an API key and is not claimed here.</p></div>
     </div>
   </section>
 </main>
 
 <footer>
-  <span class="mark small" aria-hidden="true"><span class="core"></span><span class="ring r1"></span></span>
-  Built for <strong>Stellar Hacks: Full Orbit</strong> by <strong>@stellarlumens29</strong> · Horizon reads are live · Allowed payments settle on Stellar testnet with a local key · Proof is verifiable on-chain
+  <div class="footerBrand">
+    <span>Built on</span>
+    <span class="stellarLogoPill"><img src="assets/stellar-logo.png" alt="Stellar" width="128" height="40"></span>
+    <span>for <strong>Stellar Hacks: Full Orbit</strong> by <strong>@stellarlumens29</strong></span>
+  </div>
+  <p>Horizon reads are live · Allowed payments settle on Stellar testnet with a local key · Proof is verifiable on-chain</p>
+  <p class="trademark">“Stellar” is a trademark of the Stellar Development Foundation. All rights reserved. This is independent software, not affiliated with, sponsored or endorsed by the Stellar Development Foundation.</p>
 </footer>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>

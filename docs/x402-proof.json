@@ -1,0 +1,20 @@
+{
+  "network": "stellar:testnet",
+  "endpoint": "https://stellar.org/x402-demo/api/protected/testnet",
+  "scheme": "exact",
+  "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "amountBaseUnits": "100000",
+  "amountUsdc": 0.01,
+  "payTo": "GCHEI4PQEFJOA27MNZRPQNLGURS6KASW76X5UZCUZIXCOJLKXYCXOR2W",
+  "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "httpStatus": 200,
+  "txHash": "631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
+  "explorer": "https://stellar.expert/explorer/testnet/tx/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
+  "settlement": {
+    "success": true,
+    "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+    "transaction": "631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
+    "network": "stellar:testnet"
+  },
+  "at": "2026-12-18T11:40:14.737Z"
+}

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, evaluate, receiptHash } from './src/policy.js';
 import { classifyOp, aggregate } from './src/classify.js';
 import { loadKeys, settleReceipt, PROOF_FILE } from './src/settle.js';
+import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/stellar.js';
+import { rpcUsdcEvents } from './src/rpc.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 let policy = { ...DEFAULT_POLICY };
@@ -25,7 +27,7 @@ const spent = () => ledger
 
 function send(res, code, obj, type = 'application/json') {
   res.writeHead(code, { 'content-type': type });
-  res.end(type === 'application/json' ? JSON.stringify(obj) : obj);
+  res.end(type === 'application/json' && !Buffer.isBuffer(obj) ? JSON.stringify(obj) : obj);
 }
 async function body(req) {
   let d = '';
@@ -70,24 +72,30 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { policy });
   }
 
-  // x402-style paid endpoint: without payment proof it answers 402 with the
-  // payment requirements an agent (or facilitator) needs to settle.
+  // x402 paid endpoint (v2, exact scheme, Stellar testnet USDC) following
+  // the official Stellar x402 docs: terms travel base64 in the
+  // PAYMENT-REQUIRED header. A PAYMENT-SIGNATURE retry is acknowledged but
+  // NOT facilitator-verified here — that needs the Built on Stellar
+  // facilitator API key; Orbit Guard settlement proof is the testnet tx.
   if (u.pathname.startsWith('/api/paid/')) {
     const item = catalog.find((x) => x.id === u.pathname.split('/').pop());
     if (!item) return send(res, 404, { error: 'unknown api' });
-    if (req.headers['x-payment']) return send(res, 200, { result: item.result, paid: true });
-    return send(res, 402, {
-      x402Version: 1,
-      error: 'Payment Required',
-      accepts: [{
-        scheme: 'exact', network: 'stellar:testnet',
-        maxAmountRequired: String(Math.round(item.amountUsdc * 1e7)),
-        asset: 'native XLM (testnet demo settlement)',
-        payTo: loadKeys()?.merchant.publicKey || 'run npm run settle to create the merchant account',
-        resource: u.pathname, description: item.label,
-      }],
+    if (req.headers['payment-signature'] || req.headers['x-payment']) {
+      return send(res, 200, { result: item.result, paid: 'signature presented (not facilitator-verified in this demo server)' });
+    }
+    const terms = paymentRequired({
+      resource: u.pathname, description: item.label, amountUsdc: item.amountUsdc,
+      payTo: loadKeys()?.merchant.publicKey || 'run npm run settle to create the merchant account',
     });
+    res.writeHead(402, { 'content-type': 'application/json', 'PAYMENT-REQUIRED': paymentRequiredHeader(terms) });
+    return res.end(JSON.stringify({}));
   }
+
+  if (u.pathname === '/api/rpc/events') {
+    try { return send(res, 200, await rpcUsdcEvents()); }
+    catch (e) { return send(res, 200, { live: false, error: String(e).slice(0, 200) }); }
+  }
+  if (u.pathname === '/api/docs') return send(res, 200, { docs: DOCS, testnet: TESTNET });
 
   if (u.pathname === '/api/agent/run' && req.method === 'POST') {
     const { id } = await body(req);
@@ -158,8 +166,9 @@ const server = http.createServer(async (req, res) => {
   const file = u.pathname === '/' ? 'public/index.html' : 'public' + u.pathname;
   const fp = path.join(root, file);
   if (fp.startsWith(path.join(root, 'public')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
-    const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json' };
-    return send(res, 200, fs.readFileSync(fp, 'utf8'), types[path.extname(fp)] || 'text/plain');
+    const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+    const type = types[path.extname(fp)] || 'text/plain';
+    return send(res, 200, type.startsWith('image/') ? fs.readFileSync(fp) : fs.readFileSync(fp, 'utf8'), type);
   }
   return send(res, 404, { error: 'not found' });
 });

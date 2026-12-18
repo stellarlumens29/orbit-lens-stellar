@@ -1,13 +1,13 @@
 {
   "network": "stellar:testnet",
   "label": "Weather nowcast",
-  "receipt": "33329be4",
-  "memo": "orbitlens:33329be4",
+  "receipt": "3290a65e",
+  "memo": "orbitlens:3290a65e",
   "amountXlm": "0.05",
   "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
   "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
-  "txHash": "de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf",
-  "ledger": 6311726,
-  "explorer": "https://stellar.expert/explorer/testnet/tx/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf",
-  "settledAt": "2026-12-18T08:24:44.972Z"
+  "txHash": "68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
+  "ledger": 6313532,
+  "explorer": "https://stellar.expert/explorer/testnet/tx/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
+  "settledAt": "2026-12-18T10:55:15.205Z"
 }

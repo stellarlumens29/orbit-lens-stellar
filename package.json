@@ -4,12 +4,16 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node test/run.mjs",
-    "settle": "node scripts/settle.mjs"
+    "settle": "node scripts/settle.mjs",
+    "usdc": "node scripts/usdc-testnet.mjs",
+    "x402-pay": "node scripts/x402-pay-demo.mjs"
   },
   "type": "module",
   "version": "1.0.0",
   "dependencies": {
-    "@stellar/stellar-sdk": "17.5.0"
+    "@stellar/stellar-sdk": "17.5.0",
+    "@x402/fetch": "^2.34.0",
+    "@x402/stellar": "^2.34.0"
   },
   "description": "Agent payments observatory + policy firewall for Stellar x402/MPP, with real testnet settlement proof",
   "license": "MIT"

@@ -32,17 +32,25 @@ function evaluate(policy, spentToday, req) {
 function receiptHash(r) { let h = 2166136261; const s = JSON.stringify(r); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, '0'); }
 function classifyOp(op) {
   const reasons = []; let score = 0;
-  const changes = op.asset_balance_changes || [];
   const STABLES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
-  const usdc = changes.filter((c) => STABLES.includes((c.asset_code || '').toUpperCase()));
-  if (op.type === 'payment' && STABLES.includes((op.asset_code || '').toUpperCase())) usdc.push({ asset_code: op.asset_code, amount: op.amount });
-  if (op.type === 'invoke_host_function') { score += 2; reasons.push('Soroban invoke (SAC transfer shape)'); }
-  if (usdc.length) { score += 3; reasons.push('stablecoin balance change'); }
-  const amounts = usdc.map((c) => Math.abs(parseFloat(c.amount || '0'))).filter(Boolean);
+  const isStable = (c) => STABLES.includes((c || '').toUpperCase());
+  const classic = [];
+  if (op.type === 'payment' && isStable(op.asset_code)) classic.push(op.amount);
+  if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
+    if (isStable(op.asset_code)) classic.push(op.amount);
+    if (isStable(op.source_asset_code)) classic.push(op.source_amount);
+    if (classic.length) { score += 1; reasons.push('path payment into stablecoin'); }
+  }
+  if (op.type === 'create_claimable_balance' && isStable((op.asset || '').split(':')[0])) { classic.push(op.amount); score += 1; reasons.push('claimable balance created in stablecoin'); }
+  if (op.type === 'claim_claimable_balance') { score += 1; reasons.push('claimable balance claimed'); }
+  if (op.type === 'invoke_host_function') { score += 2; reasons.push('Soroban invoke (SEP-41 transfer shape)'); }
+  const amounts = [...(op.asset_balance_changes || []).filter((c) => isStable(c.asset_code)).map((c) => c.amount), ...classic]
+    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
+  if (amounts.length) { score += 3; reasons.push('stablecoin balance change'); }
   const amt = amounts.length ? Math.max(...amounts) : 0;
   if (amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
   else if (amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
-  if (op.type === 'payment' && usdc.length) { score += 1; reasons.push('classic USDC payment'); }
+  if (op.type === 'payment' && amounts.length) { score += 1; reasons.push('classic stablecoin payment'); }
   const label = score >= 6 ? 'LIKELY_AGENT_PAYMENT' : score >= 4 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
   return { score, label, reasons, amountUsdc: amt || null };
 }
@@ -82,7 +90,12 @@ async function loadProof() {
         <div>Agent wallet<code>${esc(p.agent)}</code></div>
         <div>Merchant wallet<code>${esc(p.merchant)}</code></div>
       </div>
-      <p class="hint" style="margin:12px 0 0">Settled ${esc(fmtTime(p.settledAt))} on ${esc(p.network)} · receipt hash <b>${esc(p.receipt)}</b> is anchored in the transaction memo, so the policy decision and the payment prove each other.</p>`;
+      <p class="hint" style="margin:12px 0 0">Settled ${esc(fmtTime(p.settledAt))} on ${esc(p.network)} · receipt hash <b>${esc(p.receipt)}</b> is anchored in the transaction memo, so the policy decision and the payment prove each other.</p>
+      <div id="x402Proof"></div>`;
+    fetch('x402-proof.json').then((r) => r.json()).then((x) => {
+      const el = $('x402Proof'); if (!el || !x.txHash) return;
+      el.innerHTML = `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
+    }).catch(() => {});
   } catch {
     $('proof').innerHTML = '<div class="empty">No settlement proof yet. Run <code>npm run settle</code> locally to anchor one.</div>';
   }
@@ -348,4 +361,34 @@ $('tour').onclick = async () => {
   }
 };
 
-load().then(() => scan());
+
+// --- Soroban RPC live USDC contract events (official testnet endpoint) ---
+async function loadRpc() {
+  const out = $('rpcOut'); if (!out) return;
+  try {
+    let j;
+    if (SERVER) { j = await (await fetch('/api/rpc/events')).json(); if (!j.live) throw new Error(j.error || 'rpc unavailable'); }
+    else {
+      const call = async (method, params = {}) => {
+        const r = await fetch('https://soroban-testnet.stellar.org', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+        const b = await r.json(); if (b.error) throw new Error(b.error.message); return b.result;
+      };
+      const latest = await call('getLatestLedger');
+      const res = await call('getEvents', { startLedger: Math.max(1, latest.sequence - 2000), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 8 } });
+      j = { live: true, latestLedger: latest.sequence, protocolVersion: latest.protocolVersion, events: (res.events || []).map((ev) => ({ ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, event: 'transfer' })) };
+    }
+    $('rpcChip').textContent = 'LIVE · ledger #' + Number(j.latestLedger).toLocaleString();
+    $('rpcChip').className = 'chip ok';
+    out.innerHTML = `<p class="rpcMeta">Latest testnet ledger <b>#${esc(Number(j.latestLedger).toLocaleString())}</b> · protocol ${esc(j.protocolVersion)} · ${j.events.length} recent USDC contract events decoded</p>` +
+      (j.events.length ? j.events.map((e) => `<div class="rpcRow">
+        <div class="rpcAmt">${e.amountUsdc != null ? money(e.amountUsdc) : 'USDC'}</div>
+        <div class="rpcMain"><b style="color:var(--text)">${esc(e.event || 'transfer')}</b> on the testnet USDC SEP-41 contract${e.from ? `<br>from <code>${esc(e.from)}</code>` : ''}${e.to ? `<br>to <code>${esc(e.to)}</code>` : ''}</div>
+        <div class="rpcSide">ledger ${esc(e.ledger)}<br>${esc(fmtTime(e.at))}<br><a href="https://stellar.expert/explorer/testnet/tx/${esc(e.txHash)}" target="_blank" rel="noopener">tx ${esc(shortTx(e.txHash))} ↗</a></div>
+      </div>`).join('') : '<div class="empty">No USDC contract events in the lookback window — RPC answered, the window was quiet.</div>');
+  } catch (e) {
+    $('rpcChip').textContent = 'RPC offline';
+    out.innerHTML = `<div class="errorBox"><strong>Soroban RPC read failed.</strong> ${esc(e.message || e)} — Horizon scan above is unaffected.</div>`;
+  }
+}
+
+load().then(() => { scan(); loadRpc(); });

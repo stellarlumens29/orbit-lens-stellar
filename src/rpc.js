@@ -1,0 +1,50 @@
+// Live Soroban RPC reads (official testnet endpoint, JSON-RPC 2.0):
+// getLatestLedger + getEvents filtered to the testnet USDC SEP-41 contract,
+// decoding transfer topics/amounts with the official Stellar SDK XDR types.
+// Docs: https://developers.stellar.org/docs/data/apis/rpc
+import { TESTNET } from './stellar.js';
+
+async function rpcCall(method, params = {}) {
+  const r = await fetch(TESTNET.rpc, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const j = await r.json();
+  if (j.error) throw new Error(`${method}: ${j.error.message || JSON.stringify(j.error)}`);
+  return j.result;
+}
+
+function decodeEvent(SDK, ev) {
+  const out = { ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, contractId: ev.contractId };
+  try {
+    const topics = (ev.topic || []).map((t) => SDK.scValToNative(SDK.xdr.ScVal.fromXDR(t, 'base64')));
+    out.event = String(topics[0] ?? 'contract');
+    if (topics[1]) out.from = String(topics[1]);
+    if (topics[2]) out.to = String(topics[2]);
+    const value = SDK.scValToNative(SDK.xdr.ScVal.fromXDR(ev.value, 'base64'));
+    if (typeof value === 'bigint' || typeof value === 'number') {
+      out.amountUsdc = Number(value) / 10 ** TESTNET.usdcDecimals;
+    }
+  } catch { out.event = 'contract event (undecoded)'; }
+  return out;
+}
+
+export async function rpcUsdcEvents({ lookbackLedgers = 2000, limit = 8 } = {}) {
+  const SDK = await import('@stellar/stellar-sdk');
+  const latest = await rpcCall('getLatestLedger');
+  const res = await rpcCall('getEvents', {
+    startLedger: Math.max(1, latest.sequence - lookbackLedgers),
+    filters: [{ type: 'contract', contractIds: [TESTNET.usdcContract] }],
+    pagination: { limit },
+  });
+  return {
+    live: true,
+    network: TESTNET.network,
+    rpc: TESTNET.rpc,
+    latestLedger: latest.sequence,
+    protocolVersion: latest.protocolVersion,
+    contract: TESTNET.usdcContract,
+    events: (res.events || []).map((ev) => decodeEvent(SDK, ev)),
+  };
+}
