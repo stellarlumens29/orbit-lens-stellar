@@ -27,10 +27,13 @@ decision and the on-chain payment verify each other. A paid endpoint demo
 (GET /api/paid/weather) answers a real HTTP 402 with x402-style payment
 requirements.
 
-Honest scope: catalog list prices are denominated in USDC; the on-chain
-testnet settlement asset is native XLM (0.05 XLM per allowed call) so judges
-can verify without a trustline. Facilitator-mediated USDC settlement and a
-persistent indexer are next steps, labelled as such in the README.
+Official Stellar rails: Horizon operation shapes drive the classifier, Soroban
+RPC streams live USDC SEP-41 contract events, and the paid endpoint answers
+x402 v2 exact-scheme Payment Required. Real testnet USDC settlement is proven:
+trustlines, a 1 USDC path payment, and a 0.01 USDC x402 demo payment settled
+through the facilitator (tx 631c28ae, ledger 6314071). Honest scope: our own
+server does not yet verify incoming facilitator payments (needs facilitator API
+key) and there is no persistent indexer yet, labelled as such in the README.
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
@@ -45,6 +48,9 @@ persistent indexer are next steps, labelled as such in the README.
   successful, ledger 6311726, memo orbitlens:33329be4
 - Earlier anchor tx: 4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1
   ledger 6311715, memo orbitlens:7159240a
+- x402 USDC settled tx: 631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d
+  https://horizon-testnet.stellar.org/transactions/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d
+  successful, ledger 6314071, invoke_host_function (0.01 USDC testnet)
 - Agent: GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6
 - Merchant: GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL
 
