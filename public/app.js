@@ -84,7 +84,7 @@ async function loadProof() {
       </div>
       <div class="txLine"><code>${esc(p.txHash)}</code>
         <button class="copyBtn" onclick="copyText('${esc(p.txHash)}','Tx hash')">Copy tx</button>
-        <a class="btn small green" href="${esc(p.explorer)}" target="_blank" rel="noopener">Verify on explorer ↗</a>
+        <a class="btn small green" href="${esc(p.explorer)}" target="_blank" rel="noopener">Verify on testnet explorer ↗</a>
       </div>
       <div class="addrGrid">
         <div>Agent wallet<code>${esc(p.agent)}</code></div>
@@ -328,7 +328,7 @@ async function scan() {
               <div class="reasons">${r.reasons.map((x) => `<span class="reason">${esc(x)}</span>`).join('') || '<span class="reason">no strong signals</span>'}</div>
             </div>
             <div class="scanSide">${esc(fmtTime(r.at))}<br><code>${esc(shortTx(r.tx))}</code><br>
-              <a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">explorer ↗</a></div>
+              <a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">mainnet explorer ↗</a></div>
           </div>`;
         }).join('')
       : '<div class="empty">No likely agent payments in this 500-operation window — that itself is the honest answer. Scan again in a minute; mainnet never sleeps.</div>');
