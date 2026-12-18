@@ -1,23 +1,150 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orbit Lens — Agent Payments Observatory for Stellar</title><link rel="stylesheet" href="style.css"></head>
-<body><header><div class="logo">◉</div><div><h1>Orbit Lens</h1><p>See agent payments on Stellar. Then guard them.</p></div>
-<span class="badge" id="net">stellar:testnet · live settlement proof</span></header>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Lens — Agent Payments Observatory for Stellar</title>
+<meta name="description" content="See x402 and MPP agent payments on Stellar, then guard every spend with policy, caps, approvals and receipts.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='16' fill='%23ffd166'/%3E%3Cellipse cx='50' cy='50' rx='44' ry='18' fill='none' stroke='%238fd3ff' stroke-width='6' transform='rotate(-24 50 50)'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#scanSection">Skip to live scan</a>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="topbar">
+  <a class="brand" href="#" aria-label="Orbit Lens home">
+    <span class="mark" aria-hidden="true"><span class="core"></span><span class="ring r1"></span><span class="ring r2"></span></span>
+    <span class="brandText"><strong>Orbit Lens</strong><small>Agent payments observatory · Stellar</small></span>
+  </a>
+  <nav class="nav" aria-label="Sections">
+    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
+  </nav>
+  <span class="modePill"><span class="pulse"></span><span id="net">connecting…</span></span>
+</header>
+
 <main>
-<section class="hero"><h2>Public trackers don't cover x402 and MPP on Stellar. Orbit Lens does.</h2>
-<p>Orbit Lens indexes live Stellar operations from Horizon, scores likely x402/MPP agent payments with transparent heuristics, and pairs the observatory with Orbit Guard: a policy firewall that checks every 402 challenge against allowlist, caps and approval thresholds before a stroop moves.</p>
-<div class="stats"><div><b id="spent">$0.00</b><span>spent today (policy ledger)</span></div><div><b id="cap">$5.00</b><span>daily cap</span></div><div><b id="ledgerInfo">—</b><span>live testnet ledger</span></div></div></section>
-<section><h3>Proof · real testnet settlement, anchored receipt</h3><div id="proof">Loading proof…</div></section>
-<section><h3>0 · Live agent-payment scan (Horizon mainnet)</h3>
-<p>Heuristic scoring, honestly labelled: Horizon does not tag x402 settlements, so every row shows its score and reasons.</p>
-<button id="scan">Scan latest 500 operations</button> <span id="scanMeta"></span><div id="scanOut">Not scanned yet.</div></section>
-<section><h3>1 · Orbit Guard: agent tries to buy an API</h3><div id="catalog" class="grid"></div><div id="out" class="out">Pick an API. Watch the policy gate decide.</div></section>
-<section><h3>2 · Approvals waiting for a human</h3><div id="approvals">None.</div></section>
-<section><h3>3 · Policy</h3><label>Daily cap USDC <input id="daily" type="number" step="0.5" min="0"></label>
-<label>Per-call cap USDC <input id="percall" type="number" step="0.05" min="0"></label>
-<label>Approval above USDC <input id="approval" type="number" step="0.05" min="0"></label>
-<button id="save">Save policy</button></section>
-<section><h3>4 · Receipts ledger</h3><div id="ledger">No decisions yet.</div></section>
-<section><h3>5 · Live Stellar testnet check</h3><p>Read-only Horizon lookup. No signing, no transaction.</p>
-<input id="acct" placeholder="G... testnet public key" size="60"><button id="lookup">Look up</button><pre id="acctOut"></pre></section>
-</main><footer>Built for Stellar Hacks: Full Orbit · @stellarlumens29 · Horizon reads are live. Allowed payments settle for real on Stellar testnet when a local key is present; the anchored proof above is verifiable on-chain.</footer>
-<script src="app.js"></script></body></html>
+  <!-- HERO: what it is, why it matters, proof it is real — in 10 seconds -->
+  <section class="hero">
+    <div class="heroCopy">
+      <p class="eyebrow">Stellar Hacks · Full Orbit · x402 + MPP</p>
+      <h1>See agent payments on Stellar.<br><span>Then guard them.</span></h1>
+      <p class="lede">Public trackers don’t cover x402 and MPP agent payments on Stellar yet. Orbit Lens scans live Horizon operations, scores likely agent payments with transparent reasons, and puts a policy firewall in front of every spend — allowlist, caps, human approval, and a receipt for every decision.</p>
+      <div class="heroCtas">
+        <button class="btn primary" id="tour">▶ Run the 30-second judge tour</button>
+        <a class="btn ghost" href="#guardSection">Try Orbit Guard ↓</a>
+      </div>
+      <ul class="heroTicks">
+        <li>Live Horizon mainnet scan</li><li>Real testnet settlement proof</li><li>Honest heuristic labels</li>
+      </ul>
+    </div>
+    <aside class="heroPanel" aria-label="Live status">
+      <div class="panelHead"><span>Live status</span><span class="liveDot">LIVE</span></div>
+      <div class="kpis">
+        <div class="kpi"><b id="ledgerInfo">—</b><span>testnet ledger</span></div>
+        <div class="kpi"><b id="kpiScanned">500</b><span>mainnet ops / scan</span></div>
+        <div class="kpi"><b id="kpiLikely">—</b><span>likely agent payments</span></div>
+        <div class="kpi"><b id="kpiVolume">—</b><span>stablecoin volume seen</span></div>
+      </div>
+      <div class="budget">
+        <div class="budgetRow"><span>Agent spent today</span><b><span id="spent">$0.00</span> <small>/ <span id="cap">$5.00</span> cap</small></b></div>
+        <div class="budgetBar" role="progressbar" aria-label="Daily budget used"><i id="budgetFill"></i></div>
+        <p class="budgetNote" id="budgetNote">Policy ledger · every decision gets a receipt</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- PROOF -->
+  <section class="card proofCard" id="proofSection">
+    <div class="cardHead">
+      <div><p class="step">Proof first</p><h2>Real testnet settlement, anchored receipt</h2></div>
+      <span class="chip ok">✓ SETTLED ON-CHAIN</span>
+    </div>
+    <div id="proof" class="proofBody"><div class="skeleton">Loading on-chain proof…</div></div>
+  </section>
+
+  <!-- SCAN -->
+  <section class="card" id="scanSection">
+    <div class="cardHead">
+      <div><p class="step">Step 1 · Observe</p><h2>Live agent-payment scan <span class="dim">Horizon mainnet</span></h2></div>
+      <button class="btn primary" id="scan">⟳ Scan latest 500 operations</button>
+    </div>
+    <p class="hint">Horizon doesn’t tag x402 settlements, so Orbit Lens never claims certainty — every row shows its <b>score and reasons</b>: Soroban invoke shape, stablecoin balance change, micropayment size.</p>
+    <div class="scanMeta" id="scanMeta" aria-live="polite">Auto-scanning on load…</div>
+    <div id="scanOut" aria-live="polite"><div class="skeleton">Scanning Horizon mainnet…</div></div>
+  </section>
+
+  <!-- GUARD -->
+  <section class="card" id="guardSection">
+    <div class="cardHead">
+      <div><p class="step">Step 2 · Guard</p><h2>Orbit Guard <span class="dim">the agent tries to buy an API</span></h2></div>
+      <span class="chip warn">402 → policy gate → receipt</span>
+    </div>
+    <ol class="flow" aria-label="How Orbit Guard works">
+      <li><b>1</b><span>API answers<br><strong>402 Payment Required</strong></span></li>
+      <li class="arrow" aria-hidden="true">→</li>
+      <li><b>2</b><span>Policy gate checks<br><strong>allowlist · caps · category</strong></span></li>
+      <li class="arrow" aria-hidden="true">→</li>
+      <li><b>3</b><span>Decision + receipt<br><strong>allow · approve · deny</strong></span></li>
+      <li class="arrow" aria-hidden="true">→</li>
+      <li><b>4</b><span>Allowed = settle<br><strong>testnet tx + explorer</strong></span></li>
+    </ol>
+    <div id="catalog" class="catalog"></div>
+    <div id="out" class="decision" aria-live="polite">
+      <div class="decisionEmpty"><span class="decisionIcon">◉</span><div><strong>Pick an API above.</strong><p>Watch the policy gate decide — green settles, amber asks a human, red never moves a stroop.</p></div></div>
+    </div>
+  </section>
+
+  <div class="twoCol">
+    <section class="card" id="approvalSection">
+      <div class="cardHead"><div><p class="step">Human in the loop</p><h2>Approvals waiting</h2></div><span class="chip" id="approvalCount">0 waiting</span></div>
+      <div id="approvals"><div class="empty">Nothing waiting. Buys above your approval threshold land here first.</div></div>
+    </section>
+
+    <section class="card" id="policySection">
+      <div class="cardHead"><div><p class="step">Your rules</p><h2>Policy</h2></div></div>
+      <div class="policyGrid">
+        <label>Daily cap <span>USDC</span><input id="daily" type="number" step="0.5" min="0" inputmode="decimal"></label>
+        <label>Per-call cap <span>USDC</span><input id="percall" type="number" step="0.05" min="0" inputmode="decimal"></label>
+        <label>Approval above <span>USDC</span><input id="approval" type="number" step="0.05" min="0" inputmode="decimal"></label>
+      </div>
+      <p class="hint">Allowlist: api.weather.example · api.prices.example · api.translate.example<br>Blocked categories: gambling · adult</p>
+      <button class="btn primary" id="save">Save policy</button> <span class="savedNote" id="savedNote" aria-live="polite"></span>
+    </section>
+  </div>
+
+  <!-- LEDGER -->
+  <section class="card" id="ledgerSection">
+    <div class="cardHead"><div><p class="step">Step 3 · Audit</p><h2>Receipts ledger</h2></div><span class="chip" id="ledgerCount">0 decisions</span></div>
+    <div id="ledger"><div class="empty">No decisions yet. Run Orbit Guard above and every allow, approval and deny is recorded here with its receipt hash.</div></div>
+  </section>
+
+  <!-- LOOKUP -->
+  <section class="card">
+    <div class="cardHead"><div><p class="step">Verify it yourself</p><h2>Live Stellar testnet check</h2></div></div>
+    <p class="hint">Read-only Horizon lookup. No signing, no transaction.</p>
+    <div class="lookupRow">
+      <input id="acct" placeholder="G… testnet public key" autocomplete="off" spellcheck="false" aria-label="Testnet public key">
+      <button class="btn ghost" id="lookup">Look up</button>
+    </div>
+    <div id="acctOut" aria-live="polite"></div>
+  </section>
+
+  <section class="honest">
+    <h2>Live vs simulated — honestly labelled</h2>
+    <div class="honestGrid">
+      <div><h3><span class="dot live"></span>Live</h3><p>Horizon mainnet scan, testnet ledger + account lookup, and the anchored settlement proof above. With the local server + key, allowed payments settle for real on testnet.</p></div>
+      <div><h3><span class="dot heur"></span>Heuristic</h3><p>Agent-payment scoring. Horizon has no x402 label, so rows carry score + reasons, never a certainty claim.</p></div>
+      <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Catalog prices are USDC list prices; on-chain settlement asset is native XLM so judges verify without a trustline.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span class="mark small" aria-hidden="true"><span class="core"></span><span class="ring r1"></span></span>
+  Built for <strong>Stellar Hacks: Full Orbit</strong> by <strong>@stellarlumens29</strong> · Horizon reads are live · Allowed payments settle on Stellar testnet with a local key · Proof is verifiable on-chain
+</footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

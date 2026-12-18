@@ -64,14 +64,16 @@ stellar (@stellarlumens29) — solo.
   instructions / live link, demo video optional, only hackathon-period work
   scored, unfinished or mocked parts must be labelled.
 - Judging: working product 30, innovation 25, market fit 25, code quality 20.
-- Eligibility: official rules page (dorahacks.io/hackathon/stellar-hacks-full-orbit/rules)
-  returned HTTP 405 to our fetcher on 18 Dec 2026, so the exact country list
-  could not be read directly. Secondary summaries of the rules state
-  individuals and teams aged 18+ worldwide, winners pass an ID + selfie check
-  (Didit) and send W-9 or W-8BEN within 14 days — the W-8BEN path indicates
-  non-US winners are expected, and no Indonesia exclusion was found in any
-  summary read. MUST re-read the official rules in a live browser before
-  final submit and confirm Indonesia eligibility there.
+- Eligibility: official rules page (dorahacks.io/hackathon/stellar-hacks-full-orbit/rules,
+  last updated 9 Dec 2026) read live in a browser on 18 Dec 2026. Solo entrants
+  allowed, 18+ and of legal majority at home. Excluded only: Cuba, Iran, North
+  Korea, Syria, Russian-controlled Ukrainian territory, other comprehensively
+  US-sanctioned countries/regions, sanctioned-listed parties, places where
+  holding crypto is illegal/unlicensed, and SDF/team/judge insiders. Indonesia
+  is not excluded, so a solo Indonesian entrant is eligible if the other
+  conditions hold. Winners: Didit ID + live selfie verification, Stellar
+  address they control, W-9 or W-8BEN, all within 14 days of notification or
+  the prize is forfeited.
 - Registration: DoraHacks account needed. Do not create a new account or
   submit final without stellar ACC. If an existing stellarlumens29@gmail.com
   Google login works on DoraHacks, prepare the form up to the final button.
