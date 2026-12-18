@@ -30,14 +30,23 @@ function decodeEvent(SDK, ev) {
   return out;
 }
 
-export async function rpcUsdcEvents({ lookbackLedgers = 2000, limit = 8 } = {}) {
+export async function rpcUsdcEvents({ lookbackLedgers = 400, limit = 8 } = {}) {
   const SDK = await import('@stellar/stellar-sdk');
   const latest = await rpcCall('getLatestLedger');
-  const res = await rpcCall('getEvents', {
-    startLedger: Math.max(1, latest.sequence - lookbackLedgers),
-    filters: [{ type: 'contract', contractIds: [TESTNET.usdcContract] }],
-    pagination: { limit },
-  });
+  // getEvents pages forward from startLedger; walk the cursor so the rows
+  // shown are the newest events in the window, not the oldest.
+  let cursor; const all = [];
+  for (let page = 0; page < 12; page++) {
+    const res = await rpcCall('getEvents', {
+      ...(cursor ? {} : { startLedger: Math.max(1, latest.sequence - lookbackLedgers) }),
+      filters: [{ type: 'contract', contractIds: [TESTNET.usdcContract] }],
+      pagination: { limit: 100, ...(cursor ? { cursor } : {}) },
+    });
+    all.push(...(res.events || []));
+    if (!res.cursor || res.cursor === cursor || (res.events || []).length < 100) break;
+    cursor = res.cursor;
+  }
+  const res = { events: all.slice(-limit) };
   return {
     live: true,
     network: TESTNET.network,

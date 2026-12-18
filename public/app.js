@@ -374,7 +374,7 @@ async function loadRpc() {
         const b = await r.json(); if (b.error) throw new Error(b.error.message); return b.result;
       };
       const latest = await call('getLatestLedger');
-      const res = await call('getEvents', { startLedger: Math.max(1, latest.sequence - 2000), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 8 } });
+      const res = await call('getEvents', { startLedger: Math.max(1, latest.sequence - 300), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 8 } });
       j = { live: true, latestLedger: latest.sequence, protocolVersion: latest.protocolVersion, events: (res.events || []).map((ev) => ({ ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, event: 'transfer' })) };
     }
     $('rpcChip').textContent = 'LIVE · ledger #' + Number(j.latestLedger).toLocaleString();
