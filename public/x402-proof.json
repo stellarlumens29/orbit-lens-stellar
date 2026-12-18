@@ -9,7 +9,7 @@
   "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
   "httpStatus": 200,
   "txHash": "631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
-  "explorer": "https://stellar.expert/explorer/testnet/tx/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
+  "explorer": "https://horizon-testnet.stellar.org/transactions/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d",
   "settlement": {
     "success": true,
     "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",

@@ -41,7 +41,7 @@ persistent indexer are next steps, labelled as such in the README.
 
 ## On-chain proof (Stellar testnet)
 - Tx: de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
-  https://stellar.expert/explorer/testnet/tx/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
+  https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   successful, ledger 6311726, memo orbitlens:33329be4
 - Earlier anchor tx: 4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1
   ledger 6311715, memo orbitlens:7159240a

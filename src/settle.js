@@ -9,7 +9,7 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const KEY_FILE = path.join(root, '.keys', 'testnet.json');
 export const PROOF_FILE = path.join(root, 'public', 'proof.json');
 export const HORIZON_TESTNET = 'https://horizon-testnet.stellar.org';
-export const EXPLORER_TX = (hash) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+export const EXPLORER_TX = (hash) => `https://horizon-testnet.stellar.org/transactions/${hash}`;
 
 export function loadKeys() {
   if (!fs.existsSync(KEY_FILE)) return null;

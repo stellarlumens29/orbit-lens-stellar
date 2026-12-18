@@ -6,17 +6,17 @@
     "agentTrustline": {
       "hash": "c6eb3206492f04c3febb686d54924e0be5277eef2350cb4ed6a2ac52d30654dc",
       "ledger": 6314062,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/c6eb3206492f04c3febb686d54924e0be5277eef2350cb4ed6a2ac52d30654dc"
+      "explorer": "https://horizon-testnet.stellar.org/transactions/c6eb3206492f04c3febb686d54924e0be5277eef2350cb4ed6a2ac52d30654dc"
     },
     "merchantTrustline": {
       "hash": "44853ce3f7c1a9a13e3550b14f1f2581503d0d10993e9deaa0f8695f4d59b4ff",
       "ledger": 6314063,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/44853ce3f7c1a9a13e3550b14f1f2581503d0d10993e9deaa0f8695f4d59b4ff"
+      "explorer": "https://horizon-testnet.stellar.org/transactions/44853ce3f7c1a9a13e3550b14f1f2581503d0d10993e9deaa0f8695f4d59b4ff"
     },
     "buyUsdc": {
       "hash": "491db89bd158e6acb832cb8bcdb942d968f38d4cb49bafc376e4b95309c54335",
       "ledger": 6314064,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/491db89bd158e6acb832cb8bcdb942d968f38d4cb49bafc376e4b95309c54335",
+      "explorer": "https://horizon-testnet.stellar.org/transactions/491db89bd158e6acb832cb8bcdb942d968f38d4cb49bafc376e4b95309c54335",
       "destAmountUsdc": "1.0000000"
     }
   },

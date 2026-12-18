@@ -14,15 +14,20 @@ testnet**, with the receipt hash anchored in the transaction memo.
 
 ## Proof it runs on Stellar (testnet)
 
-- Settlement tx: [`de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf`](https://stellar.expert/explorer/testnet/tx/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf)
+Proof links point to the official Horizon testnet API
+(`horizon-testnet.stellar.org/transactions/<hash>`, JSON with
+`successful: true` + ledger) because the stellar.expert testnet indexer
+currently returns "Transaction not found" for these transactions.
+
+- Settlement tx: [`de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf`](https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf)
   — successful, ledger 6311726, memo `orbitlens:33329be4` (the Orbit Guard receipt hash).
-  Latest anchored receipt (in proof.json): [`68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2`](https://stellar.expert/explorer/testnet/tx/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2), ledger 6313532. Earlier anchor: [`4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1`](https://stellar.expert/explorer/testnet/tx/4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1), ledger 6311715, memo `orbitlens:7159240a`
+  Latest anchored receipt (in proof.json): [`68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2`](https://horizon-testnet.stellar.org/transactions/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2), ledger 6313532. Earlier anchor: [`4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1`](https://horizon-testnet.stellar.org/transactions/4cc4946f11910ce9057a68836ad930eb17764941eba0f05f556b267ac0d898b1), ledger 6311715, memo `orbitlens:7159240a`
 - Agent account: `GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6`
 - Merchant account: `GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL`
 - Machine-readable proof: [`public/proof.json`](public/proof.json), also served at `/api/proof`
 - **x402 exact-scheme USDC proof:** paid 0.01 testnet USDC to Stellar's
   official x402 demo endpoint, facilitator-settled, tx
-  [`631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d`](https://stellar.expert/explorer/testnet/tx/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d)
+  [`631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d`](https://horizon-testnet.stellar.org/transactions/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d)
   (ledger 6314071) — [`public/x402-proof.json`](public/x402-proof.json)
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —

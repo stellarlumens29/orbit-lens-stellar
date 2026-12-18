@@ -8,6 +8,6 @@
   "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
   "txHash": "68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
   "ledger": 6313532,
-  "explorer": "https://stellar.expert/explorer/testnet/tx/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
+  "explorer": "https://horizon-testnet.stellar.org/transactions/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
   "settledAt": "2026-12-18T10:55:15.205Z"
 }

@@ -84,7 +84,7 @@ async function loadProof() {
       </div>
       <div class="txLine"><code>${esc(p.txHash)}</code>
         <button class="copyBtn" onclick="copyText('${esc(p.txHash)}','Tx hash')">Copy tx</button>
-        <a class="btn small green" href="${esc(p.explorer)}" target="_blank" rel="noopener">Verify on testnet explorer ↗</a>
+        <a class="btn small green" href="${esc(p.explorer)}" target="_blank" rel="noopener">Verify on Horizon testnet ↗</a>
       </div>
       <div class="addrGrid">
         <div>Agent wallet<code>${esc(p.agent)}</code></div>
@@ -383,7 +383,7 @@ async function loadRpc() {
       (j.events.length ? j.events.map((e) => `<div class="rpcRow">
         <div class="rpcAmt">${e.amountUsdc != null ? money(e.amountUsdc) : 'USDC'}</div>
         <div class="rpcMain"><b style="color:var(--text)">${esc(e.event || 'transfer')}</b> on the testnet USDC SEP-41 contract${e.from ? `<br>from <code>${esc(e.from)}</code>` : ''}${e.to ? `<br>to <code>${esc(e.to)}</code>` : ''}</div>
-        <div class="rpcSide">ledger ${esc(e.ledger)}<br>${esc(fmtTime(e.at))}<br><a href="https://stellar.expert/explorer/testnet/tx/${esc(e.txHash)}" target="_blank" rel="noopener">tx ${esc(shortTx(e.txHash))} ↗</a></div>
+        <div class="rpcSide">ledger ${esc(e.ledger)}<br>${esc(fmtTime(e.at))}<br><a href="https://horizon-testnet.stellar.org/transactions/${esc(e.txHash)}" target="_blank" rel="noopener">tx ${esc(shortTx(e.txHash))} ↗</a></div>
       </div>`).join('') : '<div class="empty">No USDC contract events in the lookback window — RPC answered, the window was quiet.</div>');
   } catch (e) {
     $('rpcChip').textContent = 'RPC offline';
