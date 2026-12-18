@@ -1,0 +1,12 @@
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;background:#070b16;color:#e8ecf6}
+header{display:flex;gap:14px;align-items:center;padding:20px 28px;border-bottom:1px solid #1c2745}.logo{font-size:38px;color:#ffd166}
+h1{margin:0}header p{margin:2px 0;color:#9fb0d0}.badge{margin-left:auto;background:#12203f;padding:8px 12px;border-radius:99px;color:#8fd3ff}
+main{max-width:980px;margin:auto;padding:28px}section{background:#0d1428;border:1px solid #1c2745;border-radius:18px;padding:22px;margin:18px 0}
+.hero h2{font-size:34px;line-height:1.1}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.stats div{background:#111c38;padding:16px;border-radius:14px}
+.stats b{font-size:26px;display:block}.stats span{color:#9fb0d0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+button{background:#ffd166;border:0;padding:12px 16px;border-radius:12px;font-weight:700;cursor:pointer}button.api{background:#16244a;color:#e8ecf6;text-align:left}
+button.api small{display:block;color:#9fb0d0;margin-top:6px}.out{margin-top:16px;background:#081020;padding:16px;border-radius:12px;white-space:pre-wrap}
+input{background:#081020;color:#fff;border:1px solid #2a3a66;border-radius:10px;padding:10px;margin:6px}label{display:block;margin:8px 0}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #1c2745}.ALLOW,.APPROVED{color:#7CFC9A}.DENY{color:#ff7b7b}.NEEDS_APPROVAL{color:#ffd166}
+footer{text-align:center;color:#7d8db1;padding:28px}pre{white-space:pre-wrap}
+a{color:#8fd3ff;word-break:break-all}

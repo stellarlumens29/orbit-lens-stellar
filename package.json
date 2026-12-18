@@ -1,0 +1,16 @@
+{
+  "name": "orbit-lens",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test/run.mjs",
+    "settle": "node scripts/settle.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
+  },
+  "description": "Agent payments observatory + policy firewall for Stellar x402/MPP, with real testnet settlement proof",
+  "license": "MIT"
+}

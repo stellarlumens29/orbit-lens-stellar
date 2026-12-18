@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Lens — Agent Payments Observatory for Stellar</title><link rel="stylesheet" href="style.css"></head>
+<body><header><div class="logo">◉</div><div><h1>Orbit Lens</h1><p>See agent payments on Stellar. Then guard them.</p></div>
+<span class="badge" id="net">stellar:testnet · live settlement proof</span></header>
+<main>
+<section class="hero"><h2>Public trackers don't cover x402 and MPP on Stellar. Orbit Lens does.</h2>
+<p>Orbit Lens indexes live Stellar operations from Horizon, scores likely x402/MPP agent payments with transparent heuristics, and pairs the observatory with Orbit Guard: a policy firewall that checks every 402 challenge against allowlist, caps and approval thresholds before a stroop moves.</p>
+<div class="stats"><div><b id="spent">$0.00</b><span>spent today (policy ledger)</span></div><div><b id="cap">$5.00</b><span>daily cap</span></div><div><b id="ledgerInfo">—</b><span>live testnet ledger</span></div></div></section>
+<section><h3>Proof · real testnet settlement, anchored receipt</h3><div id="proof">Loading proof…</div></section>
+<section><h3>0 · Live agent-payment scan (Horizon mainnet)</h3>
+<p>Heuristic scoring, honestly labelled: Horizon does not tag x402 settlements, so every row shows its score and reasons.</p>
+<button id="scan">Scan latest 500 operations</button> <span id="scanMeta"></span><div id="scanOut">Not scanned yet.</div></section>
+<section><h3>1 · Orbit Guard: agent tries to buy an API</h3><div id="catalog" class="grid"></div><div id="out" class="out">Pick an API. Watch the policy gate decide.</div></section>
+<section><h3>2 · Approvals waiting for a human</h3><div id="approvals">None.</div></section>
+<section><h3>3 · Policy</h3><label>Daily cap USDC <input id="daily" type="number" step="0.5" min="0"></label>
+<label>Per-call cap USDC <input id="percall" type="number" step="0.05" min="0"></label>
+<label>Approval above USDC <input id="approval" type="number" step="0.05" min="0"></label>
+<button id="save">Save policy</button></section>
+<section><h3>4 · Receipts ledger</h3><div id="ledger">No decisions yet.</div></section>
+<section><h3>5 · Live Stellar testnet check</h3><p>Read-only Horizon lookup. No signing, no transaction.</p>
+<input id="acct" placeholder="G... testnet public key" size="60"><button id="lookup">Look up</button><pre id="acctOut"></pre></section>
+</main><footer>Built for Stellar Hacks: Full Orbit · @stellarlumens29 · Horizon reads are live. Allowed payments settle for real on Stellar testnet when a local key is present; the anchored proof above is verifiable on-chain.</footer>
+<script src="app.js"></script></body></html>

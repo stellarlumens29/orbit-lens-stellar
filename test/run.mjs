@@ -1,0 +1,12 @@
+import assert from 'node:assert';
+import {evaluate,DEFAULT_POLICY} from '../src/policy.js';
+import {classifyOp,aggregate} from '../src/classify.js';
+assert.equal(evaluate(DEFAULT_POLICY,0,{host:'api.weather.example',category:'data',amountUsdc:0.05}).decision,'ALLOW');
+assert.equal(evaluate(DEFAULT_POLICY,0,{host:'evil.example',category:'data',amountUsdc:0.05}).decision,'DENY');
+assert.equal(evaluate(DEFAULT_POLICY,0,{host:'api.translate.example',category:'ai',amountUsdc:0.35}).decision,'NEEDS_APPROVAL');
+assert.equal(evaluate(DEFAULT_POLICY,4.99,{host:'api.weather.example',category:'data',amountUsdc:0.05}).decision,'DENY');
+const op={type:'invoke_host_function',asset_balance_changes:[{asset_code:'USDC',amount:'0.0500000'}]};
+assert.equal(classifyOp(op).label,'LIKELY_AGENT_PAYMENT');
+assert.equal(classifyOp({type:'create_account'}).label,'OTHER');
+assert.equal(aggregate([op,op]).likely,2);
+console.log('all tests passed');
