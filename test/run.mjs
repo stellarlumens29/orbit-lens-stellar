@@ -737,5 +737,35 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(srv, /account read failed/);
 }
 
+{
+  // Deep analytics + policy simulation (pure, derived, fail-closed)
+  const { analyzeIndex, simulatePolicy } = await import('../src/analytics.js');
+  const rows = [
+    { label: 'CANDIDATE_AGENT_PAYMENT', evidenceTier: 'VERIFIED_PROTOCOL_SHAPE', evidenceScore: 90, amountUsdc: 0.05, payer: 'GA', payee: 'GP1', at: '2026-12-26T10:00:00Z' },
+    { label: 'CANDIDATE_AGENT_PAYMENT', evidenceTier: 'CANDIDATE', evidenceScore: 60, amountUsdc: 0.05, payer: 'GA', payee: 'GP1', at: '2026-12-26T10:00:30Z' },
+    { label: 'POSSIBLE_AGENT_PAYMENT', evidenceTier: 'POSSIBLE', evidenceScore: null, amountUsdc: 1, payer: 'GB', payee: 'GP2', at: '2026-12-26T11:00:00Z' },
+    { label: 'OTHER', evidenceTier: 'OTHER', amountUsdc: 99, payer: 'GC', payee: 'GP3', at: '2026-12-26T12:00:00Z' },
+    null, 'junk',
+  ];
+  const an = analyzeIndex(rows, [{ payee: 'GP1' }]);
+  assert.equal(an.generatedFrom.scored, 3);
+  assert.equal(an.concentration.uniquePayees, 2);
+  assert.ok(an.concentration.hhi > 0.8 && an.concentration.top1SharePct > 90);
+  assert.equal(an.graph.repeatEdges, 1);
+  assert.equal(an.amountDistributionUsdc.median, 0.05);
+  assert.equal(an.evidenceFunnel.graded, 2);
+  assert.equal(analyzeIndex(null, null).volumeUsdc, 0);
+  const sim = simulatePolicy([{ medianUsdc: 0.05 }, { medianUsdc: 0.3 }, { medianUsdc: 2 }, { medianUsdc: null }],
+    { perCallCapUsdc: 0.5, approvalAboveUsdc: 0.25 });
+  assert.deepEqual([sim.allow, sim.needsApproval, sim.deny], [1, 1, 1]);
+  assert.equal(simulatePolicy([{ medianUsdc: 0.01 }], { perCallCapUsdc: 0, approvalAboveUsdc: 0 }).deny, 1);
+  assert.ok(simulatePolicy([], { perCallCapUsdc: 0.1, approvalAboveUsdc: 0.2 }).error);
+  // Soroban contract source guards: deny paths + replay + kill present
+  const rs = fs.readFileSync(new URL('../contracts/orbit-guard-policy/src/lib.rs', import.meta.url), 'utf8');
+  for (const needle of ['PayeeNotAllowlisted', 'DuplicateNonce', 'DailyCapExceeded', 'kill_agent', 'checked_add']) {
+    assert.ok(rs.includes(needle), needle);
+  }
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, classifier eval F1 gate + prune hash-chain + settlement verify + IndexedDB persistence, server integration)');

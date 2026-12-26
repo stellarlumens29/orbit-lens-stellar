@@ -1177,3 +1177,21 @@ if ($('passkeyBtn')) $('passkeyBtn').onclick = async () => {
 
 
 load().then(() => { scan(); loadIndexer(); loadRpc(); loadControl(); });
+
+// Analytics panel: live API when served by node, honest fallback on static Pages.
+(async () => {
+  const el = document.getElementById('analyticsBody');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/analytics');
+    if (!r.ok) throw new Error('no api');
+    const a = await r.json();
+    el.innerHTML = '<p>Scored rows <b>' + a.generatedFrom.scored + '</b> · volume <b>$' + a.volumeUsdc +
+      '</b> · payee concentration HHI <b>' + a.concentration.hhi + '</b> (' + a.concentration.interpretation +
+      ') · top-5 share <b>' + a.concentration.top5SharePct + '%</b> · repeat payer→payee edges <b>' +
+      a.graph.repeatEdgeSharePct + '%</b> · median <b>$' + a.amountDistributionUsdc.median + '</b></p>' +
+      '<p class="dim">' + a.honestScope + '</p>';
+  } catch {
+    el.innerHTML = '<p class="dim">Static demo: analytics run live in the node server (<code>npm start</code> then <code>/api/analytics</code>). Indexer proof: 200k+ mainnet operations, 169 payees — see indexer-proof.json.</p>';
+  }
+})();

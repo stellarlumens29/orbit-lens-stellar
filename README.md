@@ -310,3 +310,19 @@ space on white and never as the most prominent feature, per the Brand Policy
 "Stellar" is a trademark of the Stellar Development Foundation. All rights
 reserved. This is independent software, not affiliated with, sponsored or
 endorsed by the Stellar Development Foundation.
+
+## Deep analytics, policy simulation, Soroban contract, judge dossier
+
+- `GET /api/analytics` — derived from indexed rows only: payee concentration
+  (HHI, top-1/5/10 share), payer→payee graph + repeat edges, amount
+  distribution (p25/median/p75/p95/p99), evidence funnel, hour-of-day +
+  burst, self-loop/round-amount anomaly signals. Pure + unit-tested
+  (`src/analytics.js`), honest scope stated in the payload.
+- `GET /api/policy/simulate?perCallCapUsdc=&approvalAboveUsdc=` — what-if
+  over observed catalog median prices (allow / needs-approval / deny),
+  fail-closed validation, cap 0 = deny-all, no payment made.
+- `contracts/orbit-guard-policy/` — custom Soroban policy contract source +
+  unit tests (per-agent caps, allowlist, pause/kill, nonce replay guard,
+  typed errors, events). Not yet deployed (build VM has no Rust toolchain;
+  free-CI file included) — live enforcement remains the multisig proof above.
+- `JUDGE-DOSSIER.md` — 5-minute verification, proof index, honest limitations.

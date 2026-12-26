@@ -1,0 +1,12 @@
+# Copy to .github/workflows/soroban.yml (web UI) for free CI build+test.
+name: soroban
+on: [push, workflow_dispatch]
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32v1-none }
+      - run: cargo test --manifest-path contracts/orbit-guard-policy/Cargo.toml
+      - run: cargo build --release --target wasm32v1-none --manifest-path contracts/orbit-guard-policy/Cargo.toml

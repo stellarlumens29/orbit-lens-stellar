@@ -254,6 +254,12 @@
     </div>
   </section>
 
+  <section class="card" id="analyticsSection">
+    <div class="cardHead"><div><p class="step">Step 1c · Analyse</p><h2>Indexer analytics + enforcement <span class="dim">derived, not canned</span></h2></div></div>
+    <div id="analyticsBody"><p class="dim">Loading analytics from the indexer…</p></div>
+    <p class="dim">Enforcement: Orbit Guard is a required co-signer — a denied payment is rejected by the network itself (op_bad_auth), the co-signed ALLOW settles with the receipt hash in the memo. Custom Soroban policy contract source + tests in <code>contracts/orbit-guard-policy</code>.</p>
+  </section>
+
   <section class="honest">
     <h2>Live vs simulated — honestly labelled</h2>
     <div class="honestGrid">

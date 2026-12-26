@@ -7,6 +7,7 @@ import { verifyAndSettle, facilitatorReady } from './src/facilitator.js';
 import { classifyOp, aggregate } from './src/classify.js';
 import { classifyEvidence } from './src/evidence.js';
 import { evaluateClassifier } from './src/evaluate.js';
+import { analyzeIndex, simulatePolicy } from './src/analytics.js';
 import { verifySettlementTx } from './src/verify.js';
 import { loadKeys, settleReceipt, PROOF_FILE } from './src/settle.js';
 import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/stellar.js';
@@ -315,6 +316,17 @@ async function handle(req, res) {
 
   // Persistent indexer: stats + derived catalog + recent scored rows.
   if (u.pathname === '/api/indexer') return send(res, 200, indexer.snapshot());
+  if (u.pathname === '/api/analytics') return send(res, 200, {
+    source: 'horizon-indexer', network: indexNetwork, generatedAt: new Date().toISOString(),
+    ...analyzeIndex(indexer.data.rows, indexer.catalog()),
+  });
+  if (u.pathname === '/api/policy/simulate') {
+    const sim = simulatePolicy(indexer.catalog(), {
+      perCallCapUsdc: u.searchParams.get('perCallCapUsdc'),
+      approvalAboveUsdc: u.searchParams.get('approvalAboveUsdc'),
+    });
+    return send(res, sim.error ? 400 : 200, sim);
+  }
   if (u.pathname === '/api/history') {
     const bm = Number(u.searchParams.get('bucketMinutes'));
     return send(res, 200, { source: 'horizon-indexer', network: indexNetwork,
