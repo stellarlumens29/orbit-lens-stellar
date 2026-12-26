@@ -1,5 +1,6 @@
 // Official Stellar constants + documentation links (developers.stellar.org).
-// Testnet only for settlement. No mainnet keys, no real funds anywhere here.
+// Testnet is the server default; mainnet settlement runs only through the
+// explicit script (scripts/usdc-mainnet-settle.mjs) under a hard budget.
 export const DOCS = {
   operations: 'https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations',
   horizon: 'https://developers.stellar.org/docs/data/apis/horizon',
@@ -24,26 +25,46 @@ export const TESTNET = {
   facilitator: 'https://channels.openzeppelin.com/x402/testnet',
 };
 
-// x402 v2 PaymentRequired object for the `exact` scheme on Stellar testnet,
+export const MAINNET = {
+  network: 'stellar:pubnet',
+  horizon: 'https://horizon.stellar.org',
+  // Public Soroban RPC (mainnet has no SDF-hosted endpoint; @x402/stellar
+  // requires an explicit rpcUrl for pubnet). Health-checked 26 Dec 2026.
+  rpc: 'https://mainnet.sorobanrpc.com',
+  // Circle USDC on Stellar mainnet, verified 26 Dec 2026 against Circle's
+  // USDC contract-address docs and the official Stellar x402 docs:
+  // issuer GA5Z...KZVN, SEP-41 SAC CCW67...MI75.
+  usdcIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+  usdcContract: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+  usdcDecimals: 7,
+  // Self-hosted facilitator only on mainnet; no third-party facilitator.
+  facilitator: null,
+};
+
+export const NETWORKS = { [TESTNET.network]: TESTNET, [MAINNET.network]: MAINNET };
+
+// x402 v2 PaymentRequired object for the `exact` scheme on Stellar,
 // following the official Stellar x402 docs: terms travel base64-encoded in
 // the PAYMENT-REQUIRED response header, asset is the SEP-41 USDC contract,
 // amount is in base units (7 decimals), network is the CAIP-2 id.
-export function paymentRequired({ resource, description, amountUsdc, payTo }) {
+// Defaults to testnet; pass net=MAINNET explicitly for pubnet terms.
+export function paymentRequired({ resource, description, amountUsdc, payTo, net = TESTNET }) {
   const amt = Number(amountUsdc);
   if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) {
     throw new Error('paymentRequired amountUsdc must be a positive number');
   }
+  if (!NETWORKS[net?.network]) throw new Error('paymentRequired unknown network');
   return {
     x402Version: 2,
     resource: { url: resource, description, mimeType: 'application/json' },
     accepts: [{
       scheme: 'exact',
-      network: TESTNET.network,
-      amount: String(Math.round(amt * 10 ** TESTNET.usdcDecimals)),
-      asset: TESTNET.usdcContract,
+      network: net.network,
+      amount: String(Math.round(amt * 10 ** net.usdcDecimals)),
+      asset: net.usdcContract,
       payTo,
       maxTimeoutSeconds: 120,
-      extra: { areFeesSponsored: true, facilitator: TESTNET.facilitator },
+      extra: { areFeesSponsored: true, ...(net.facilitator ? { facilitator: net.facilitator } : {}) },
     }],
   };
 }

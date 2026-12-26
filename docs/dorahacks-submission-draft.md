@@ -6,8 +6,9 @@ Orbit Lens — Agent Payments Observatory for Stellar
 
 ## One-liner
 See agent payments on Stellar, then guard them: a live x402/MPP observatory
-plus a policy firewall whose allowed payments settle for real on testnet with
-the receipt hash anchored in the transaction memo.
+plus a policy firewall whose allowed payments settle for real on Stellar
+mainnet (x402 USDC, self-hosted facilitator) with the receipt hash anchored
+in the transaction memo.
 
 ## Description (paste-ready)
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
@@ -41,8 +42,9 @@ facilitator settlement grades VERIFIED_PROTOCOL_SHAPE at 100/100.
 
 Orbit Guard: before an agent pays a 402 challenge, a policy firewall checks
 allowlist, per-call cap, daily cap and human-approval threshold. Every
-decision gets a receipt. Allowed payments settle for real on Stellar testnet
-and the receipt hash is anchored in the transaction memo, so the policy
+decision gets a receipt. Allowed payments settle for real on Stellar mainnet
+(x402 exact-scheme USDC through Orbit's own facilitator) and on testnet,
+with the receipt hash anchored in the transaction memo, so the policy
 decision and the on-chain payment verify each other. A paid endpoint demo
 (GET /api/paid/weather) answers a real HTTP 402 with x402-style payment
 requirements.
@@ -67,9 +69,15 @@ USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
 6444574) and rejected a forged PAYMENT-SIGNATURE, reproducible with
 npm run x402-selftest. The classifier is issuer-verified and envelope-graded (a spoofed "USDC"
 code from an unknown issuer is counter-evidence). Honest scope: indexer retention is two-tier (scored rows kept long-term,
-unscored operations in a rolling window, backfill on demand) and x402/USDC settlement proofs are testnet-labelled in the README, while
-the Orbit Guard policy contract is deployed and invoked on Stellar mainnet
-(contract CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I, proof public/soroban-proof-mainnet.json).
+unscored operations in a rolling window, backfill on demand). Both the Orbit
+Guard policy contract (CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I,
+proof public/soroban-proof-mainnet.json) and x402/USDC settlement are proven
+on Stellar mainnet: the agent DEX-bought 0.10 Circle USDC and paid the
+merchant 0.05 USDC twice through Orbit's own facilitator (settle txs
+af762e7d + 4f17c372), forged and replayed payloads rejected, proof
+public/usdc-mainnet-proof.json. Honest remainder: the local server paid
+endpoint still defaults to testnet terms; mainnet settlement is
+script-driven under a hard budget cap.
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
@@ -78,7 +86,7 @@ the Orbit Guard policy contract is deployed and invoked on Stellar mainnet
 - Tests: npm test
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)
 
-## On-chain proof (Stellar mainnet contract + testnet settlement)
+## On-chain proof (Stellar mainnet contract + mainnet USDC settlement)
 - Orbit Guard mainnet contract: CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
   https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
   allow tx 55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f,
@@ -86,6 +94,13 @@ the Orbit Guard policy contract is deployed and invoked on Stellar mainnet
   24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f,
   deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5),
   spent_today 4000000, decision_count 2
+- Mainnet USDC settlement: agent bought 0.10 Circle USDC on the mainnet DEX
+  (tx 0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df,
+  0.8628128 XLM), paid merchant 0.05 USDC twice via Orbit's own facilitator
+  (txs af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690 and
+  4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28, fee
+  0.0012104 XLM each), forged PAYMENT-SIGNATURE + replay rejected, merchant
+  holds 0.10 mainnet USDC, proof public/usdc-mainnet-proof.json
 - Tx: de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   successful, ledger 6311726, memo orbitlens:33329be4

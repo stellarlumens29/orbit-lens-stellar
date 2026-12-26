@@ -2,13 +2,14 @@
 // Uses the official @x402/stellar ExactStellarScheme facilitator: verify()
 // simulates the Soroban transfer and validates auth entries, event shape,
 // amount, asset and recipient; settle() submits it on testnet with the
-// facilitator account sponsoring fees. No third-party facilitator API key,
+// facilitator account sponsoring fees (testnet by default; mainnet only
+// when the caller passes net=MAINNET explicitly). No third-party API key,
 // and — unlike the old demo behaviour — a PAYMENT-SIGNATURE header alone
 // never unlocks a result: garbage, wrong-amount, wrong-recipient and
 // replayed payloads are all rejected before anything is delivered.
 import { createHash } from 'node:crypto';
 import { loadKeys, ensureKeys, EXPLORER_TX } from './settle.js';
-import { TESTNET } from './stellar.js';
+import { TESTNET, NETWORKS } from './stellar.js';
 import { createSerialQueue } from './queue.js';
 
 // Fallbacks for standalone use (scripts). server.mjs injects its shared
@@ -16,27 +17,28 @@ import { createSerialQueue } from './queue.js';
 // payload burned before a restart stays burned after it.
 const seenPayloads = new Set();
 const defaultQueue = createSerialQueue();
-let schemePromise = null;
+const schemePromises = new Map();
 
-async function getScheme() {
-  if (!schemePromise) {
-    schemePromise = (async () => {
+async function getScheme(net = TESTNET) {
+  if (!NETWORKS[net?.network]) throw new Error('unknown network');
+  if (!schemePromises.has(net.network)) {
+    schemePromises.set(net.network, (async () => {
       const SDK = await import('@stellar/stellar-sdk');
       const keys = await ensureKeys(SDK);
       if (!keys?.facilitator) return null;
       const { createEd25519Signer } = await import('@x402/stellar');
       const { ExactStellarScheme } = await import('@x402/stellar/exact/facilitator');
-      const signer = createEd25519Signer(keys.facilitator.secret, TESTNET.network);
+      const signer = createEd25519Signer(keys.facilitator.secret, net.network);
       return {
         scheme: new ExactStellarScheme([signer], {
-          rpcConfig: { url: TESTNET.rpc, horizonUrl: TESTNET.horizon },
+          rpcConfig: { url: net.rpc, horizonUrl: net.horizon },
         }),
         facilitator: keys.facilitator.publicKey,
         merchant: keys.merchant.publicKey,
       };
-    })().catch((e) => { schemePromise = null; throw e; });
+    })().catch((e) => { schemePromises.delete(net.network); throw e; }));
   }
-  return schemePromise;
+  return schemePromises.get(net.network);
 }
 
 function jsonDepth(v, cap = 32) {
@@ -76,11 +78,15 @@ export function paymentFingerprint(payload) {
 }
 
 // requirements: the exact accepts[0] terms this server issued for the item.
-// opts: { queue, hasReplay, markReplay, getScheme } — queue/hasReplay/
+// opts: { queue, hasReplay, markReplay, getScheme, net } — net defaults to
+// testnet; mainnet settlement requires net=MAINNET passed explicitly.
+// queue/hasReplay/
 // markReplay are injected by server.mjs (shared settle queue + persistent
 // replay guard); getScheme is a test seam. Returns {ok:true, payer, txHash,
 // explorer, facilitator} or {ok:false, error}.
 export async function verifyAndSettle(header, requirements, opts = {}) {
+  const net = opts.net || TESTNET;
+  if (!NETWORKS[net?.network]) return { ok: false, error: 'unknown network' };
   const payload = decodePaymentSignature(header);
   if (!payload) return { ok: false, error: 'malformed PAYMENT-SIGNATURE' };
   // The payload must accept exactly the terms we issued — never trust the
@@ -110,8 +116,8 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     if (hasReplay(fingerprint)) {
       return { ok: false, error: 'payment payload already used (replay)' };
     }
-    const ctx = await (opts.getScheme || getScheme)();
-    if (!ctx) return { ok: false, error: 'facilitator not configured (no local testnet key)' };
+    const ctx = await (opts.getScheme || getScheme)(net);
+    if (!ctx) return { ok: false, error: 'facilitator not configured (no local key)' };
 
     let verified;
     try {
@@ -146,9 +152,11 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
       ok: true,
       payer: settled.payer || verified.payer || null,
       txHash: settled.transaction,
-      explorer: EXPLORER_TX(settled.transaction),
+      explorer: net.network === 'stellar:pubnet'
+        ? `https://stellar.expert/explorer/public/tx/${settled.transaction}`
+        : EXPLORER_TX(settled.transaction),
       facilitator: ctx.facilitator,
-      network: TESTNET.network,
+      network: net.network,
     };
   });
 }

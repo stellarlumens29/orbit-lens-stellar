@@ -9,11 +9,12 @@ transaction envelopes to grade the x402/MPP protocol shape check by check, and
 pairs the observatory with **Orbit Guard**, a policy firewall for agent
 spending (allowlist, per-call cap, daily cap, human approval threshold,
 receipts for every decision). Allowed payments **settle for real on Stellar
-testnet**, with the receipt hash anchored in the transaction memo.
+mainnet** (x402 exact-scheme USDC, self-hosted facilitator) and on testnet,
+with the receipt hash anchored in the transaction memo.
 
 **Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/
 
-## Proof it runs on Stellar (mainnet contract + testnet settlement)
+## Proof it runs on Stellar (mainnet contract + mainnet USDC settlement)
 
 Proof links point to the official Horizon testnet API
 (`horizon-testnet.stellar.org/transactions/<hash>`, JSON with
@@ -71,8 +72,27 @@ currently returns "Transaction not found" for these transactions.
   [`public/soroban-proof-mainnet.json`](public/soroban-proof-mainnet.json).
   Source variant: `contracts/orbit-guard-policy-opt`, deploy script:
   `scripts/soroban-deploy-mainnet.mjs`. Honest note: this variant emits no
-  contract events (fee optimization); payment settlement itself remains
-  testnet-labelled below.
+  contract events (fee optimization).
+
+- **x402 USDC settlement on Stellar MAINNET (26 Dec 2026):** agent bought
+  0.10 Circle USDC on the mainnet DEX (path payment, 0.8628128 XLM, tx
+  [`0be48c2d…`](https://horizon.stellar.org/transactions/0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df)),
+  then paid the merchant 0.05 USDC twice through Orbit's own facilitator
+  code (`src/facilitator.js`, `stellar:pubnet`, SEP-41 SAC
+  `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`, issuer
+  `GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN` verified
+  against Circle + Stellar x402 docs): settle txs
+  [`af762e7d…`](https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690)
+  and [`4f17c372…`](https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28),
+  fee 0.0012104 XLM each, facilitator-sponsored. Forged
+  PAYMENT-SIGNATURE rejected, replay of the settled payload rejected,
+  merchant ended holding 0.10 mainnet USDC. Total outlay from
+  deployer+agent 2.4651736 XLM (incl. merchant reserve funding).
+  Machine-readable proof:
+  [`public/usdc-mainnet-proof.json`](public/usdc-mainnet-proof.json),
+  reproduce with `node scripts/usdc-mainnet-settle.mjs` (hard budget guard).
+  Honest remainder: the local server's paid endpoint still defaults to
+  testnet terms; mainnet settlement runs through the explicit script.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
@@ -87,6 +107,7 @@ npm test      # policy/classifier/facilitator/auth/rate-limit/state/queue/indexe
 npm run usdc    # USDC trustlines + buy 1 testnet USDC via path payment
 npm run x402-pay # pay Stellar's official x402 demo (0.01 testnet USDC, capped)
 npm run x402-selftest # pay our own paid endpoint; self-hosted facilitator verifies + settles, forged signature rejected
+npm run usdc-mainnet # MAINNET USDC settlement proof (real funds, hard 4 XLM budget guard)
 npm run enforcement # multisig enforcement proof: agent-only payment rejected on-chain, guard co-sign settles
 npm run settle  # real testnet settlement: creates a fresh hackathon-only
                 # keypair in .keys/ (gitignored, chmod 600), funds it via
@@ -247,10 +268,10 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   unknown agentId is 404 (never another agent's caps), SDK reserve path so
   velocity caps bind, indexer rows whitelist-reconstructed on load, and
   the Soroban approval path above.
-- **Not yet:** facilitator allowlist learned from observed settlements and
-  mainnet payment settlement. The Orbit Guard policy contract itself is
-  deployed and invoked on mainnet (proof above); x402/USDC settlement
-  proofs remain testnet and are labelled as such.
+- **Not yet:** facilitator allowlist learned from observed settlements.
+  The Orbit Guard policy contract and x402/USDC settlement are both proven
+  on mainnet (proofs above); the local server paid endpoint still defaults
+  to testnet terms, mainnet settlement is script-driven under a budget cap.
 
 ## Security, rate limits & persistence
 

@@ -1,0 +1,113 @@
+{
+  "network": "stellar:pubnet",
+  "endpoint": "/api/paid/weather (self-hosted facilitator, mainnet proof script)",
+  "scheme": "exact",
+  "asset": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+  "usdcIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+  "amountUsdc": 0.05,
+  "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "payTo": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "facilitator": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "guardContract": "CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I",
+  "forgedSignatureRejected": true,
+  "forgedError": "facilitator verify failed: invalid_exact_stellar_payload_malformed",
+  "replayRejected": true,
+  "replayError": "payment payload already used (replay)",
+  "txHash": "4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28",
+  "explorer": "https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28",
+  "dexQuote": {
+    "buyUsdc": "0.1000000",
+    "quoteXlm": 0.8632852,
+    "path": "direct XLM->USDC"
+  },
+  "steps": {
+    "fund_merchant": {
+      "hash": "2f4e6bc0247dc1c6532ac1ebc6a173cb9063649e1c3091804c76b38e674a1c72",
+      "ledger": 66201910,
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/2f4e6bc0247dc1c6532ac1ebc6a173cb9063649e1c3091804c76b38e674a1c72",
+      "amount_xlm": "1.6000000"
+    },
+    "agent_trustline": {
+      "hash": "0484cc2c9943a5ab67bd3f056b3f92bd9fc2d25b2a81fc2b4c6c7144c17f96f8",
+      "ledger": 66201911,
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/0484cc2c9943a5ab67bd3f056b3f92bd9fc2d25b2a81fc2b4c6c7144c17f96f8"
+    },
+    "merchant_trustline": {
+      "hash": "2d615daa60724b00fc10e2197228c6379ed671232eb7b8e07e841c914b1713dc",
+      "ledger": 66201912,
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/2d615daa60724b00fc10e2197228c6379ed671232eb7b8e07e841c914b1713dc"
+    },
+    "topup_agent": {
+      "hash": "5364a6222058ffca0feb002bef9002c9c235404e93dcdd8a0c1369c096a856f9",
+      "ledger": 66201913,
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/5364a6222058ffca0feb002bef9002c9c235404e93dcdd8a0c1369c096a856f9",
+      "amount_xlm": "0.7000000"
+    },
+    "buy_usdc": {
+      "hash": "0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df",
+      "ledger": 66201914,
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df",
+      "dest_amount_usdc": "0.1000000",
+      "send_max_xlm": "0.8800691",
+      "quote_xlm": 0.8628128
+    },
+    "settle": {
+      "hash": "4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28",
+      "fee_charged_stroops": "12104",
+      "fee_charged_xlm": "0.0012104",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28",
+      "amount_usdc": 0.05,
+      "ledger": 66201960
+    },
+    "settle_first": {
+      "hash": "af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690",
+      "ledger": 66201955,
+      "fee_charged_stroops": "12104",
+      "fee_charged_xlm": "0.0012104",
+      "successful": true,
+      "explorer": "https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690",
+      "amount_usdc": 0.05,
+      "note": "first mainnet settle via facilitator scheme directly after an initial payload expired before inclusion; second settle (steps.settle) went through src/facilitator.js verifyAndSettle with forged+replay rejection in the same run"
+    }
+  },
+  "balances_start_xlm": {
+    "deployer": 8.7688382,
+    "agent": 1.9484673,
+    "merchant": 0
+  },
+  "balances_end": {
+    "deployer": {
+      "xlm": 6.4664974,
+      "usdc": 0
+    },
+    "agent": {
+      "xlm": 1.7856345,
+      "usdc": 0
+    },
+    "merchant": {
+      "xlm": 1.60009,
+      "usdc": 0.1
+    }
+  },
+  "budget_xlm": 4,
+  "at": "2026-12-26T16:07:46.775Z",
+  "total_usdc_settled": 0.1,
+  "outlay_deployer_agent_xlm": 2.4651736,
+  "buy_actual_xlm": 0.8628128
+}

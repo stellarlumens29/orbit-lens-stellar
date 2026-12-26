@@ -23,6 +23,7 @@ npm run x402-selftest          # own facilitator: forged signature rejected, rea
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
 - /api/analytics — concentration (HHI/top shares), payer-payee graph, amount distribution, evidence funnel, temporal + anomaly signals, all derived from indexed rows
+- usdc-mainnet-proof.json — x402 exact-scheme USDC settlement on Stellar MAINNET: agent DEX-bought 0.10 Circle USDC (0.8628128 XLM, tx 0be48c2d), paid merchant 0.05 USDC twice via Orbit's own facilitator (settle txs af762e7d + 4f17c372, fee 0.0012104 XLM each), forged PAYMENT-SIGNATURE rejected, replay rejected, merchant holds 0.10 mainnet USDC, total outlay 2.4651736 XLM
 - soroban-proof-mainnet.json — Orbit Guard optimized variant DEPLOYED + INVOKED Stellar MAINNET CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I (https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I), allow tx 55be1c69, needs-approval #11 records nothing, authorize_approved tx 24c796bd, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), upload fee charged 11.1018135 XLM
 - contracts/orbit-guard-policy — custom Soroban policy contract DEPLOYED testnet CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK, fixed revision, allow tx ba6c4354, needs-approval #11 records nothing, authorize_approved tx d66b280e, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), proof public/soroban-proof.json
 
@@ -38,9 +39,10 @@ Receipt: SHA-256 canonical receipt hash anchored in tx memo, independent
 settlement verification against Horizon (issuer-verified leg, exact payee/amount).
 
 ## Honest limitations
-Classifier grades protocol shape, not agent intent. x402/USDC settlement
-proofs are testnet-labelled; the Orbit Guard policy contract itself is
-deployed and invoked on Stellar mainnet (see soroban-proof-mainnet.json,
-optimized no-events variant). Competitors with mainnet wallets (Veil) and deeper dossiers
+Classifier grades protocol shape, not agent intent. The Orbit Guard policy
+contract and x402/USDC settlement are both deployed/proven on Stellar
+mainnet (soroban-proof-mainnet.json + usdc-mainnet-proof.json, optimized
+no-events contract variant); the local server paid endpoint still defaults
+to testnet terms, mainnet settlement is script-driven under a budget cap. Competitors with mainnet wallets (Veil) and deeper dossiers
 (Stellar Policy Pay) remain ahead on those axes; Orbit Lens leads on the
 combined observe+guard+facilitate+receipt loop with measured evidence.
