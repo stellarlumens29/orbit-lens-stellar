@@ -36,18 +36,22 @@ currently returns "Transaction not found" for these transactions.
 ## How to run (one command)
 
 ```bash
-npm install   # only dependency: @stellar/stellar-sdk (settlement signing)
+npm install   # deps: @stellar/stellar-sdk + @x402/stellar + @x402/fetch
 npm start     # open http://localhost:4177
-npm test      # policy + classifier unit tests
+npm test      # policy/classifier/facilitator/auth/rate-limit/state/queue/indexer unit + server integration tests
 npm run usdc    # USDC trustlines + buy 1 testnet USDC via path payment
 npm run x402-pay # pay Stellar's official x402 demo (0.01 testnet USDC, capped)
+npm run x402-selftest # pay our own paid endpoint; self-hosted facilitator verifies + settles, forged signature rejected
 npm run settle  # real testnet settlement: creates a fresh hackathon-only
                 # keypair in .keys/ (gitignored, chmod 600), funds it via
                 # friendbot, pays the merchant, anchors the receipt memo
 ```
 
-No environment variables, no secrets in this repo. The testnet secret key is
-generated locally by `npm run settle` and never leaves your machine.
+No environment variables required, no secrets in this repo. The testnet
+secret key is generated locally by `npm run settle` and never leaves your
+machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
+`ORBIT_TOKEN`, `ORBIT_STATE_FILE`, `ORBIT_INDEXER`, `ORBIT_INDEX_FILE`,
+`ORBIT_INDEX_NETWORK` — see below.
 
 ## What is live vs simulated (honest)
 
@@ -57,25 +61,92 @@ generated locally by `npm run settle` and never leaves your machine.
   with the official SDK), and — when a local testnet key exists — real
   testnet settlement of every ALLOW/APPROVED decision, with the tx hash and
   explorer link on the receipt.
-- **Live x402:** `GET /api/paid/weather` answers `402` with x402 v2 terms
-  base64-encoded in the `PAYMENT-REQUIRED` header (exact scheme,
-  `stellar:testnet`, SEP-41 USDC contract, base-unit amount), per the
-  official Stellar x402 docs. `npm run x402-pay` pays Stellar's official
-  demo endpoint for real (proof above). This demo server does **not**
-  facilitator-verify incoming `PAYMENT-SIGNATURE` retries — that needs a
-  Built on Stellar facilitator API key and is not claimed.
-- **Heuristic:** Horizon does not label x402/MPP settlements. Orbit Lens scores
-  signals (Soroban invoke shape, stablecoin balance change, micropayment size)
-  and shows score + reasons per row. It never claims certainty.
-- **Demo pricing:** catalog list prices are denominated in USDC (what an x402
+- **Live x402 + self-hosted facilitator:** `GET /api/paid/weather` answers
+  `402` with x402 v2 terms base64-encoded in the `PAYMENT-REQUIRED` header
+  (exact scheme, `stellar:testnet`, SEP-41 USDC contract, base-unit amount),
+  per the official Stellar x402 docs. A `PAYMENT-SIGNATURE` retry is verified
+  **and settled by Orbit Lens's own facilitator** (official `@x402/stellar`
+  `ExactStellarScheme`: Soroban simulation, auth-entry and transfer-event
+  validation, terms-match and replay guards) before the result is delivered —
+  a forged signature unlocks nothing. Proven end to end on 26 Dec 2026:
+  forged payload rejected, real 0.05 testnet USDC payment settled, tx
+  [`8bbe635e…`](https://horizon-testnet.stellar.org/transactions/8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9)
+  (ledger 6444574) — [`public/facilitator-proof.json`](public/facilitator-proof.json),
+  reproduce with `npm run x402-selftest`. `npm run x402-pay` also pays
+  Stellar's official demo endpoint for real (proof above).
+- **Heuristic, issuer-verified:** Horizon does not label x402/MPP settlements.
+  Orbit Lens scores independent signals out of 10 and shows score, confidence
+  and reasons per row. A stablecoin *code* alone earns almost nothing — anyone
+  can issue a token called "USDC" — full weight needs a known Circle issuer
+  (mainnet `GA5ZSEJY…`, testnet `GBBD47IF…`), a bare Soroban invoke or
+  claimable-balance claim with no stablecoin movement scores zero, and
+  treasury-size moves are penalised. It never claims certainty.
+- **Demo pricing:** Orbit Guard demo-endpoint list prices are denominated in USDC (what an x402
   seller would charge); Orbit Guard's anchored receipt settlement is native
   XLM (0.05 XLM per allowed call), while the x402 proof above settled real
   testnet USDC through a facilitator. The static GitHub Pages demo runs the
   scan + policy gate + RPC read client-side and shows the anchored proofs;
   live settlement needs the local server + key.
-- **Not yet:** facilitator verification of payments *to* this server,
-  persistent indexer with history/charts, facilitator allowlist learned from
-  observed settlements.
+- **Persistent indexer + live catalog (free public Horizon, no API key):**
+  the server pages Horizon operations behind a persisted paging-token cursor
+  (`.orbit-index.json`, atomic writes, corrupt file quarantined), dedupes by
+  operation id, scores every operation with the same issuer-verified
+  heuristic, auto-syncs (10 pages every 15s, keeping pace with mainnet; `ORBIT_INDEXER=off`
+  disables, `ORBIT_INDEX_NETWORK=testnet` switches network) and derives the
+  catalog from the index: payees with at least one likely agent payment,
+  payment counts, volume, median price hint, unique payers, avg score and a
+  verifiable sample tx (`GET /api/indexer`, `GET /api/catalog`,
+  `POST /api/indexer/sync` for forward/backfill). Possible-only payees never
+  mint a catalog entry and self-payments are excluded. Measured 26 Dec 2026:
+  44,110 mainnet operations indexed, 205 likely agent payments, 51 catalog
+  payees, $168.66 likely volume — [`public/indexer-proof.json`](public/indexer-proof.json). Honest
+  limit: retention is two-tier — scored rows (likely/possible) are kept
+  long-term (cap 10,000) while unscored operations roll in a 10,000-row
+  recent window, because mainnet volume is mostly DEX offers; backfill
+  walks older history on demand. Catalog median/volume are likely-only so
+  a possible swap leg cannot skew the price hint. The static Pages demo runs the same indexer
+  in the browser against public Horizon and persists it in local storage.
+- **Not yet:** history charts over the index, facilitator allowlist learned
+  from observed settlements, mainnet settlement (testnet only by design —
+  no real funds, no mainnet keys anywhere in this repo).
+
+## Security, rate limits & persistence
+
+The state-changing POSTs (`/api/policy`, `/api/agent/run`, `/api/approve`)
+can rewrite the firewall and trigger settlement, so exposure is fail-closed:
+
+| Setup | Behaviour |
+| --- | --- |
+| `npm start` (loopback, no token) | Dashboard + POSTs open on this machine only — judge-friendly default |
+| `ORBIT_TOKEN` set (≥16 chars) | Those POSTs require `Authorization: Bearer <token>` (or `X-Orbit-Token`), timing-safe compared, from every client including loopback. GETs stay open; `/api/paid/*` is gated by the x402 payment itself |
+| `HOST=0.0.0.0` (or any non-loopback) without `ORBIT_TOKEN` | **Refuses to start** — never silently exposes unauthenticated spend endpoints |
+
+```bash
+ORBIT_TOKEN=$(openssl rand -hex 32) HOST=0.0.0.0 npm start
+curl -X POST localhost:4177/api/agent/run -H "Authorization: Bearer $ORBIT_TOKEN" \
+  -H 'content-type: application/json' -d '{"id":"weather"}'
+```
+
+No auto-generated token: the dashboard has no token prompt, so a generated
+one would either break local clicks or have to be served to the browser,
+defeating it. Token mode is for API clients / non-loopback exposure.
+
+- **Rate limits** (per-IP token bucket, all `/api/*`, `429` + `Retry-After`):
+  reads burst 120 / 120-per-min, POSTs burst 30 / 30-per-min, `/api/paid/*`
+  burst 20 / 20-per-min; expensive upstream reads (`/api/scan`,
+  `/api/rpc/events`) cost extra tokens. Socket IP only —
+  `X-Forwarded-For` is not trusted (no configured proxy to trust it from).
+- **Persistent state:** policy, ledger, pending approvals and the
+  facilitator replay guard live in `.orbit-state.json` (gitignored,
+  `chmod 600`, atomic temp-file + fsync + rename writes). A corrupt file is
+  quarantined to `.orbit-state.json.corrupt-*` and defaults load with a
+  warning, never silently overwritten. `ORBIT_STATE_FILE=none` = in-memory.
+- **Settle queue:** Orbit Guard receipt settlement and facilitator
+  verify+settle share one serial queue — account sequence numbers never
+  race, and replay-check → verify → mark-burned (persisted) → settle is
+  atomic per payment. Decisions are reserved in the ledger (and persisted)
+  before settlement is awaited, so concurrent runs cannot both pass the
+  daily cap.
 
 ## Architecture
 
@@ -87,9 +158,25 @@ generated locally by `npm run settle` and never leaves your machine.
 - `src/rpc.js` — Soroban RPC getLatestLedger/getEvents + SDK XDR decoding
 - `src/policy.js` — Orbit Guard policy engine + receipt hashing
 - `src/settle.js` — testnet keypair handling + real settlement + memo anchor
+- `src/facilitator.js` — self-hosted x402 facilitator (verify + settle + replay guard)
+- `src/auth.js` — ORBIT_TOKEN auth (timing-safe, loopback-open, fail-closed exposure)
+- `src/ratelimit.js` — per-IP token buckets (read/write/paid)
+- `src/state.js` — atomic persistent state (policy/ledger/approvals/replay)
+- `src/queue.js` — serial settle queue shared by receipts + facilitator
 - `scripts/settle.mjs` — one-command settlement proof
 - `public/` — dashboard UI (also mirrored to `docs/` for GitHub Pages)
 - `test/run.mjs` — unit tests
+
+## Why this is not just another agent-payment demo
+
+The field already has agent wallets that pay x402 endpoints and monitors that
+watch agent payments. Orbit Lens is the missing middle: the **policy decision
+and the settlement prove each other**. The same system that scores live
+mainnet agent payments also gates an agent's spend (allowlist, caps, human
+approval), verifies incoming exact-scheme payments with its own facilitator,
+settles them on-chain, and anchors a SHA-256 receipt of every allow/deny
+decision in the settlement memo. Observation, firewall and facilitator in one
+auditable loop — every claim above links to a Horizon-verifiable transaction.
 
 ## Who it is for
 

@@ -1,49 +1,120 @@
-// Heuristic classifier for likely x402/MPP agent payments on Stellar.
-// Operation shapes follow the official Stellar operations list
-// (developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations):
-// payment, path_payment_strict_receive/send, create/claim_claimable_balance and
-// invoke_host_function (Soroban / SEP-41 SAC transfer) are the payment-bearing
-// operations an agent settlement can take. Honest by design: Horizon does not
-// label x402 settlements, so we score signals and expose score + reasons
-// instead of claiming certainty.
-const STABLES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
-const isStable = (code) => STABLES.includes((code || '').toUpperCase());
+// Agent-payment classifier v2 for Stellar Horizon operations.
+// Honest by design: Horizon does not label x402/MPP settlements, so we score
+// independent signals and expose score + confidence + reasons, never certainty.
+// v2 hardening vs v1: a stablecoin *code* alone is spoofable (anyone can issue
+// "USDC"), so full weight needs a known issuer; a bare Soroban invoke or a
+// claimable-balance claim with no stablecoin movement no longer scores as a
+// payment; amount tiers distinguish micropayments from treasury moves.
+export const KNOWN_STABLE_ISSUERS = {
+  // Circle USDC issuers: mainnet GA5ZSEJY..., testnet GBBD47IF...
+  // (verified against live Horizon mainnet balance changes, 26 Dec 2026).
+  USDC: [
+    'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+  ],
+};
+const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
+const code = (c) => (c || '').toUpperCase();
+const isStableCode = (c) => STABLE_CODES.includes(code(c));
+const isKnownStable = (c, issuer) =>
+  (KNOWN_STABLE_ISSUERS[code(c)] || []).includes(issuer || '');
+
+function assetParts(asset) {
+  // Horizon classic asset string: "CODE:ISSUER" or "native".
+  const [c, issuer] = String(asset || '').split(':');
+  return { code: c, issuer };
+}
 
 export function classifyOp(op) {
-  const reasons = []; let score = 0;
+  const reasons = [];
+  let score = 0;
   const changes = op.asset_balance_changes || [];
-  const stableChanges = changes.filter((c) => isStable(c.asset_code));
-  // Classic payment-bearing fields, per operation type in the Horizon API.
-  const classic = [];
-  if (op.type === 'payment' && isStable(op.asset_code)) classic.push(op.amount);
-  if ((op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send')) {
-    if (isStable(op.asset_code)) classic.push(op.amount);
-    if (isStable(op.source_asset_code)) classic.push(op.source_amount);
-    if (classic.length) { score += 1; reasons.push('path payment into stablecoin'); }
+  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
+  const codeOnlyChanges = changes.filter(
+    (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer),
+  );
+
+  // Classic payment-bearing fields, per official operation shapes.
+  const classicKnown = [];
+  const classicCodeOnly = [];
+  const pushClassic = (c, issuer, amount) => {
+    if (isKnownStable(c, issuer)) classicKnown.push(amount);
+    else if (isStableCode(c)) classicCodeOnly.push(amount);
+  };
+  if (op.type === 'payment') pushClassic(op.asset_code, op.asset_issuer, op.amount);
+  if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
+    pushClassic(op.asset_code, op.asset_issuer, op.amount);
+    pushClassic(op.source_asset_code, op.source_asset_issuer, op.source_amount);
+    if (classicKnown.length) { score += 1; reasons.push('path payment into issuer-verified stablecoin'); }
   }
-  if (op.type === 'create_claimable_balance' && isStable((op.asset || '').split(':')[0])) {
-    classic.push(op.amount); score += 1; reasons.push('claimable balance created in stablecoin');
+  if (op.type === 'create_claimable_balance') {
+    const a = assetParts(op.asset);
+    pushClassic(a.code, a.issuer, op.amount);
+    if (classicKnown.length) { score += 1; reasons.push('claimable balance in issuer-verified stablecoin'); }
   }
-  if (op.type === 'claim_claimable_balance') { score += 1; reasons.push('claimable balance claimed'); }
-  if (op.type === 'invoke_host_function') { score += 2; reasons.push('Soroban invoke (SEP-41 transfer shape)'); }
-  const amounts = [...stableChanges.map((c) => c.amount), ...classic]
+
+  const knownAmounts = [...knownChanges.map((c) => c.amount), ...classicKnown]
     .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
-  if (amounts.length) { score += 3; reasons.push('stablecoin balance change'); }
-  const amt = amounts.length ? Math.max(...amounts) : 0;
-  if (amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
-  else if (amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
-  if (op.type === 'payment' && amounts.length) { score += 1; reasons.push('classic stablecoin payment'); }
-  const label = score >= 6 ? 'LIKELY_AGENT_PAYMENT' : score >= 4 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
-  return { score, label, reasons, amountUsdc: amt || null };
+  const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
+    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
+
+  if (knownAmounts.length) { score += 4; reasons.push('issuer-verified stablecoin moved'); }
+  else if (codeOnlyAmounts.length) {
+    score += 1; reasons.push('stablecoin code moved but issuer unverified (spoofable)');
+  }
+
+  // Soroban invoke only counts when value actually moved in a stablecoin;
+  // any contract call (vote, mint, swap leg) is not an agent payment.
+  if (op.type === 'invoke_host_function' && knownAmounts.length) {
+    score += 2; reasons.push('Soroban invoke settling issuer-verified stablecoin (SEP-41 shape)');
+  }
+  if (op.type === 'claim_claimable_balance' && knownAmounts.length) {
+    score += 1; reasons.push('claimable stablecoin balance claimed');
+  }
+  if (op.type === 'payment' && knownAmounts.length) {
+    score += 1; reasons.push('classic stablecoin payment');
+  }
+
+  const amt = knownAmounts.length ? Math.max(...knownAmounts)
+    : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
+  if (knownAmounts.length && amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
+  else if (knownAmounts.length && amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
+  else if (amt > 1000) { score -= 2; reasons.push('treasury-size move > $1000 (not agent-like)'); }
+
+  score = Math.max(0, Math.min(10, score));
+  const label = score >= 7 ? 'LIKELY_AGENT_PAYMENT'
+    : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
+  const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
+    : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
+  return { score, maxScore: 10, label, confidence, reasons, amountUsdc: amt || null };
 }
 
 export function aggregate(ops) {
-  const byType = {}, byLabel = {}; let usdcVolume = 0, likely = 0, possible = 0;
+  const byType = {}, byLabel = {};
+  let likely = 0, possible = 0;
+  const likelyAmounts = [];
+  const payers = new Set(), payees = new Set();
   for (const op of ops) {
     byType[op.type] = (byType[op.type] || 0) + 1;
-    const c = classifyOp(op); byLabel[c.label] = (byLabel[c.label] || 0) + 1;
-    if (c.label === 'LIKELY_AGENT_PAYMENT') { likely++; usdcVolume += c.amountUsdc || 0; }
+    const c = classifyOp(op);
+    byLabel[c.label] = (byLabel[c.label] || 0) + 1;
+    if (c.label === 'LIKELY_AGENT_PAYMENT') {
+      likely++;
+      if (c.amountUsdc) likelyAmounts.push(c.amountUsdc);
+      if (op.source_account) payers.add(op.source_account);
+      if (op.to) payees.add(op.to);
+    }
     if (c.label === 'POSSIBLE_AGENT_PAYMENT') possible++;
   }
-  return { total: ops.length, byType, byLabel, likely, possible, usdcVolume: +usdcVolume.toFixed(4) };
+  const sorted = [...likelyAmounts].sort((a, b) => a - b);
+  const median = sorted.length
+    ? sorted[Math.floor(sorted.length / 2)] : null;
+  return {
+    total: ops.length, byType, byLabel, likely, possible,
+    // Volume counts LIKELY rows only, once per operation (max leg), so a
+    // two-sided balance change is never double-counted.
+    usdcVolume: +likelyAmounts.reduce((a, b) => a + b, 0).toFixed(4),
+    medianLikelyUsdc: median === null ? null : +median.toFixed(4),
+    uniquePayers: payers.size, uniquePayees: payees.size,
+  };
 }

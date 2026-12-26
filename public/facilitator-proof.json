@@ -1,0 +1,21 @@
+{
+  "network": "stellar:testnet",
+  "endpoint": "/api/paid/weather (self-hosted facilitator)",
+  "scheme": "exact",
+  "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "amountUsdc": 0.05,
+  "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "payTo": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "facilitator": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "forgedSignatureRejected": true,
+  "httpStatus": 200,
+  "txHash": "8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9",
+  "explorer": "https://horizon-testnet.stellar.org/transactions/8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9",
+  "settlement": {
+    "success": true,
+    "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+    "transaction": "8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9",
+    "network": "stellar:testnet"
+  },
+  "at": "2026-12-26T00:55:29.774Z"
+}

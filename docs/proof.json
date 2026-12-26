@@ -1,13 +1,13 @@
 {
   "network": "stellar:testnet",
-  "label": "Weather nowcast",
-  "receipt": "3290a65e",
-  "memo": "orbitlens:3290a65e",
+  "label": "Translate document",
+  "receipt": "7f96feb7",
+  "memo": "orbitlens:7f96feb7",
   "amountXlm": "0.05",
   "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
   "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
-  "txHash": "68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
-  "ledger": 6313532,
-  "explorer": "https://horizon-testnet.stellar.org/transactions/68be4e95126f9552762da1904dc23afc6584eb93f78aaf6829a4fbc1af8f64f2",
-  "settledAt": "2026-12-18T10:55:15.205Z"
+  "txHash": "b0afc4d237f0171941d02e7c3f14fa7fa814695d3d80479ee75969be7f724db4",
+  "ledger": 6315290,
+  "explorer": "https://horizon-testnet.stellar.org/transactions/b0afc4d237f0171941d02e7c3f14fa7fa814695d3d80479ee75969be7f724db4",
+  "settledAt": "2026-12-18T13:21:45.107Z"
 }

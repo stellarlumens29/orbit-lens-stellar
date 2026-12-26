@@ -18,7 +18,7 @@
     <span class="brandText"><strong>Orbit Lens</strong><small>Agent payments observatory · Stellar</small></span>
   </a>
   <nav class="nav" aria-label="Sections">
-    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
+    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#indexerSection">Indexer + catalog</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
   </nav>
   <a class="builtOn" href="https://stellar.org" target="_blank" rel="noopener" aria-label="Built on Stellar">
     <span>Built on</span><img src="assets/stellar-logo.png" alt="Stellar" width="96" height="30">
@@ -32,13 +32,13 @@
     <div class="heroCopy">
       <p class="eyebrow">Stellar Hacks · Full Orbit · x402 + MPP</p>
       <h1>See agent payments on Stellar.<br><span>Then guard them.</span></h1>
-      <p class="lede">Public trackers don’t cover x402 and MPP agent payments on Stellar yet. Orbit Lens scans live Horizon operations, scores likely agent payments with transparent reasons, and puts a policy firewall in front of every spend — allowlist, caps, human approval, and a receipt for every decision.</p>
+      <p class="lede">Public trackers don’t cover x402 and MPP agent payments on Stellar yet. Orbit Lens indexes live Horizon operations into a persistent cursor-based index, derives a live payee catalog from likely agent payments, scores every row with transparent reasons, and puts a policy firewall in front of every spend — allowlist, caps, human approval, and a receipt for every decision.</p>
       <div class="heroCtas">
         <button class="btn primary" id="tour">▶ Run the 30-second judge tour</button>
         <a class="btn ghost" href="#guardSection">Try Orbit Guard ↓</a>
       </div>
       <ul class="heroTicks">
-        <li>Live Horizon mainnet scan</li><li>Real testnet settlement proof</li><li>Honest heuristic labels</li>
+        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Honest heuristic labels</li>
       </ul>
     </div>
     <aside class="heroPanel" aria-label="Live status">
@@ -56,6 +56,17 @@
       </div>
     </aside>
   </section>
+
+  <!-- THE LOOP: observe -> guard -> facilitator -> receipt, live state each -->
+  <nav class="loopRail" aria-label="How Orbit Lens works">
+    <a class="loopStep" href="#indexerSection"><span class="loopNum">1</span><span class="loopBody"><b>Observe</b><small id="loopObserve">indexing Horizon…</small></span></a>
+    <span class="loopArrow" aria-hidden="true">→</span>
+    <a class="loopStep" href="#guardSection"><span class="loopNum">2</span><span class="loopBody"><b>Guard</b><small id="loopGuard">policy gate armed</small></span></a>
+    <span class="loopArrow" aria-hidden="true">→</span>
+    <a class="loopStep" href="#proofSection"><span class="loopNum">3</span><span class="loopBody"><b>Facilitator</b><small>verify + settle · forged rejected</small></span></a>
+    <span class="loopArrow" aria-hidden="true">→</span>
+    <a class="loopStep" href="#ledgerSection"><span class="loopNum">4</span><span class="loopBody"><b>Receipt</b><small id="loopReceipt">every decision hashed</small></span></a>
+  </nav>
 
   <!-- PROOF -->
   <section class="card proofCard" id="proofSection">
@@ -77,6 +88,22 @@
     <div id="scanOut" aria-live="polite"><div class="skeleton">Scanning Horizon mainnet…</div></div>
   </section>
 
+  <!-- INDEXER + LIVE CATALOG -->
+  <section class="card" id="indexerSection">
+    <div class="cardHead">
+      <div><p class="step">Step 1b · Index</p><h2>Persistent indexer + live catalog <span class="dim">free public Horizon</span></h2></div>
+      <span class="idxBtns"><button class="btn ghost" id="idxBackfill">Backfill older</button>
+      <button class="btn primary" id="idxSync">⟳ Sync indexer</button></span>
+    </div>
+    <p class="hint">Every operation is indexed once with a persisted <b>paging-token cursor</b> and deduped by operation id, so history survives restarts and syncs never re-scan or skip. The catalog below is <b>derived from the index</b>: payee accounts that received likely agent payments, with payment count, volume, median price hint and a sample transaction you can verify. Nothing here is hand-written.</p>
+    <div class="scanMeta" id="idxMeta" aria-live="polite">Loading indexer…</div>
+    <div id="idxStats"></div>
+    <h3 class="idxH">Live catalog — payees discovered on-chain</h3>
+    <div id="idxCatalog" class="idxGrid"><div class="skeleton">Indexing Horizon mainnet…</div></div>
+    <h3 class="idxH">Recently indexed agent payments</h3>
+    <div id="idxRecent"></div>
+  </section>
+
   <!-- GUARD -->
   <section class="card" id="guardSection">
     <div class="cardHead">
@@ -92,6 +119,7 @@
       <li class="arrow" aria-hidden="true">→</li>
       <li><b>4</b><span>Allowed = settle<br><strong>testnet tx + Horizon proof</strong></span></li>
     </ol>
+    <p class="hint">Demo endpoints with list prices, for exercising the policy gate. The live catalog above is the on-chain one.</p>
     <div id="catalog" class="catalog"></div>
     <div id="out" class="decision" aria-live="polite">
       <div class="decisionEmpty"><span class="decisionIcon">◉</span><div><strong>Pick an API above.</strong><p>Watch the policy gate decide — green settles, amber asks a human, red never moves a stroop.</p></div></div>
@@ -152,9 +180,9 @@
   <section class="honest">
     <h2>Live vs simulated — honestly labelled</h2>
     <div class="honestGrid">
-      <div><h3><span class="dot live"></span>Live</h3><p>Horizon mainnet scan, testnet ledger + account lookup, and the anchored settlement proof above. With the local server + key, allowed payments settle for real on testnet.</p></div>
+      <div><h3><span class="dot live"></span>Live</h3><p>Horizon mainnet scan, persistent indexer + derived payee catalog, testnet ledger + account lookup, and the anchored settlement proof above. With the local server + key, allowed payments settle for real on testnet.</p></div>
       <div><h3><span class="dot heur"></span>Heuristic</h3><p>Agent-payment scoring. Horizon has no x402 label, so rows carry score + reasons, never a certainty claim.</p></div>
-      <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Catalog prices are USDC list prices and the 402 terms name the testnet USDC SEP-41 contract; the anchored settlement proof is native XLM, facilitator verification needs an API key and is not claimed here.</p></div>
+      <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Guard demo endpoints carry USDC list prices; the indexer and live catalog run in your browser against public Horizon and persist in local storage. The anchored settlement proof is native XLM; the facilitator proof is testnet USDC verified and settled by Orbit Lens itself.</p></div>
     </div>
   </section>
 </main>

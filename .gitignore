@@ -1,2 +1,10 @@
 .keys/
 node_modules/
+# Persistent runtime state (policy/ledger/approvals/replay) + atomic-write
+# temp files + quarantined corrupt copies. Local only, never committed.
+.orbit-state.json*
+.env*
+.orbit-index.json*
+
+# Demo captures/renders are local deliverables, not repo content
+demo/

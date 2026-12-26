@@ -4,8 +4,8 @@
 //  - static mode (GitHub Pages): Horizon scan + policy gate run client-side,
 //    settlement proof is read from proof.json.
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const money = (n) => '$' + Number(n || 0).toFixed(2);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (n) => '$' + (Math.abs(Number(n || 0)) > 0 && Math.abs(Number(n || 0)) < 0.01 ? Number(n).toFixed(4) : Number(n || 0).toFixed(2));
 let SERVER = true;
 let state = null;
 let tourRunning = false;
@@ -29,30 +29,87 @@ function evaluate(policy, spentToday, req) {
   if (req.amountUsdc > policy.approvalAboveUsdc) return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
   return { decision: 'ALLOW', reasons: ['within policy'] };
 }
-function receiptHash(r) { let h = 2166136261; const s = JSON.stringify(r); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, '0'); }
+async function receiptHash(r) {
+  const canonical = JSON.stringify(r, Object.keys(r).sort());
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+}
+const KNOWN_STABLE_ISSUERS = {
+  USDC: [
+    'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+  ],
+};
+const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
+const code = (c) => (c || '').toUpperCase();
+const isStableCode = (c) => STABLE_CODES.includes(code(c));
+const isKnownStable = (c, issuer) =>
+  (KNOWN_STABLE_ISSUERS[code(c)] || []).includes(issuer || '');
+
+function assetParts(asset) {
+  const [c, issuer] = String(asset || '').split(':');
+  return { code: c, issuer };
+}
+
 function classifyOp(op) {
-  const reasons = []; let score = 0;
-  const STABLES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
-  const isStable = (c) => STABLES.includes((c || '').toUpperCase());
-  const classic = [];
-  if (op.type === 'payment' && isStable(op.asset_code)) classic.push(op.amount);
+  const reasons = [];
+  let score = 0;
+  const changes = op.asset_balance_changes || [];
+  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
+  const codeOnlyChanges = changes.filter(
+    (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer),
+  );
+
+  const classicKnown = [];
+  const classicCodeOnly = [];
+  const pushClassic = (c, issuer, amount) => {
+    if (isKnownStable(c, issuer)) classicKnown.push(amount);
+    else if (isStableCode(c)) classicCodeOnly.push(amount);
+  };
+  if (op.type === 'payment') pushClassic(op.asset_code, op.asset_issuer, op.amount);
   if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
-    if (isStable(op.asset_code)) classic.push(op.amount);
-    if (isStable(op.source_asset_code)) classic.push(op.source_amount);
-    if (classic.length) { score += 1; reasons.push('path payment into stablecoin'); }
+    pushClassic(op.asset_code, op.asset_issuer, op.amount);
+    pushClassic(op.source_asset_code, op.source_asset_issuer, op.source_amount);
+    if (classicKnown.length) { score += 1; reasons.push('path payment into issuer-verified stablecoin'); }
   }
-  if (op.type === 'create_claimable_balance' && isStable((op.asset || '').split(':')[0])) { classic.push(op.amount); score += 1; reasons.push('claimable balance created in stablecoin'); }
-  if (op.type === 'claim_claimable_balance') { score += 1; reasons.push('claimable balance claimed'); }
-  if (op.type === 'invoke_host_function') { score += 2; reasons.push('Soroban invoke (SEP-41 transfer shape)'); }
-  const amounts = [...(op.asset_balance_changes || []).filter((c) => isStable(c.asset_code)).map((c) => c.amount), ...classic]
+  if (op.type === 'create_claimable_balance') {
+    const a = assetParts(op.asset);
+    pushClassic(a.code, a.issuer, op.amount);
+    if (classicKnown.length) { score += 1; reasons.push('claimable balance in issuer-verified stablecoin'); }
+  }
+
+  const knownAmounts = [...knownChanges.map((c) => c.amount), ...classicKnown]
     .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
-  if (amounts.length) { score += 3; reasons.push('stablecoin balance change'); }
-  const amt = amounts.length ? Math.max(...amounts) : 0;
-  if (amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
-  else if (amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
-  if (op.type === 'payment' && amounts.length) { score += 1; reasons.push('classic stablecoin payment'); }
-  const label = score >= 6 ? 'LIKELY_AGENT_PAYMENT' : score >= 4 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
-  return { score, label, reasons, amountUsdc: amt || null };
+  const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
+    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
+
+  if (knownAmounts.length) { score += 4; reasons.push('issuer-verified stablecoin moved'); }
+  else if (codeOnlyAmounts.length) {
+    score += 1; reasons.push('stablecoin code moved but issuer unverified (spoofable)');
+  }
+
+  if (op.type === 'invoke_host_function' && knownAmounts.length) {
+    score += 2; reasons.push('Soroban invoke settling issuer-verified stablecoin (SEP-41 shape)');
+  }
+  if (op.type === 'claim_claimable_balance' && knownAmounts.length) {
+    score += 1; reasons.push('claimable stablecoin balance claimed');
+  }
+  if (op.type === 'payment' && knownAmounts.length) {
+    score += 1; reasons.push('classic stablecoin payment');
+  }
+
+  const amt = knownAmounts.length ? Math.max(...knownAmounts)
+    : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
+  if (knownAmounts.length && amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
+  else if (knownAmounts.length && amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
+  else if (amt > 1000) { score -= 2; reasons.push('treasury-size move > $1000 (not agent-like)'); }
+
+  score = Math.max(0, Math.min(10, score));
+  const label = score >= 7 ? 'LIKELY_AGENT_PAYMENT'
+    : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
+  const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
+    : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
+  return { score, maxScore: 10, label, confidence, reasons, amountUsdc: amt || null };
 }
 
 // --- presentation helpers ---
@@ -94,7 +151,11 @@ async function loadProof() {
       <div id="x402Proof"></div>`;
     fetch('x402-proof.json').then((r) => r.json()).then((x) => {
       const el = $('x402Proof'); if (!el || !x.txHash) return;
-      el.innerHTML = `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
+      el.innerHTML += `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
+    }).catch(() => {});
+    fetch('facilitator-proof.json').then((r) => r.json()).then((x) => {
+      const el = $('x402Proof'); if (!el || !x.txHash) return;
+      el.innerHTML += `<p class="hint" style="margin:10px 0 0">Self-hosted facilitator proof: Orbit Lens verified + settled a <b>${esc(x.amountUsdc)} testnet USDC</b> exact-scheme payment to its own paid endpoint and rejected a forged signature · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
     }).catch(() => {});
   } catch {
     $('proof').innerHTML = '<div class="empty">No settlement proof yet. Run <code>npm run settle</code> locally to anchor one.</div>';
@@ -137,6 +198,8 @@ function render() {
           <button class="btn small red" onclick="approve('${a.id}',false)">✕ Reject</button>
         </span></div>`).join('')
     : '<div class="empty">Nothing waiting. Buys above your approval threshold land here first — try <b>Translate document</b>.</div>';
+  $('loopGuard').textContent='cap '+money(s.policy.dailyCapUsdc)+'/day · approval above '+money(s.policy.approvalAboveUsdc);
+  $('loopReceipt').textContent=s.ledger.length+' decision(s) hashed · '+s.approvals.length+' waiting';
   $('ledgerCount').textContent = s.ledger.length + (s.ledger.length === 1 ? ' decision' : ' decisions');
   $('ledger').innerHTML = s.ledger.length
     ? s.ledger.map((r) => `<div class="ledgerRow">
@@ -209,7 +272,7 @@ async function run(id) {
     await new Promise((r) => setTimeout(r, 450)); // let the gate moment read on screen
     const verdict = evaluate(state.policy, spentLocal(), item);
     const rec = { at: new Date().toISOString(), api: item.label, host: item.host, amountUsdc: item.amountUsdc, decision: verdict.decision, reasons: verdict.reasons, settlement: verdict.decision === 'ALLOW' ? 'static demo — run npm start for live testnet settlement' : undefined };
-    rec.receipt = receiptHash(rec);
+    rec.receipt = await receiptHash(rec);
     state.ledger.unshift(rec);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, id: rec.receipt, result: item.result });
     state.spentToday = +spentLocal().toFixed(2);
@@ -237,7 +300,7 @@ async function approve(id, ok) {
     state.approvals = state.approvals.filter((x) => x.id !== id);
     const rec = { ...a, decision: ok ? 'APPROVED' : 'DENIED', at: new Date().toISOString(), reasons: [ok ? 'approved by human' : 'rejected by human'] };
     delete rec.result; delete rec.id;
-    rec.receipt = receiptHash(rec);
+    rec.receipt = await receiptHash(rec);
     if (ok) rec.settlement = 'static demo — run npm start for live testnet settlement';
     state.ledger.unshift(rec);
     state.spentToday = +spentLocal().toFixed(2);
@@ -303,13 +366,13 @@ async function scan() {
       }
       ops = ops.slice(0, 500);
       rows = ops.map((op) => ({ at: op.created_at, type: op.type, tx: op.transaction_hash, ...classifyOp(op) }));
-      summary = { total: ops.length, likely: rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT').length, possible: rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length, usdcVolume: +rows.reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(2) };
+      summary = { total: ops.length, likely: rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT').length, possible: rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length, usdcVolume: +rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT').reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(4) };
     }
     const possible = summary.possible ?? rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length;
     $('kpiScanned').textContent = summary.total;
     $('kpiLikely').textContent = summary.likely;
     $('kpiVolume').textContent = money(summary.usdcVolume);
-    $('scanMeta').textContent = `${network} · scanned ${fmtTime(scannedAt)} · ${summary.total} operations · heuristic score /8, reasons on every row`;
+    $('scanMeta').textContent = `${network} · scanned ${fmtTime(scannedAt)} · ${summary.total} operations · heuristic score /10, issuer-verified, reasons on every row`;
     const shown = rows.filter((r) => r.label !== 'OTHER').sort((a, b) => b.score - a.score).slice(0, 20);
     $('scanOut').innerHTML = `
       <div class="scanSummary">
@@ -321,8 +384,8 @@ async function scan() {
       ? shown.map((r) => {
           const cls = r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible';
           return `<div class="scanRow">
-            <div class="scoreBadge ${cls}"><b>${r.score}/8</b><small>${cls.toUpperCase()}</small>
-              <div class="scoreBar"><i style="width:${(r.score / 8) * 100}%"></i></div></div>
+            <div class="scoreBadge ${cls}"><b>${r.score}/10</b><small>${cls.toUpperCase()}</small>
+              <div class="scoreBar"><i style="width:${(r.score / 10) * 100}%"></i></div></div>
             <div class="scanMain">
               <div class="scanTitle">${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}</div>
               <div class="reasons">${r.reasons.map((x) => `<span class="reason">${esc(x)}</span>`).join('') || '<span class="reason">no strong signals</span>'}</div>
@@ -362,6 +425,184 @@ $('tour').onclick = async () => {
 };
 
 
+
+// --- persistent indexer + live catalog ---
+// Server mode reads /api/indexer (index persisted on disk, auto-syncing).
+// Static mode runs the same indexer in the browser against free public
+// Horizon and persists cursor + rows in localStorage, so the hosted page
+// also accumulates real history instead of forgetting every scan.
+const IDX_KEY = 'orbit-index-v1';
+const IDX_CAP = 3000;
+const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
+function extractPayee(op) {
+  if (op.to && ACCOUNT_RE.test(op.to)) return op.to;
+  let best = null;
+  for (const c of (Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [])) {
+    if (!c || !ACCOUNT_RE.test(c.to || '') || c.to === op.source_account) continue;
+    const amt = Math.abs(parseFloat(c.amount || '0'));
+    if (Number.isFinite(amt) && (!best || amt > best.amt)) best = { to: c.to, amt };
+  }
+  return best ? best.to : null;
+}
+function opToRow(op) {
+  const c = classifyOp(op);
+  return { id: String(op.id), pagingToken: String(op.paging_token || op.id),
+    tx: String(op.transaction_hash || ''), type: String(op.type || 'unknown'),
+    at: String(op.created_at || ''),
+    source: ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null,
+    payee: extractPayee(op), score: c.score, label: c.label,
+    amountUsdc: c.amountUsdc, reasons: c.reasons };
+}
+function buildCatalog(rows) {
+  const byPayee = new Map();
+  for (const r of rows) {
+    if (r.label === 'OTHER' || !r.payee || r.payee === r.source) continue;
+    let e = byPayee.get(r.payee);
+    if (!e) { e = { payee: r.payee, payments: 0, likely: 0, possible: 0, volumeMicro: 0,
+      amounts: [], payers: new Set(), scoreSum: 0, firstSeen: r.at, lastSeen: r.at, sampleTx: r.tx };
+      byPayee.set(r.payee, e); }
+    e.payments++;
+    if (r.label === 'LIKELY_AGENT_PAYMENT') e.likely++; else e.possible++;
+    // Median/volume are likely-only: a possible swap leg must not skew the price hint.
+    if (r.amountUsdc && r.label === 'LIKELY_AGENT_PAYMENT') { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
+    if (r.source) e.payers.add(r.source);
+    e.scoreSum += r.score;
+    if (r.at < e.firstSeen) e.firstSeen = r.at;
+    if (r.at > e.lastSeen) { e.lastSeen = r.at; e.sampleTx = r.tx; }
+  }
+  const median = (xs) => { const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2);
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+  return [...byPayee.values()].filter((e) => e.likely > 0).map((e) => ({
+    payee: e.payee, payments: e.payments, likely: e.likely, possible: e.possible,
+    volumeUsdc: +(e.volumeMicro / 1e6).toFixed(4),
+    medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(4) : null,
+    uniquePayers: e.payers.size, avgScore: +(e.scoreSum / e.payments).toFixed(1),
+    firstSeen: e.firstSeen, lastSeen: e.lastSeen, sampleTx: e.sampleTx,
+  })).sort((a, b) => b.likely - a.likely || b.payments - a.payments || b.volumeUsdc - a.volumeUsdc);
+}
+function idxLoadLocal() {
+  try {
+    const j = JSON.parse(localStorage.getItem(IDX_KEY) || 'null');
+    if (j && Array.isArray(j.rows)) return j;
+  } catch { /* corrupted local index starts fresh */ }
+  return { cursor: null, backfillCursor: null, seenTotal: 0, lastSyncAt: null, rows: [] };
+}
+function idxSnapshotLocal(d) {
+  const catalog = buildCatalog(d.rows);
+  const likely = d.rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT');
+  return {
+    stats: { network: 'mainnet', horizon: 'https://horizon.stellar.org',
+      indexedTotal: d.seenTotal, retained: d.rows.length, likely: likely.length,
+      possible: d.rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length,
+      likelyVolumeUsdc: likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,
+      catalogSize: catalog.length, cursor: d.cursor,
+      newestAt: d.rows[0]?.at || null, oldestAt: d.rows[d.rows.length - 1]?.at || null,
+      lastSyncAt: d.lastSyncAt, persistent: true },
+    catalog: catalog.slice(0, 50),
+    recent: d.rows.filter((r) => r.label !== 'OTHER').slice(0, 50),
+  };
+}
+async function idxSyncLocal(direction) {
+  const d = idxLoadLocal();
+  let url;
+  if (direction === 'backfill') {
+    if (!d.backfillCursor) return idxSnapshotLocal(d);
+    url = 'https://horizon.stellar.org/operations?order=desc&limit=200&cursor=' + d.backfillCursor;
+  } else if (d.cursor) {
+    url = 'https://horizon.stellar.org/operations?order=asc&limit=200&cursor=' + d.cursor;
+  } else {
+    url = 'https://horizon.stellar.org/operations?order=desc&limit=200';
+  }
+  const known = new Set(d.rows.map((r) => r.id));
+  let added = 0;
+  for (let page = 0; page < 3 && url; page++) {
+    const j = await (await fetch(url)).json();
+    const records = j?._embedded?.records || [];
+    for (const op of records) {
+      if (!op || known.has(String(op.id))) continue;
+      const row = opToRow(op);
+      if (!/^\d+$/.test(row.id) || !/^[0-9a-f]{64}$/.test(row.tx)) continue;
+      known.add(row.id); d.rows.push(row); added++;
+    }
+    const next = j?._links?.next?.href;
+    url = records.length && next && new URL(next).origin === 'https://horizon.stellar.org' ? next : null;
+  }
+  d.rows.sort((a, b) => (BigInt(b.pagingToken) > BigInt(a.pagingToken) ? 1 : -1));
+  // Two-tier retention, same as server: scored rows kept, unscored roll.
+  let other = 0; let scored = 0;
+  d.rows = d.rows.filter((r) => (r.label === 'OTHER' ? ++other <= 2000 : ++scored <= IDX_CAP));
+  d.seenTotal += added;
+  if (d.rows.length) {
+    d.cursor = d.rows[0].pagingToken;
+    d.backfillCursor = d.rows[d.rows.length - 1].pagingToken;
+  }
+  d.lastSyncAt = new Date().toISOString();
+  try { localStorage.setItem(IDX_KEY, JSON.stringify(d)); } catch { /* quota: keep in-memory */ }
+  return { ...idxSnapshotLocal(d), added };
+}
+function renderIndexer(snap) {
+  const st = snap.stats;
+  $('idxMeta').textContent = `${st.network} · ${st.horizon} · cursor ${st.cursor || '—'}`
+    + ` · last sync ${st.lastSyncAt ? fmtTime(st.lastSyncAt) : 'never'}`
+    + ` · window ${st.oldestAt ? fmtTime(st.oldestAt) : '—'} → ${st.newestAt ? fmtTime(st.newestAt) : '—'}`
+    + (SERVER ? ' · persisted on disk, auto-syncing' : ' · persisted in your browser');
+  const lo=$('loopObserve'); if(lo) lo.textContent=Number(st.indexedTotal).toLocaleString()+' ops indexed · '+st.catalogSize+' catalog payees';
+  $('idxStats').innerHTML = `<div class="scanSummary">
+    <span class="sumChip"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations indexed</span>
+    <span class="sumChip likely"><b>${st.likely}</b> likely agent payments</span>
+    <span class="sumChip possible"><b>${st.possible}</b> possible</span>
+    <span class="sumChip"><b>${st.catalogSize}</b> catalog payees</span>
+    <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> likely volume indexed</span>
+  </div>`;
+  $('idxCatalog').innerHTML = snap.catalog.length ? snap.catalog.slice(0, 9).map((c) => `
+    <div class="idxCard">
+      <span class="idxPayee">${esc(c.payee)}</span>
+      <div class="idxPrice">${c.medianUsdc != null ? money(c.medianUsdc) : '—'} <small>median payment</small></div>
+      <div class="idxMeta"><b>${c.likely}</b> likely · ${c.payments} payments · ${money(c.volumeUsdc)} likely volume<br>
+      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'} · avg score ${c.avgScore}/10<br>
+      last seen ${esc(fmtTime(c.lastSeen))}</div>
+      <a href="https://stellar.expert/explorer/public/tx/${esc(c.sampleTx)}" target="_blank" rel="noopener">verify sample tx ↗</a>
+    </div>`).join('')
+    : '<div class="empty">No likely agent payments indexed yet — sync again or backfill older history.</div>';
+  $('idxRecent').innerHTML = snap.recent.length ? snap.recent.slice(0, 8).map((r) => `
+    <div class="idxRecentRow">
+      <span class="scoreBadge ${r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible'}"><b>${r.score}/10</b></span>
+      <span class="grow"><b>${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ' · ' + money(r.amountUsdc) : ''}</b>
+      ${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}
+      <br>${esc((r.reasons || []).join(' · '))}</span>
+      <span>${esc(fmtTime(r.at))}<br><a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.tx))} ↗</a></span>
+    </div>`).join('')
+    : '<div class="empty">Nothing scored yet in the indexed window.</div>';
+}
+async function loadIndexer(syncDirection) {
+  try {
+    let snap;
+    if (SERVER) {
+      if (syncDirection) {
+        const r = await fetch('/api/indexer/sync', { method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pages: 5, direction: syncDirection }) });
+        snap = await r.json();
+        if (!r.ok) throw new Error(snap.error || 'indexer sync failed');
+        toast('Indexer synced · +' + snap.added + ' operations');
+      } else {
+        snap = await (await fetch('/api/indexer')).json();
+      }
+    } else {
+      snap = await idxSyncLocal(syncDirection || 'forward');
+      if (syncDirection) toast('Indexer synced · +' + (snap.added || 0) + ' operations');
+    }
+    renderIndexer(snap);
+    return snap;
+  } catch (e) {
+    $('idxMeta').textContent = 'Indexer unavailable — Horizon may be rate-limiting. Try again shortly.';
+    $('idxCatalog').innerHTML = `<div class="errorBox"><strong>Indexer failed.</strong> ${esc(e.message || e)}</div>`;
+    return null;
+  }
+}
+$('idxSync').onclick = () => loadIndexer('forward');
+$('idxBackfill').onclick = () => loadIndexer('backfill');
+
 // --- Soroban RPC live USDC contract events (official testnet endpoint) ---
 async function loadRpc() {
   const out = $('rpcOut'); if (!out) return;
@@ -374,12 +615,21 @@ async function loadRpc() {
         const b = await r.json(); if (b.error) throw new Error(b.error.message); return b.result;
       };
       const latest = await call('getLatestLedger');
-      const res = await call('getEvents', { startLedger: Math.max(1, latest.sequence - 300), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 8 } });
-      j = { live: true, latestLedger: latest.sequence, protocolVersion: latest.protocolVersion, events: (res.events || []).map((ev) => ({ ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, event: 'transfer' })) };
+      // getEvents pages forward: walk the cursor so rows are the newest in
+      // the window, not the oldest. Static mode has no SDK, so events are
+      // labelled raw (server mode decodes topics/amounts with the SDK).
+      let cursor; const all = [];
+      for (let page = 0; page < 12; page++) {
+        const res = await call('getEvents', { ...(cursor ? {} : { startLedger: Math.max(1, latest.sequence - 400) }), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) } });
+        all.push(...(res.events || []));
+        if (!res.cursor || res.cursor === cursor || (res.events || []).length < 100) break;
+        cursor = res.cursor;
+      }
+      j = { live: true, latestLedger: latest.sequence, protocolVersion: latest.protocolVersion, decoded: false, events: all.slice(-8).map((ev) => ({ ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, event: 'USDC contract event' })) };
     }
     $('rpcChip').textContent = 'LIVE · ledger #' + Number(j.latestLedger).toLocaleString();
     $('rpcChip').className = 'chip ok';
-    out.innerHTML = `<p class="rpcMeta">Latest testnet ledger <b>#${esc(Number(j.latestLedger).toLocaleString())}</b> · protocol ${esc(j.protocolVersion)} · ${j.events.length} recent USDC contract events decoded</p>` +
+    out.innerHTML = `<p class="rpcMeta">Latest testnet ledger <b>#${esc(Number(j.latestLedger).toLocaleString())}</b> · protocol ${esc(j.protocolVersion)} · ${j.events.length} recent USDC contract events ${j.decoded === false ? '(raw, static mode)' : 'decoded'}</p>` +
       (j.events.length ? j.events.map((e) => `<div class="rpcRow">
         <div class="rpcAmt">${e.amountUsdc != null ? money(e.amountUsdc) : 'USDC'}</div>
         <div class="rpcMain"><b style="color:var(--text)">${esc(e.event || 'transfer')}</b> on the testnet USDC SEP-41 contract${e.from ? `<br>from <code>${esc(e.from)}</code>` : ''}${e.to ? `<br>to <code>${esc(e.to)}</code>` : ''}</div>
@@ -391,4 +641,4 @@ async function loadRpc() {
   }
 }
 
-load().then(() => { scan(); loadRpc(); });
+load().then(() => { scan(); loadIndexer(); loadRpc(); });

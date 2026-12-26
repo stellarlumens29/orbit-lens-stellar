@@ -12,8 +12,12 @@ export const HORIZON_TESTNET = 'https://horizon-testnet.stellar.org';
 export const EXPLORER_TX = (hash) => `https://horizon-testnet.stellar.org/transactions/${hash}`;
 
 export function loadKeys() {
-  if (!fs.existsSync(KEY_FILE)) return null;
-  return JSON.parse(fs.readFileSync(KEY_FILE, 'utf8'));
+  try {
+    if (!fs.existsSync(KEY_FILE)) return null;
+    const keys = JSON.parse(fs.readFileSync(KEY_FILE, 'utf8'));
+    if (!keys.agent?.publicKey || !keys.merchant?.publicKey) return null;
+    return keys;
+  } catch { return null; }
 }
 
 async function friendbot(pub) {
@@ -25,20 +29,34 @@ async function friendbot(pub) {
 // Create (once) fresh hackathon-only testnet keypairs: agent + merchant.
 export async function ensureKeys(SDK) {
   let keys = loadKeys();
-  if (keys) return keys;
+  if (keys && keys.facilitator) return keys;
+  if (keys) {
+    // Migrate: add a dedicated facilitator account. It must be distinct from
+    // payer and merchant — the x402 facilitator safety checks reject any
+    // settlement where the facilitator is a party to the transfer.
+    const facilitator = SDK.Keypair.random();
+    keys.facilitator = { publicKey: facilitator.publicKey(), secret: facilitator.secret() };
+    fs.writeFileSync(KEY_FILE, JSON.stringify(keys, null, 2), { mode: 0o600 });
+    fs.chmodSync(KEY_FILE, 0o600);
+    await friendbot(keys.facilitator.publicKey);
+    return keys;
+  }
   const agent = SDK.Keypair.random();
   const merchant = SDK.Keypair.random();
+  const facilitator = SDK.Keypair.random();
   keys = {
     network: 'stellar:testnet',
     createdAt: new Date().toISOString(),
     agent: { publicKey: agent.publicKey(), secret: agent.secret() },
     merchant: { publicKey: merchant.publicKey(), secret: merchant.secret() },
+    facilitator: { publicKey: facilitator.publicKey(), secret: facilitator.secret() },
   };
   fs.mkdirSync(path.dirname(KEY_FILE), { recursive: true });
   fs.writeFileSync(KEY_FILE, JSON.stringify(keys, null, 2), { mode: 0o600 });
   fs.chmodSync(KEY_FILE, 0o600);
   await friendbot(keys.agent.publicKey);
   await friendbot(keys.merchant.publicKey);
+  await friendbot(keys.facilitator.publicKey);
   return keys;
 }
 

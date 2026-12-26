@@ -1,0 +1,114 @@
+// Self-hosted x402 facilitator for Orbit Lens's own paid endpoints.
+// Uses the official @x402/stellar ExactStellarScheme facilitator: verify()
+// simulates the Soroban transfer and validates auth entries, event shape,
+// amount, asset and recipient; settle() submits it on testnet with the
+// facilitator account sponsoring fees. No third-party facilitator API key,
+// and — unlike the old demo behaviour — a PAYMENT-SIGNATURE header alone
+// never unlocks a result: garbage, wrong-amount, wrong-recipient and
+// replayed payloads are all rejected before anything is delivered.
+import { createHash } from 'node:crypto';
+import { loadKeys, ensureKeys, EXPLORER_TX } from './settle.js';
+import { TESTNET } from './stellar.js';
+import { createSerialQueue } from './queue.js';
+
+// Fallbacks for standalone use (scripts). server.mjs injects its shared
+// settle queue and the persistent replay guard from src/state.js, so a
+// payload burned before a restart stays burned after it.
+const seenPayloads = new Set();
+const defaultQueue = createSerialQueue();
+let schemePromise = null;
+
+async function getScheme() {
+  if (!schemePromise) {
+    schemePromise = (async () => {
+      const SDK = await import('@stellar/stellar-sdk');
+      const keys = await ensureKeys(SDK);
+      if (!keys?.facilitator) return null;
+      const { createEd25519Signer } = await import('@x402/stellar');
+      const { ExactStellarScheme } = await import('@x402/stellar/exact/facilitator');
+      const signer = createEd25519Signer(keys.facilitator.secret, TESTNET.network);
+      return {
+        scheme: new ExactStellarScheme([signer], {
+          rpcConfig: { url: TESTNET.rpc, horizonUrl: TESTNET.horizon },
+        }),
+        facilitator: keys.facilitator.publicKey,
+        merchant: keys.merchant.publicKey,
+      };
+    })().catch((e) => { schemePromise = null; throw e; });
+  }
+  return schemePromise;
+}
+
+export function decodePaymentSignature(header) {
+  if (!header || typeof header !== 'string' || header.length > 65536) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+    if (!payload || payload.x402Version !== 2 || !payload.accepted || !payload.payload) return null;
+    return payload;
+  } catch { return null; }
+}
+
+// requirements: the exact accepts[0] terms this server issued for the item.
+// opts: { queue, hasReplay, markReplay, getScheme } — queue/hasReplay/
+// markReplay are injected by server.mjs (shared settle queue + persistent
+// replay guard); getScheme is a test seam. Returns {ok:true, payer, txHash,
+// explorer, facilitator} or {ok:false, error}.
+export async function verifyAndSettle(header, requirements, opts = {}) {
+  const payload = decodePaymentSignature(header);
+  if (!payload) return { ok: false, error: 'malformed PAYMENT-SIGNATURE' };
+  // The payload must accept exactly the terms we issued — never trust the
+  // client's copy for amount/recipient/asset. (Cheap rejects stay outside
+  // the queue so garbage never blocks a real settlement.)
+  const a = payload.accepted;
+  if (a.scheme !== requirements.scheme || a.network !== requirements.network
+    || String(a.amount) !== String(requirements.amount)
+    || a.asset !== requirements.asset || a.payTo !== requirements.payTo) {
+    return { ok: false, error: 'payment terms do not match issued requirements' };
+  }
+  const fingerprint = createHash('sha256').update(header).digest('hex');
+  const hasReplay = opts.hasReplay || ((fp) => seenPayloads.has(fp));
+  const markReplay = opts.markReplay || ((fp) => { seenPayloads.add(fp); });
+  const queue = opts.queue || defaultQueue;
+
+  // Serialised: replay-check -> verify -> mark -> settle is atomic per
+  // payment, and the facilitator account sequence never races another
+  // settlement (Orbit Guard receipts share this queue in server.mjs).
+  return queue.enqueue(async () => {
+    if (hasReplay(fingerprint)) {
+      return { ok: false, error: 'payment payload already used (replay)' };
+    }
+    const ctx = await (opts.getScheme || getScheme)();
+    if (!ctx) return { ok: false, error: 'facilitator not configured (no local testnet key)' };
+
+    const verified = await ctx.scheme.verify(payload, requirements);
+    if (!verified.isValid) {
+      return { ok: false, error: 'facilitator verify failed: ' + (verified.invalidReason || 'invalid payment') };
+    }
+    // Burn the payload (persisted by the injected guard) BEFORE settling:
+    // a crash or a settle failure must never make it reusable, because the
+    // transfer may already have landed. If the burn cannot be persisted,
+    // fail closed and do not settle at all.
+    try {
+      markReplay(fingerprint);
+    } catch (e) {
+      return { ok: false, error: 'replay guard persistence failed, refusing to settle: ' + String(e.message || e).slice(0, 120) };
+    }
+    const settled = await ctx.scheme.settle(payload, requirements);
+    if (!settled.success) {
+      return { ok: false, error: 'facilitator settle failed: ' + (settled.errorReason || 'unknown') };
+    }
+    return {
+      ok: true,
+      payer: settled.payer || verified.payer || null,
+      txHash: settled.transaction,
+      explorer: EXPLORER_TX(settled.transaction),
+      facilitator: ctx.facilitator,
+      network: TESTNET.network,
+    };
+  });
+}
+
+export function facilitatorReady() {
+  const keys = loadKeys();
+  return Boolean(keys?.facilitator);
+}

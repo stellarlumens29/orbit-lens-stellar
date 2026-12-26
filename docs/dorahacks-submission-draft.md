@@ -13,11 +13,16 @@ the receipt hash anchored in the transaction memo.
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
 hackathon Ideas page says so. Orbit Lens fills that gap from both sides.
 
-Observatory: it scans the latest 500 Horizon mainnet operations live and
-scores likely agent payments with transparent heuristics (Soroban invoke
-shape, stablecoin balance change, micropayment size). Horizon does not label
-x402 settlements, so every row shows its score and reasons instead of claiming
-certainty.
+Observatory: a persistent indexer pages Horizon mainnet operations behind a
+saved cursor (free public Horizon, no API key), dedupes by operation id and
+scores likely agent payments with transparent, issuer-verified heuristics
+(Soroban invoke shape, stablecoin balance change, micropayment size). The
+live catalog is derived from that index — payees that actually received
+likely agent payments, with counts, volume, median price hint and a sample
+transaction anyone can verify; nothing is hand-written. Horizon does not
+label x402 settlements, so every row shows its score and reasons instead of
+claiming certainty. Measured 26 Dec: 44,110 operations indexed, 205 likely
+agent payments, 51 catalog payees, $168.66 likely volume.
 
 Orbit Guard: before an agent pays a 402 challenge, a policy firewall checks
 allowlist, per-call cap, daily cap and human-approval threshold. Every
@@ -31,9 +36,14 @@ Official Stellar rails: Horizon operation shapes drive the classifier, Soroban
 RPC streams live USDC SEP-41 contract events, and the paid endpoint answers
 x402 v2 exact-scheme Payment Required. Real testnet USDC settlement is proven:
 trustlines, a 1 USDC path payment, and a 0.01 USDC x402 demo payment settled
-through the facilitator (tx 631c28ae, ledger 6314071). Honest scope: our own
-server does not yet verify incoming facilitator payments (needs facilitator API
-key) and there is no persistent indexer yet, labelled as such in the README.
+through the facilitator (tx 631c28ae, ledger 6314071). Since then Orbit Lens
+also runs its own facilitator: it verified and settled a real 0.05 testnet
+USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
+6444574) and rejected a forged PAYMENT-SIGNATURE, reproducible with
+npm run x402-selftest. The classifier is issuer-verified (a spoofed "USDC"
+code from an unknown issuer scores near zero). Honest scope: indexer retention is two-tier (scored rows kept long-term,
+unscored operations in a rolling window, backfill on demand) and settlement is testnet-only, labelled
+as such in the README.
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
@@ -53,6 +63,9 @@ key) and there is no persistent indexer yet, labelled as such in the README.
   successful, ledger 6314071, invoke_host_function (0.01 USDC testnet)
 - Agent: GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6
 - Merchant: GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL
+- Self-hosted facilitator settled tx: 8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9
+  https://horizon-testnet.stellar.org/transactions/8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9
+  successful, ledger 6444574, 0.05 testnet USDC agent -> merchant, facilitator GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446
 
 ## Track / tags
 Open theme (no required theme). Tags: AI Agents, Payments, x402, MPP, DeFi tooling.
