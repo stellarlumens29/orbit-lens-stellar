@@ -338,3 +338,89 @@ html,body{overflow-x:clip}
 
 .scoreBadge{min-width:118px;text-align:center}
 .scoreBadge small{font-size:10px;letter-spacing:.04em;overflow-wrap:anywhere}
+
+/* --- mobile overflow audit fix (26 Dec, user screenshot) + control plane --- */
+html,body{overflow-x:clip;max-width:100%}
+main{width:100%}
+img,svg{max-width:100%}
+.hero>*,.proofGrid>*,.kpis>*,.twoCol>*,.honestGrid>*,.addrGrid>*,.policyGrid>*{min-width:0}
+.hero{grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr)}
+.hero h1{font-size:clamp(34px,5.2vw,60px);overflow-wrap:break-word}
+.eyebrow{overflow-wrap:anywhere}
+.proofGrid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.proofCell{min-width:0}
+.proofCell b{overflow-wrap:anywhere;word-break:break-word}
+.kpis{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.kpi{min-width:0}.kpi b{overflow-wrap:anywhere}
+.txLine code{min-width:0;flex:1 1 180px}
+.idxGrid{grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr))}
+.catalog{grid-template-columns:repeat(auto-fit,minmax(min(196px,100%),1fr))}
+.decisionGrid{grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr))}
+.docsGrid{grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.idxRecentRow .grow{min-width:min(220px,100%)}
+.toolRow .growLabel{min-width:min(220px,100%)}
+.toolRow input,.toolRow select{width:100%;min-width:0;max-width:100%}
+.chartWrap{overflow-x:hidden}
+.chartWrap svg{min-width:0;width:100%}
+.tableScroll{max-width:100%}
+.histTable table{min-width:0}
+.histTable th,.histTable td{white-space:normal;overflow-wrap:anywhere;padding:8px 7px}
+.scanRow{grid-template-columns:118px minmax(0,1fr) 190px}
+.scoreBadge{min-width:0}
+.loopStep{min-width:0}
+.topbar{flex-wrap:wrap}
+.brand{min-width:0}
+code{overflow-wrap:anywhere}
+.lookupRow input{min-width:0;flex:1}
+.cardHead>*{min-width:0}
+.idxBtns{display:flex;gap:9px;flex-wrap:wrap}
+.agentGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:13px;margin:14px 0}
+.agentCard{background:rgba(7,12,26,.65);border:1px solid var(--line);border-radius:16px;padding:17px;min-width:0}
+.agentCard h3{margin:0 0 4px;font-size:18px;overflow-wrap:anywhere}
+.agentMeta{color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+.statusPill{display:inline-block;padding:4px 11px;border-radius:99px;font-size:12px;font-weight:900;letter-spacing:.05em}
+.statusPill.active{background:rgba(94,234,160,.16);color:var(--green);border:1px solid rgba(94,234,160,.5)}
+.statusPill.paused{background:rgba(255,209,102,.14);color:var(--gold);border:1px solid rgba(255,209,102,.5)}
+.statusPill.killed{background:rgba(255,133,133,.14);color:#ff9c9c;border:1px solid rgba(255,133,133,.55)}
+.agentBtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.btn.danger{background:rgba(255,133,133,.14);color:#ffb3b3;border:1px solid rgba(255,133,133,.55)}
+.controlGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:15px;margin-top:16px}
+.controlBox{background:rgba(7,12,26,.6);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}
+.controlBox h3{margin:0 0 6px;font-size:17px}
+.controlBox label{display:flex;flex-direction:column;gap:6px;color:var(--muted);font-weight:700;font-size:13.5px;margin:10px 0}
+.controlBox input,.controlBox select,.controlBox textarea{background:#070d1d;border:1px solid var(--line2);color:var(--text);border-radius:11px;padding:11px 13px;font:inherit;font-weight:600;min-height:44px;width:100%;min-width:0;max-width:100%}
+.controlBox textarea{font-family:var(--mono);font-size:12px;min-height:130px}
+.controlOut{margin-top:12px;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.controlOut b{color:var(--text)}
+.riskBar{height:10px;background:#0a1122;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:8px 0}
+.riskBar i{display:block;height:100%;background:linear-gradient(90deg,var(--green),var(--gold),var(--red))}
+@media (max-width:960px){.hero{grid-template-columns:minmax(0,1fr)}.proofGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+@media (max-width:620px){
+  .proofGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px}
+  .proofCell{padding:12px}.proofCell b{font-size:14.5px}
+  .scanRow{grid-template-columns:86px minmax(0,1fr);padding:13px 12px;gap:11px}
+  .card h2{font-size:23px;overflow-wrap:break-word}
+  .chip{white-space:normal;text-align:center}
+  .btn{max-width:100%;white-space:normal;text-align:center;justify-content:center}
+  .heroCtas .btn{flex:1 1 100%}
+  .loopStep{flex:1 1 calc(50% - 6px);padding:12px}
+  .kpi b{font-size:21px}
+  .budgetRow{flex-wrap:wrap;gap:4px}
+  .sumChip{max-width:100%;overflow-wrap:anywhere}
+  .ledgerRow{grid-template-columns:38px minmax(0,1fr);padding:13px 12px}
+  .approvalRow{padding:14px 13px}
+  .approveBtns{display:flex;gap:8px;flex-wrap:wrap}
+  .histTable table{font-size:12px}
+  .toolRow label{flex:1 1 min(140px,100%)}
+  .idxBtns .btn{flex:1}
+}
+@media (max-width:380px){
+  main{padding:18px 11px 6px}
+  .card{padding:18px 13px}
+  .heroPanel{padding:17px 14px}
+  .proofGrid{grid-template-columns:minmax(0,1fr)}
+  .kpis{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px}
+  .loopStep{flex:1 1 100%}
+  .topbar{padding:11px 13px;gap:12px}
+  .brandText strong{font-size:18px}
+}

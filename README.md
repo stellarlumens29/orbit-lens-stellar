@@ -139,6 +139,25 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   score out of 100, explicitly not a probability.
   Medians keep micro-USDC precision (6dp) and the UI formats sub-cent
   amounts adaptively, so a real $0.0004 median never renders as $0.00.
+- **Control plane (non-custodial wallet answer):** multi-agent registry
+  with per-agent velocity caps (per-call/hourly/daily/weekly, call-count
+  limits), pause + kill switch, denylist, active-hours, expiry and a
+  merchant evidence floor (`GET /api/control`, `POST /api/control/agents`,
+  `POST /api/control/evaluate` — dry-run any payment before signing);
+  watch-only live wallet inspection for any Stellar public key (Horizon
+  balances, payments, signers, transparent activity-risk factors, policy
+  backtest on its USDC outflows — `GET /api/wallet?address=&network=`);
+  policy backtesting against real indexed payments (`GET /api/backtest`);
+  CCTP-aware cross-chain USDC route planning with destination validation
+  (`GET /api/route`, planning only, never bridges or custodies);
+  Telegram/webhook alert payloads sent with your own bot token
+  (`GET /api/alerts/preview`); copy-paste SDK guard snippet (`GET /api/sdk`);
+  optional WebAuthn passkey gating human approvals on-device (honestly not
+  an on-chain signer). Secret keys are refused by validation everywhere.
+- **Mobile:** overflow-audited at 320/360/390/412/768/1280/1920px with the
+  control plane exercised — 0 elements outside the viewport, body scroll
+  width equals viewport width at every size (proof-grid memo wrap, chart
+  and badge min-widths fixed after a user screenshot).
 - **Not yet:** facilitator allowlist learned from observed settlements,
   mainnet settlement (testnet only by design — no real funds, no mainnet
   keys anywhere in this repo).
@@ -198,6 +217,7 @@ defeating it. Token mode is for API clients / non-loopback exposure.
 - `src/ratelimit.js` — per-IP token buckets (read/write/paid)
 - `src/state.js` — atomic persistent state (policy/ledger/approvals/replay)
 - `src/queue.js` — serial settle queue shared by receipts + facilitator
+- `src/control.js` — multi-agent control plane: velocity policy, kill switch, backtest, wallet risk, CCTP route planner, alerts, SDK snippet
 - `scripts/settle.mjs` — one-command settlement proof
 - `public/` — dashboard UI (also mirrored to `docs/` for GitHub Pages)
 - `test/run.mjs` — unit tests

@@ -1,13 +1,13 @@
 {
   "network": "stellar:testnet",
   "label": "Translate document",
-  "receipt": "6aed20b16f685660",
-  "memo": "orbitlens:6aed20b16f685660",
+  "receipt": "26935c467481882a",
+  "memo": "orbitlens:26935c467481882a",
   "amountXlm": "0.05",
   "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
   "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
-  "txHash": "f83e3c4ea1c8b312a3b8df3f42f94464df1b0a259ce992c4972c1ca77e437093",
-  "ledger": 6445865,
-  "explorer": "https://horizon-testnet.stellar.org/transactions/f83e3c4ea1c8b312a3b8df3f42f94464df1b0a259ce992c4972c1ca77e437093",
-  "settledAt": "2026-12-26T02:43:05.156Z"
+  "txHash": "500138f2f0320a4d56729f3d9c171f9d6689af14eedc085a28692e990ef1d880",
+  "ledger": 6446091,
+  "explorer": "https://horizon-testnet.stellar.org/transactions/500138f2f0320a4d56729f3d9c171f9d6689af14eedc085a28692e990ef1d880",
+  "settledAt": "2026-12-26T03:01:55.135Z"
 }

@@ -14,6 +14,7 @@ import { createRateLimiter, classifyRequest, requestCost, clientIp } from './src
 import { createStateStore, resolveStateFile } from './src/state.js';
 import { createSerialQueue } from './src/queue.js';
 import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } from './src/indexer.js';
+import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.HOST || '127.0.0.1';
@@ -143,7 +144,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync']);
+const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync', '/api/control/agents', '/api/control/evaluate']);
 
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
@@ -178,12 +179,13 @@ async function handle(req, res) {
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
       auth: auth.required
-        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync'
+        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate'
         : 'loopback-open (no ORBIT_TOKEN set; POSTs unauthenticated on this machine only)',
       persistence: store.file ? 'state persisted to .orbit-state.json (atomic)' : 'in-memory only (ORBIT_STATE_FILE=none)',
       settleQueuePending: settleQueue.pending,
       indexer: { ...indexer.stats(), catalogSize: indexer.catalog().length, autoSync: indexerAuto },
       proof: readProof(),
+      agents: state.agents.map((a) => ({ id: a.id, name: a.name, status: a.status, wallet: a.wallet })),
     });
   }
   if (u.pathname === '/api/proof') return send(res, 200, readProof() || { error: 'no settlement yet' });
@@ -319,6 +321,120 @@ async function handle(req, res) {
     const r = await indexerSync({ pages, direction }, 'manual sync');
     if (!r) return send(res, 502, { error: indexer.stats().lastSyncError || 'indexer sync failed' });
     return send(res, 200, r);
+  }
+
+
+  // ---- Orbit Control Plane (wallet-competitor answer, non-custodial) ----
+  if (u.pathname === '/api/control') {
+    return send(res, 200, {
+      agents: state.agents.map((a) => ({ ...a, usage: usageFromLedger(state.ledger, a.id) })),
+      note: 'Non-custodial: Orbit Lens never holds keys. Watch-only wallets, per-agent velocity caps, kill switch, backtest, alerts, route planning.',
+    });
+  }
+  if (u.pathname === '/api/control/agents' && req.method === 'POST') {
+    const b = await body(req);
+    if (b.action === 'delete') {
+      if (!state.agents.some((a) => a.id === b.id)) return send(res, 404, { error: 'agent not found' });
+      if (state.agents.length <= 1) return send(res, 400, { error: 'cannot delete the last agent' });
+      state.agents = state.agents.filter((a) => a.id !== b.id);
+      persist(); return send(res, 200, { agents: state.agents });
+    }
+    if (['pause', 'resume', 'kill'].includes(b.action)) {
+      const a = state.agents.find((x) => x.id === b.id);
+      if (!a) return send(res, 404, { error: 'agent not found' });
+      a.status = b.action === 'kill' ? 'killed' : b.action === 'pause' ? 'paused' : 'active';
+      persist(); return send(res, 200, { agent: a, agents: state.agents });
+    }
+    const { agent, error } = validateAgent(b.agent || b);
+    if (error) return send(res, 400, { error });
+    const i = state.agents.findIndex((x) => x.id === agent.id);
+    if (i >= 0) state.agents[i] = agent;
+    else {
+      if (state.agents.length >= 50) return send(res, 400, { error: 'agent limit 50' });
+      state.agents.push(agent);
+    }
+    persist(); return send(res, 200, { agent, agents: state.agents });
+  }
+  if (u.pathname === '/api/control/evaluate' && req.method === 'POST') {
+    const b = await body(req);
+    const agent = state.agents.find((x) => x.id === b.agentId) || state.agents[0];
+    if (!agent) return send(res, 404, { error: 'no agent configured' });
+    const verdict = evaluateAgent(agent, usageFromLedger(state.ledger, agent.id),
+      { host: b.host, category: b.category, amountUsdc: b.amountUsdc, evidenceScore: b.evidenceScore });
+    const rec = { at: new Date().toISOString(), agentId: agent.id, api: b.api || b.host || 'dry-run',
+      host: b.host || null, amountUsdc: Number(b.amountUsdc), decision: verdict.decision, reasons: verdict.reasons, dryRun: true };
+    rec.receipt = receiptHash(rec);
+    return send(res, 200, { agentId: agent.id, ...verdict, receipt: rec.receipt,
+      usage: usageFromLedger(state.ledger, agent.id),
+      alert: alertPayload({ ...rec, decision: verdict.decision }, 'telegram') });
+  }
+  if (u.pathname === '/api/backtest') {
+    const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+    const rows = indexer.snapshot().recent.filter((r) => r.amountUsdc > 0);
+    return send(res, 200, { agentId: agent.id, source: 'indexed candidate-or-better + possible payments',
+      rows: rows.length, ...backtest(agent, rows) });
+  }
+  if (u.pathname === '/api/route') {
+    const plan = planRoute({ from: u.searchParams.get('from') || 'stellar',
+      to: u.searchParams.get('to') || 'base',
+      amountUsdc: u.searchParams.get('amountUsdc') || 10,
+      destination: u.searchParams.get('destination') || '' });
+    return send(res, plan.error ? 400 : 200, plan);
+  }
+  if (u.pathname === '/api/alerts/preview') {
+    const channel = u.searchParams.get('channel') === 'webhook' ? 'webhook' : 'telegram';
+    const last = state.ledger[0] || { decision: 'DENY', api: 'Unknown API', amountUsdc: 0.08,
+      reasons: ['host not allowlisted'], receipt: 'preview' };
+    return send(res, 200, alertPayload(last, channel));
+  }
+  if (u.pathname === '/api/sdk') {
+    const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+    return send(res, 200, sdkSnippet(agent), 'text/javascript; charset=utf-8');
+  }
+  // Watch-only wallet: live Horizon portfolio + activity + risk + backtest.
+  // Read-only public data; address strictly validated, fixed Horizon origins.
+  if (u.pathname === '/api/wallet') {
+    const id = u.searchParams.get('address') || '';
+    const network = u.searchParams.get('network') === 'testnet' ? 'testnet' : 'mainnet';
+    if (!STELLAR_ACCOUNT_RE.test(id)) return send(res, 400, { error: 'address must be a Stellar G… public key' });
+    const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
+    try {
+      const [acctRes, payRes] = await Promise.all([
+        fetch(`${horizon}/accounts/${id}`, { signal: AbortSignal.timeout(15000) }),
+        fetch(`${horizon}/accounts/${id}/payments?order=desc&limit=100`, { signal: AbortSignal.timeout(15000) }),
+      ]);
+      if (!acctRes.ok) return send(res, acctRes.status === 404 ? 404 : 502,
+        { error: 'account not found on ' + network + ' (unfunded accounts do not exist on Horizon yet)' });
+      const acct = await acctRes.json();
+      const pays = payRes.ok ? (await payRes.json())?._embedded?.records || [] : [];
+      const payments = pays.map((p) => {
+        const out = p.from === id || p.source_account === id;
+        return { at: p.created_at, type: p.type, direction: out ? 'out' : 'in',
+          amount: Number(p.amount || p.source_amount || 0),
+          asset: p.asset_code || (p.asset_type === 'native' ? 'XLM' : p.asset_type),
+          counterparty: out ? (p.to || null) : (p.from || p.source_account || null),
+          tx: p.transaction_hash };
+      }).filter((p) => p.amount > 0);
+      const balances = (acct.balances || []).map((b) => ({
+        asset: b.asset_code || 'XLM', issuer: b.asset_issuer || null,
+        balance: Number(b.balance), limit: b.limit || null }));
+      const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+      const outRows = payments.filter((p) => p.direction === 'out')
+        .map((p) => ({ at: p.at, amountUsdc: p.asset === 'USDC' ? p.amount : null })).filter((r) => r.amountUsdc > 0);
+      return send(res, 200, {
+        address: id, network, watchOnly: true, sequence: acct.sequence,
+        subentryCount: acct.subentry_count, balances,
+        thresholds: acct.thresholds, signers: (acct.signers || []).map((s) => ({ key: s.key, weight: s.weight, type: s.type })),
+        payments: payments.slice(0, 25),
+        risk: walletRisk(payments, acct.balances || []),
+        backtest: { agentId: agent.id, rows: outRows.length, ...backtest(agent, outRows) },
+        explorer: network === 'testnet'
+          ? 'https://horizon-testnet.stellar.org/accounts/' + id
+          : 'https://stellar.expert/explorer/public/account/' + id,
+      });
+    } catch (e) {
+      return send(res, 502, { error: 'wallet read failed: ' + String(e.message || e).slice(0, 160) });
+    }
   }
 
   if (u.pathname === '/api/rpc/events') {
@@ -465,7 +581,7 @@ server.listen(process.env.PORT || 4177, HOST, () => {
   const { port } = server.address();
   console.log('Orbit Lens http://' + HOST + ':' + port);
   console.log(auth.required
-    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync'
+    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate'
     : '[orbit] auth: loopback-open (no ORBIT_TOKEN) — POSTs unauthenticated on this machine only; set ORBIT_TOKEN to expose');
   console.log(store.file
     ? '[orbit] state: persisting policy/ledger/approvals/replay to ' + store.file

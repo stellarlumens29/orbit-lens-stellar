@@ -14,6 +14,7 @@ import { createStateStore, resolveStateFile } from '../src/state.js';
 import { createSerialQueue } from '../src/queue.js';
 import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, migrateRow, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
 import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
+import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -580,5 +581,61 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.equal(agg2.medianLikelyUsdc, 0.0005); // even-count median, 6dp
 }
 
+
+// ---- Control plane: agents, velocity, kill switch, backtest, risk, route ----
+{
+  const a = structuredClone(DEFAULT_AGENTS[0]);
+  assert.equal(validateAgent(a).agent.id, 'research-agent');
+  assert.ok(validateAgent({ ...a, id: 'Bad Id!' }).error);
+  assert.ok(validateAgent({ ...a, wallet: 'SSECRETKEY' }).error); // secrets refused
+  assert.ok(validateAgent({ ...a, hourlyCapUsdc: 99 }).error); // velocity cannot exceed daily
+  assert.ok(validateAgent({ ...a, approvalAboveUsdc: 99 }).error);
+  assert.equal(evaluateAgent(a, {}, { host:'api.weather.example', category:'data', amountUsdc:0.05, evidenceScore:92 }).decision, 'ALLOW');
+  assert.equal(evaluateAgent({ ...a, status:'killed' }, {}, { host:'api.weather.example', amountUsdc:0.05 }).decision, 'DENY');
+  assert.match(evaluateAgent({ ...a, status:'killed' }, {}, { host:'api.weather.example', amountUsdc:0.05 }).reasons[0], /kill switch/);
+  assert.equal(evaluateAgent({ ...a, status:'paused' }, {}, { host:'api.weather.example', amountUsdc:0.05 }).decision, 'DENY');
+  assert.equal(evaluateAgent(a, { spentHour:1.49 }, { host:'api.weather.example', amountUsdc:0.05 }).decision, 'DENY'); // hourly velocity
+  assert.equal(evaluateAgent(a, { callsHour:60 }, { host:'api.weather.example', amountUsdc:0.05 }).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...a, minEvidenceScore:60 }, {}, { host:'api.weather.example', amountUsdc:0.05, evidenceScore:20 }).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...a, denylist:['api.weather.example'] }, {}, { host:'api.weather.example', amountUsdc:0.05 }).decision, 'DENY');
+  const now = new Date('2026-12-26T12:00:00Z');
+  const u = usageFromLedger([
+    { at:'2026-12-26T11:30:00Z', amountUsdc:0.10, decision:'ALLOW' },
+    { at:'2026-12-26T01:00:00Z', amountUsdc:0.20, decision:'APPROVED' },
+    { at:'2026-12-20T01:00:00Z', amountUsdc:9, decision:'ALLOW' },
+    { at:'2026-12-26T11:45:00Z', amountUsdc:5, decision:'DENY' },
+  ], a.id, now);
+  assert.equal(u.spentHour, 0.10); assert.equal(u.spentToday, 0.30); assert.equal(u.callsToday, 2);
+  const bt = backtest(a, [
+    { at:'2026-12-26T00:01:00Z', amountUsdc:0.05, evidenceScore:92 },
+    { at:'2026-12-26T00:02:00Z', amountUsdc:0.35, evidenceScore:92 },
+    { at:'2026-12-26T00:03:00Z', amountUsdc:20, evidenceScore:92 },
+  ]);
+  assert.equal(bt.allow, 1); assert.equal(bt.needsApproval, 1); assert.equal(bt.deny, 1);
+  assert.equal(bt.blockedVolumeUsdc, 20);
+  const risk = walletRisk([
+    { direction:'out', amount:100, counterparty:'GDEST', at:new Date().toISOString() },
+    { direction:'out', amount:1, counterparty:'GDEST', at:new Date().toISOString() },
+    { direction:'out', amount:1, counterparty:'GDEST', at:new Date().toISOString() },
+  ], []);
+  assert.ok(risk.score >= 40 && risk.factors.length >= 2);
+  assert.equal(walletRisk([], [{ asset_code:'USDC', balance:'5' }]).level, 'low');
+  const route = planRoute({ from:'stellar', to:'base', amountUsdc:10, destination:'0x' + '1'.repeat(40) });
+  assert.equal(route.destinationValid, true); assert.equal(route.steps.length, 5);
+  assert.equal(planRoute({ from:'stellar', to:'base', amountUsdc:10, destination:'bad' }).destinationValid, false);
+  assert.ok(planRoute({ from:'stellar', to:'stellar', amountUsdc:10 }).error);
+  assert.match(alertPayload({ decision:'DENY', api:'X', amountUsdc:1, reasons:['cap'], receipt:'abc' }).body.text, /Orbit Lens DENY/);
+  assert.equal(alertPayload({ decision:'ALLOW' }, 'webhook').body.source, 'orbit-lens');
+  assert.match(sdkSnippet(a), /fail closed/);
+  // Mobile overflow regression guard: the exact CSS rules that fixed the
+  // user screenshot (proof memo 417px, chart min-width, badge min-width).
+  const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.proofGrid\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\)\}/);
+  assert.match(css, /\.proofCell b\{overflow-wrap:anywhere/);
+  assert.match(css, /\.chartWrap svg\{min-width:0/);
+  assert.match(css, /\.scoreBadge\{min-width:0\}/);
+  assert.match(css, /minmax\(min\(250px,100%\),1fr\)/);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, server integration)');
+console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, server integration)');

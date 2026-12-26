@@ -47,6 +47,16 @@ decision and the on-chain payment verify each other. A paid endpoint demo
 (GET /api/paid/weather) answers a real HTTP 402 with x402-style payment
 requirements.
 
+Control plane (non-custodial): multi-agent registry with velocity caps
+(per-call/hourly/daily/weekly + call limits), pause and kill switch,
+denylist, active hours, expiry and merchant evidence floor; watch-only
+live wallet inspection (balances, payments, signers, activity-risk
+factors, policy backtest) for any public key; policy backtesting against
+real indexed payments; CCTP-aware cross-chain USDC route planning with
+destination validation; Telegram/webhook alert payloads; WebAuthn passkey
+human-approval gate; copy-paste SDK guard. Orbit Lens never holds keys.
+Mobile overflow-audited 320-1920px, zero overflowing elements.
+
 Official Stellar rails: Horizon operation shapes drive the classifier, Soroban
 RPC streams live USDC SEP-41 contract events, and the paid endpoint answers
 x402 v2 exact-scheme Payment Required. Real testnet USDC settlement is proven:

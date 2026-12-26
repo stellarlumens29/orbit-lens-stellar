@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_POLICY, validatePolicyPatch } from './policy.js';
+import { DEFAULT_AGENTS, validateAgent } from './control.js';
 
 export const STATE_VERSION = 1;
 export const LEDGER_CAP = 1000;
@@ -40,6 +41,7 @@ function defaults() {
     ledger: [],
     approvals: [],
     replay: [], // [{ fp: sha256 hex of PAYMENT-SIGNATURE header, at: epoch ms }]
+    agents: structuredClone(DEFAULT_AGENTS),
   };
 }
 
@@ -75,6 +77,14 @@ function normalise(parsed, now) {
         && Number.isFinite(x.at) && x.at > now - REPLAY_MAX_AGE_MS
         && !seen.has(x.fp) && seen.add(x.fp))
       .slice(-REPLAY_CAP);
+  }
+  if (Array.isArray(parsed.agents)) {
+    const seen = new Set(); const agents = [];
+    for (const raw of parsed.agents.slice(0, 50)) {
+      const { agent, error } = validateAgent(raw);
+      if (!error && !seen.has(agent.id)) { seen.add(agent.id); agents.push(agent); }
+    }
+    if (agents.length) data.agents = agents;
   }
   return data;
 }

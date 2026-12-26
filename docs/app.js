@@ -273,6 +273,10 @@ window.run = run;
 
 async function approve(id, ok) {
   try {
+    if (ok && localStorage.getItem('orbit-passkey-id')) {
+      const passed = await passkeyVerify();
+      if (!passed) { toast('Passkey approval cancelled — payment stays waiting'); return; }
+    }
     if (SERVER) {
       const j = await (await fetch('/api/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, ok }) })).json();
       showDecision(j.rec, j.result);
@@ -845,4 +849,261 @@ async function loadRpc() {
   }
 }
 
-load().then(() => { scan(); loadIndexer(); loadRpc(); });
+
+// --- Orbit Control Plane (agents, watch-only wallet, backtest, route,
+// alerts, passkey, SDK). Server mode uses /api/control*; static mode runs
+// the same rules locally and reads public Horizon directly. Non-custodial.
+const DEFAULT_AGENTS = [
+  { id:'research-agent', name:'Research agent', wallet:null, status:'active', dailyCapUsdc:5, perCallCapUsdc:0.5, approvalAboveUsdc:0.25, hourlyCapUsdc:1.5, weeklyCapUsdc:20, maxCallsPerHour:60, maxCallsPerDay:500, allowlist:['api.weather.example','api.prices.example','api.translate.example'], denylist:[], blockedCategories:['gambling','adult'], minEvidenceScore:0 },
+  { id:'trading-agent', name:'Trading agent', wallet:null, status:'paused', dailyCapUsdc:2, perCallCapUsdc:0.2, approvalAboveUsdc:0.1, hourlyCapUsdc:0.5, weeklyCapUsdc:8, maxCallsPerHour:30, maxCallsPerDay:200, allowlist:['api.prices.example'], denylist:[], blockedCategories:['gambling','adult'], minEvidenceScore:60 },
+];
+let agents = null;
+function localAgents() {
+  try { const j = JSON.parse(localStorage.getItem('orbit-agents-v1') || 'null');
+    if (Array.isArray(j) && j.length) return j; } catch {}
+  return structuredClone(DEFAULT_AGENTS);
+}
+function saveLocalAgents() { try { localStorage.setItem('orbit-agents-v1', JSON.stringify(agents)); } catch {} }
+function usageLocal(agentId) {
+  const t = Date.now(); const day = new Date().toISOString().slice(0,10);
+  const u = { spentHour:0, spentToday:0, spentWeek:0, callsHour:0, callsToday:0 };
+  for (const x of (state?.ledger || [])) {
+    if (x.decision !== 'ALLOW' && x.decision !== 'APPROVED') continue;
+    const at = Date.parse(x.at || ''); if (Number.isNaN(at)) continue;
+    if (at > t - 3600e3) { u.spentHour += x.amountUsdc; u.callsHour++; }
+    if (String(x.at).slice(0,10) === day) { u.spentToday += x.amountUsdc; u.callsToday++; }
+    if (at > t - 7*24*3600e3) u.spentWeek += x.amountUsdc;
+  }
+  return u;
+}
+function evaluateAgentLocal(a, usage, req) {
+  const reasons = []; const amount = Number(req.amountUsdc);
+  if (!Number.isFinite(amount) || amount <= 0) return { decision:'DENY', reasons:['invalid amount'] };
+  if (a.status === 'killed') reasons.push('kill switch engaged');
+  else if (a.status === 'paused') reasons.push('agent paused');
+  const host = String(req.host || '').toLowerCase();
+  if ((a.denylist||[]).includes(host)) reasons.push('host denylisted');
+  if (a.allowlist?.length && !a.allowlist.includes(host)) reasons.push('host not allowlisted');
+  if ((a.blockedCategories||[]).includes(String(req.category||'data').toLowerCase())) reasons.push('category blocked');
+  if (amount > a.perCallCapUsdc) reasons.push('per-call cap exceeded');
+  if (a.hourlyCapUsdc > 0 && usage.spentHour + amount > a.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
+  if (a.dailyCapUsdc > 0 && usage.spentToday + amount > a.dailyCapUsdc) reasons.push('daily cap exceeded');
+  if (a.weeklyCapUsdc > 0 && usage.spentWeek + amount > a.weeklyCapUsdc) reasons.push('weekly cap exceeded');
+  if (a.maxCallsPerHour > 0 && usage.callsHour + 1 > a.maxCallsPerHour) reasons.push('hourly call limit exceeded');
+  if (a.maxCallsPerDay > 0 && usage.callsToday + 1 > a.maxCallsPerDay) reasons.push('daily call limit exceeded');
+  if (a.minEvidenceScore > 0 && Number.isFinite(req.evidenceScore) && req.evidenceScore < a.minEvidenceScore)
+    reasons.push(`merchant evidence ${req.evidenceScore}/100 below floor ${a.minEvidenceScore}`);
+  if (reasons.length) return { decision:'DENY', reasons };
+  if (amount > a.approvalAboveUsdc) return { decision:'NEEDS_APPROVAL', reasons:['above approval threshold'] };
+  return { decision:'ALLOW', reasons:['within policy'] };
+}
+function renderAgents() {
+  const grid = $('agentGrid'); if (!grid || !agents) return;
+  grid.innerHTML = agents.map((a) => {
+    const u = a.usage || usageLocal(a.id);
+    return `<div class="agentCard">
+      <span class="statusPill ${esc(a.status)}">${esc(a.status.toUpperCase())}</span>
+      <h3>${esc(a.name)}</h3>
+      <div class="agentMeta"><code>${esc(a.id)}</code>${a.wallet ? ' · wallet <code>' + esc(a.wallet.slice(0,8)) + '…</code>' : ' · no wallet linked (watch-only)'}<br>
+      caps ${money(a.perCallCapUsdc)}/call · ${money(a.hourlyCapUsdc)}/hour · ${money(a.dailyCapUsdc)}/day · ${money(a.weeklyCapUsdc)}/week<br>
+      approval above ${money(a.approvalAboveUsdc)} · ${a.maxCallsPerHour} calls/hour max${a.minEvidenceScore ? ' · evidence floor ' + a.minEvidenceScore + '/100' : ''}<br>
+      spent today ${money(u.spentToday)} · this hour ${money(u.spentHour)} · ${u.callsToday} calls today<br>
+      allowlist ${(a.allowlist||[]).map(esc).join(' · ') || 'any host'}</div>
+      <div class="agentBtns">
+        ${a.status !== 'active' ? `<button class="btn small green" type="button" onclick="agentAction('${a.id}','resume')">Resume</button>` : `<button class="btn small ghost" type="button" onclick="agentAction('${a.id}','pause')">Pause</button>`}
+        ${a.status !== 'killed' ? `<button class="btn small danger" type="button" onclick="agentAction('${a.id}','kill')">Kill switch</button>` : ''}
+      </div></div>`;
+  }).join('');
+  const sel = $('evalAgent');
+  if (sel) sel.innerHTML = agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.status)})</option>`).join('');
+}
+async function loadControl() {
+  if (!$('agentGrid')) return;
+  try {
+    if (SERVER) { const j = await (await fetch('/api/control')).json(); agents = j.agents; }
+    else agents = localAgents();
+  } catch { agents = localAgents(); }
+  renderAgents();
+  const pk = $('passkeyOut');
+  if (pk) pk.innerHTML = localStorage.getItem('orbit-passkey-id')
+    ? '<b>Passkey approval ON</b> for this device — approvals ask for your passkey first.'
+    : 'Passkey approval is optional and device-bound; it gates the Approve button, it is not an on-chain signer.';
+}
+window.agentAction = async (id, action) => {
+  try {
+    if (SERVER) {
+      const j = await (await fetch('/api/control/agents', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ id, action }) })).json();
+      if (!j.agents) throw new Error(j.error || 'action failed');
+      agents = j.agents;
+    } else {
+      const a = agents.find((x) => x.id === id);
+      if (a) a.status = action === 'kill' ? 'killed' : action === 'pause' ? 'paused' : 'active';
+      saveLocalAgents();
+    }
+    renderAgents();
+    toast(id + ' → ' + action);
+  } catch (e) { toast('Agent action failed: ' + (e.message || e)); }
+};
+function selectedAgent() { return agents?.find((a) => a.id === $('evalAgent')?.value) || agents?.[0]; }
+if ($('evalBtn')) $('evalBtn').onclick = async () => {
+  const a = selectedAgent(); if (!a) return;
+  const req = { host: $('evalHost').value.trim(), category:'data',
+    amountUsdc: Number($('evalAmount').value), evidenceScore: Number($('evalEvidence').value) };
+  try {
+    let v;
+    if (SERVER) v = await (await fetch('/api/control/evaluate', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ agentId:a.id, ...req }) })).json();
+    else v = evaluateAgentLocal(a, usageLocal(a.id), req);
+    if (v.error) throw new Error(v.error);
+    $('evalOut').innerHTML = `<span class="decisionBadge ${verdictClass(v.decision)}">${verdictIcon(v.decision)} ${esc(verdictWord(v.decision))}</span>
+      <div style="margin-top:9px">${esc((v.reasons||[]).join(' · '))}${v.receipt ? ' · receipt <code>' + esc(v.receipt) + '</code>' : ''}</div>`;
+  } catch (e) { $('evalOut').innerHTML = `<div class="errorBox">${esc(e.message || e)}</div>`; }
+};
+if ($('backtestBtn')) $('backtestBtn').onclick = async () => {
+  const a = selectedAgent(); if (!a) return;
+  $('evalOut').innerHTML = 'Replaying indexed payments through ' + esc(a.name) + '…';
+  try {
+    let j;
+    if (SERVER) j = await (await fetch('/api/backtest?agentId=' + encodeURIComponent(a.id))).json();
+    else {
+      const rows = (lastSnap?.recent || []).filter((r) => r.amountUsdc > 0)
+        .sort((x,y) => Date.parse(x.at) - Date.parse(y.at));
+      const ledger = []; j = { total: rows.length, allow:0, needsApproval:0, deny:0, allowedVolumeUsdc:0, blockedVolumeUsdc:0, denyReasons:{} };
+      for (const r of rows) {
+        const saved = state.ledger; state.ledger = ledger;
+        const v = evaluateAgentLocal({ ...a, allowlist:[], denylist:[] }, usageLocal(a.id),
+          { amountUsdc:r.amountUsdc, evidenceScore:r.evidenceScore });
+        state.ledger = saved;
+        if (v.decision === 'ALLOW') { j.allow++; j.allowedVolumeUsdc += r.amountUsdc; ledger.push({ at:r.at, amountUsdc:r.amountUsdc, decision:'ALLOW' }); }
+        else if (v.decision === 'NEEDS_APPROVAL') { j.needsApproval++; ledger.push({ at:r.at, amountUsdc:r.amountUsdc, decision:'APPROVED' }); }
+        else { j.deny++; j.blockedVolumeUsdc += r.amountUsdc;
+          for (const reason of v.reasons) j.denyReasons[reason] = (j.denyReasons[reason]||0)+1; }
+      }
+    }
+    $('evalOut').innerHTML = `<b>Backtest ${esc(a.name)}</b> on ${j.total} indexed payments: `
+      + `${j.allow} allow (${money(j.allowedVolumeUsdc)}) · ${j.needsApproval} approval · ${j.deny} deny (${money(j.blockedVolumeUsdc)} blocked)`
+      + (Object.keys(j.denyReasons||{}).length ? '<br>deny reasons: ' + Object.entries(j.denyReasons).map(([k,v]) => esc(k) + ' ×' + v).join(' · ') : '');
+  } catch (e) { $('evalOut').innerHTML = `<div class="errorBox">${esc(e.message || e)}</div>`; }
+};
+if ($('walletBtn')) $('walletBtn').onclick = async () => {
+  const addr = $('walletAddr').value.trim(); const net = $('walletNet').value;
+  const out = $('walletOut');
+  if (!/^G[A-Z2-7]{55}$/.test(addr)) { out.innerHTML = '<div class="errorBox">Paste a Stellar G… public key (56 chars). Never paste a secret key.</div>'; return; }
+  out.innerHTML = 'Reading Horizon ' + esc(net) + '…';
+  try {
+    let j;
+    if (SERVER) {
+      j = await (await fetch('/api/wallet?address=' + encodeURIComponent(addr) + '&network=' + net)).json();
+      if (j.error) throw new Error(j.error);
+    } else {
+      const horizon = net === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
+      const [acctRes, payRes] = await Promise.all([
+        fetch(`${horizon}/accounts/${addr}`), fetch(`${horizon}/accounts/${addr}/payments?order=desc&limit=100`)]);
+      if (!acctRes.ok) throw new Error('account not found on ' + net);
+      const acct = await acctRes.json();
+      const pays = payRes.ok ? (await payRes.json())?._embedded?.records || [] : [];
+      const payments = pays.map((p) => { const outd = p.from === addr || p.source_account === addr;
+        return { at:p.created_at, direction: outd ? 'out' : 'in', amount:Number(p.amount || p.source_amount || 0),
+          asset:p.asset_code || 'XLM', counterparty: outd ? p.to : (p.from || p.source_account), tx:p.transaction_hash }; })
+        .filter((p) => p.amount > 0);
+      const outs = payments.filter((p) => p.direction === 'out');
+      const byDest = new Map(); let totalOut = 0;
+      for (const p of outs) { totalOut += p.amount; byDest.set(p.counterparty, (byDest.get(p.counterparty)||0) + p.amount); }
+      const topShare = totalOut ? Math.max(...byDest.values()) / totalOut : 0;
+      const factors = []; let score = 0;
+      if (topShare > 0.8 && outs.length >= 3) { score += 25; factors.push(`counterparty concentration ${(topShare*100).toFixed(0)}%`); }
+      const lastHour = outs.filter((p) => Date.parse(p.at) > Date.now() - 3600e3).length;
+      if (lastHour >= 8) { score += 12; factors.push(lastHour + ' outgoing payments in the last hour'); }
+      if (!(acct.balances||[]).some((b) => b.asset_code === 'USDC' && Number(b.balance) > 0)) { score += 5; factors.push('no funded USDC trustline yet'); }
+      if (!outs.length) factors.push('no outgoing payments in the sampled window');
+      j = { address:addr, network:net, sequence:acct.sequence,
+        balances:(acct.balances||[]).map((b) => ({ asset:b.asset_code || 'XLM', balance:Number(b.balance) })),
+        payments: payments.slice(0,25),
+        risk:{ score:Math.min(100,score), level:score>=60?'high':score>=30?'medium':'low', factors, sampledOut:outs.length, uniqueDestinations:byDest.size },
+        explorer: net === 'testnet' ? 'https://horizon-testnet.stellar.org/accounts/' + addr : 'https://stellar.expert/explorer/public/account/' + addr };
+    }
+    const chips = j.balances.map((b) => `<span class="balanceChip">${esc(b.balance.toLocaleString(undefined,{maximumFractionDigits:4}))} ${esc(b.asset)}</span>`).join('');
+    out.innerHTML = `<b>Watch-only · ${esc(j.network)}</b> · sequence ${esc(j.sequence)} · <a href="${esc(j.explorer)}" target="_blank" rel="noopener">explorer ↗</a>
+      <div class="balanceChips">${chips || '<span class="balanceChip">no balances</span>'}</div>
+      <div style="margin-top:12px"><b>Activity risk ${j.risk.score}/100 (${esc(j.risk.level)})</b>
+      <div class="riskBar"><i style="width:${j.risk.score}%"></i></div>
+      ${j.risk.factors.map((f) => '· ' + esc(f)).join('<br>')}
+      <br>sampled ${j.risk.sampledOut} outgoing · ${j.risk.uniqueDestinations} unique destinations</div>
+      ${j.backtest ? `<div style="margin-top:10px"><b>Policy backtest</b> (${esc(j.backtest.agentId)}): ${j.backtest.allow} allow · ${j.backtest.needsApproval} approval · ${j.backtest.deny} deny on ${j.backtest.rows} USDC payments out</div>` : ''}
+      <div style="margin-top:10px">${j.payments.slice(0,5).map((p) => `${p.direction === 'out' ? '→' : '←'} ${esc(p.amount)} ${esc(p.asset)} · ${esc(fmtTime(p.at))}`).join('<br>')}</div>`;
+  } catch (e) { out.innerHTML = `<div class="errorBox">${esc(e.message || e)}</div>`; }
+};
+const CHAIN_RE = { stellar:/^G[A-Z2-7]{55}$/, ethereum:/^0x[0-9a-fA-F]{40}$/, base:/^0x[0-9a-fA-F]{40}$/, arbitrum:/^0x[0-9a-fA-F]{40}$/, solana:/^[1-9A-HJ-NP-Za-km-z]{32,44}$/ };
+if ($('routeBtn')) $('routeBtn').onclick = async () => {
+  const q = { from:$('routeFrom').value, to:$('routeTo').value, amountUsdc:$('routeAmount').value, destination:$('routeDest').value.trim() };
+  const out = $('routeOut');
+  try {
+    let j;
+    if (SERVER) { j = await (await fetch('/api/route?' + new URLSearchParams(q))).json(); if (j.error) throw new Error(j.error); }
+    else {
+      if (q.from === q.to) throw new Error('from and to must differ');
+      const valid = q.destination ? CHAIN_RE[q.to].test(q.destination) : null;
+      j = { rail:'Circle CCTP (burn-and-mint)', destinationValid:valid,
+        steps:[`Confirm ${q.amountUsdc} USDC on ${q.from}`, `Burn via CCTP with mint recipient on ${q.to}`, 'Wait for Circle attestation', `Mint native USDC on ${q.to} and verify balance`, 'Record burn + mint hashes as an Orbit receipt'],
+        warnings:[...(q.destination && !valid ? ['destination format invalid for ' + q.to + ' — do not burn'] : []), 'Planning only; execute in your own wallet. Verify CCTP fees/availability on Circle docs.'] };
+    }
+    out.innerHTML = `<b>${esc(j.rail)}</b>${j.destinationValid != null ? ' · destination ' + (j.destinationValid ? '✓ format valid' : '✕ format invalid') : ''}`
+      + '<ol style="margin:8px 0;padding-left:20px">' + j.steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>'
+      + j.warnings.map((w) => '⚠ ' + esc(w)).join('<br>');
+  } catch (e) { out.innerHTML = `<div class="errorBox">${esc(e.message || e)}</div>`; }
+};
+async function showAlert(channel) {
+  try {
+    let j;
+    if (SERVER) j = await (await fetch('/api/alerts/preview?channel=' + channel)).json();
+    else {
+      const last = state.ledger[0] || { decision:'DENY', api:'Unknown API', amountUsdc:0.08, reasons:['host not allowlisted'], receipt:'preview' };
+      j = channel === 'webhook'
+        ? { channel, body:{ source:'orbit-lens', type:'guard.decision', decision:last.decision, api:last.api, amountUsdc:last.amountUsdc, reasons:last.reasons||[], receipt:last.receipt } }
+        : { channel, method:'sendMessage', body:{ chat_id:'<your-chat-id>', text:`Orbit Lens ${last.decision}: ${last.api} ${last.amountUsdc} USDC · ${(last.reasons||[]).join(', ')} · receipt ${last.receipt}` },
+            note:'POST https://api.telegram.org/bot<TOKEN>/sendMessage with your own token — Orbit Lens never sees it.' };
+    }
+    $('alertOut').value = JSON.stringify(j, null, 2);
+  } catch (e) { toast('Alert preview failed: ' + (e.message || e)); }
+}
+if ($('alertBtn')) $('alertBtn').onclick = () => showAlert('telegram');
+if ($('webhookBtn')) $('webhookBtn').onclick = () => showAlert('webhook');
+if ($('sdkBtn')) $('sdkBtn').onclick = async () => {
+  const a = selectedAgent(); if (!a) return;
+  try {
+    $('alertOut').value = SERVER
+      ? await (await fetch('/api/sdk?agentId=' + encodeURIComponent(a.id))).text()
+      : `// Orbit Guard client for agent "${a.id}" — check policy BEFORE signing; fail closed.\nconst r = await fetch((process.env.ORBIT_URL || 'http://127.0.0.1:4177') + '/api/control/evaluate', {\n  method:'POST', headers:{'content-type':'application/json'},\n  body: JSON.stringify({ agentId:'${a.id}', host, category, amountUsdc, evidenceScore }) });\nif (!r.ok) throw new Error('Orbit Guard unreachable — refusing to pay');\nconst v = await r.json();\nif (v.decision !== 'ALLOW') throw new Error('Orbit Guard: ' + v.decision + ' ' + v.reasons.join(', '));`;
+  } catch (e) { toast('SDK snippet failed: ' + (e.message || e)); }
+};
+if ($('alertCopy')) $('alertCopy').onclick = () => copyText($('alertOut').value, 'Payload');
+// Passkey human approval (WebAuthn, device-bound). Gates the Approve
+// button on this device; honestly not an on-chain signer or custody.
+async function passkeyRegister() {
+  if (!window.PublicKeyCredential) throw new Error('WebAuthn not supported in this browser');
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge, rp: { name: 'Orbit Lens' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'orbit-operator', displayName: 'Orbit operator' },
+    pubKeyCredParams: [{ type:'public-key', alg:-7 }, { type:'public-key', alg:-257 }],
+    authenticatorSelection: { userVerification:'preferred' }, timeout: 60000 } });
+  const id = btoa(String.fromCharCode(...new Uint8Array(cred.rawId)));
+  localStorage.setItem('orbit-passkey-id', id);
+  return id;
+}
+async function passkeyVerify() {
+  try {
+    const raw = Uint8Array.from(atob(localStorage.getItem('orbit-passkey-id')), (c) => c.charCodeAt(0));
+    const assertion = await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type:'public-key', id: raw }],
+      userVerification:'preferred', timeout: 60000 } });
+    return Boolean(assertion);
+  } catch { return false; }
+}
+if ($('passkeyBtn')) $('passkeyBtn').onclick = async () => {
+  try { await passkeyRegister(); $('passkeyOut').innerHTML = '<b>Passkey approval ON</b> — approvals now ask for your passkey first.'; toast('Passkey registered'); }
+  catch (e) { $('passkeyOut').innerHTML = '<div class="errorBox">Passkey registration failed: ' + esc(e.message || e) + '</div>'; }
+};
+
+
+load().then(() => { scan(); loadIndexer(); loadRpc(); loadControl(); });

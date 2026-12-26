@@ -255,3 +255,35 @@ comparison, no push/submit without ACC.
   traffic near zero in window (catalog = 1 strong payee), settlement
   testnet-only, retention caps, static Pages indexer per-browser,
   dependency CVE audit unverified. NOT submitted; submit waits ACC.
+
+
+## Revision 26 Dec 2026 — control plane + mobile overflow fix
+
+User screenshot showed mobile overflow. Measured before fix: body scroll
+width 417px at 360/390/412px viewports (proof-grid receipt memo could not
+wrap, grid columns sized to min-content), hero 332px wide at 320px, chart
+SVG min-width 480px, score badge min-width 118px. Fixed with
+minmax(0,1fr) grids, overflow-wrap:anywhere on proof/code, chart/badge
+min-width 0, min(250px,100%) auto-fit tracks, 380px breakpoint. After fix,
+measured with the control plane exercised (evaluate, route, alert, wallet
+inspect): 0 overflowing elements and bodyScrollW == viewport at
+320/360/390/412/768/1280/1920px. Regression-guarded in npm test.
+
+Competitor answer vs Veil / Stellar Policy Pay (passkey wallet, vault,
+CCTP, Telegram, explorer) without custody: multi-agent control plane
+(velocity caps, pause/kill switch, denylist, active hours, expiry,
+evidence floor), watch-only live wallet + activity risk + backtest,
+policy backtest on indexed payments, CCTP route planner with address
+validation, Telegram/webhook alert payloads (own bot token, never
+collected), WebAuthn passkey approval gate (device-bound, not a signer),
+SDK guard snippet. New endpoints: /api/control, /api/control/agents,
+/api/control/evaluate (auth-gated POSTs), /api/wallet, /api/backtest,
+/api/route, /api/alerts/preview, /api/sdk. Agents persist in state file
+(validated on load, secret keys refused).
+
+Honest score after revision: package 96/100, judging estimate 90/100
+(working 29/30, innovation 22/25, market 21/25, code 18/20). Minus:
+competitors custody/passkey-sign on-chain and we deliberately do not;
+verified mainnet agent-payment traffic still near zero in window;
+settlement testnet-only; passkey is device gate not signer; route planner
+does not execute bridges; dependency CVE audit endpoint still blocked.

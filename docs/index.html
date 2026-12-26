@@ -18,7 +18,7 @@
     <span class="brandText"><strong>Orbit Lens</strong><small>Agent payments observatory · Stellar</small></span>
   </a>
   <nav class="nav" aria-label="Sections">
-    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#indexerSection">Indexer + catalog</a><a href="#historySection">History</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
+    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#indexerSection">Indexer + catalog</a><a href="#historySection">History</a><a href="#guardSection">Orbit Guard</a><a href="#controlSection">Control plane</a><a href="#ledgerSection">Receipts</a>
   </nav>
   <a class="builtOn" href="https://stellar.org" target="_blank" rel="noopener" aria-label="Built on Stellar">
     <span>Built on</span><img src="assets/stellar-logo.png" alt="Stellar" width="96" height="30">
@@ -38,7 +38,7 @@
         <a class="btn ghost" href="#guardSection">Try Orbit Guard ↓</a>
       </div>
       <ul class="heroTicks">
-        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Envelope evidence grading + counter-evidence</li><li>History chart + free CSV/JSON export</li>
+        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Envelope evidence grading + counter-evidence</li><li>History chart + free CSV/JSON export</li><li>Multi-agent control plane + kill switch</li><li>Watch-only wallet risk + backtest</li>
       </ul>
     </div>
     <aside class="heroPanel" aria-label="Live status">
@@ -163,6 +163,60 @@
       <button class="btn primary" id="save">Save policy</button> <span class="savedNote" id="savedNote" aria-live="polite"></span>
     </section>
   </div>
+
+  <!-- CONTROL PLANE: wallet-competitor answer, non-custodial -->
+  <section class="card" id="controlSection">
+    <div class="cardHead">
+      <div><p class="step">Step 2b · Control plane</p><h2>Agents, wallets &amp; kill switch <span class="dim">non-custodial</span></h2></div>
+      <span class="chip warn">No keys held · watch-only</span>
+    </div>
+    <p class="hint">Wallet apps custody your keys. Orbit Lens is the control plane around any wallet: per-agent velocity caps, pause and kill switch, a watch-only live portfolio with activity risk, policy backtesting against real indexed payments, Telegram/webhook alert payloads, cross-chain USDC route planning, passkey human approval, and a copy-paste SDK guard. Orbit Lens never holds a secret key.</p>
+    <div id="agentGrid" class="agentGrid"><div class="skeleton">Loading agents…</div></div>
+    <div class="controlGrid">
+      <div class="controlBox">
+        <h3>Watch-only wallet</h3>
+        <p class="hint">Paste any Stellar public key. Live Horizon balances, payments, risk factors and a policy backtest — read-only.</p>
+        <label>Public key <input id="walletAddr" placeholder="G…" autocomplete="off" spellcheck="false"></label>
+        <label>Network <select id="walletNet"><option value="mainnet">Mainnet</option><option value="testnet">Testnet</option></select></label>
+        <button class="btn primary" id="walletBtn" type="button">Inspect wallet</button>
+        <div class="controlOut" id="walletOut" aria-live="polite"></div>
+      </div>
+      <div class="controlBox">
+        <h3>Dry-run any payment</h3>
+        <p class="hint">Ask the gate before an agent signs. Kill switch, velocity, evidence floor — same engine as the SDK.</p>
+        <label>Agent <select id="evalAgent"></select></label>
+        <label>Host <input id="evalHost" value="api.weather.example" autocomplete="off" spellcheck="false"></label>
+        <label>Amount USDC <input id="evalAmount" type="number" step="0.01" min="0" value="0.05" inputmode="decimal"></label>
+        <label>Merchant evidence score <input id="evalEvidence" type="number" min="0" max="100" value="92" inputmode="numeric"></label>
+        <button class="btn primary" id="evalBtn" type="button">Evaluate</button>
+        <button class="btn ghost" id="backtestBtn" type="button">Backtest on indexed payments</button>
+        <div class="controlOut" id="evalOut" aria-live="polite"></div>
+      </div>
+      <div class="controlBox">
+        <h3>Cross-chain USDC route</h3>
+        <p class="hint">CCTP-aware planning with destination validation. Planning only — execute in your own wallet.</p>
+        <label>From <select id="routeFrom"><option value="stellar">Stellar</option><option value="base">Base</option><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum</option><option value="solana">Solana</option></select></label>
+        <label>To <select id="routeTo"><option value="base">Base</option><option value="stellar">Stellar</option><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum</option><option value="solana">Solana</option></select></label>
+        <label>Amount USDC <input id="routeAmount" type="number" step="1" min="0" value="10" inputmode="decimal"></label>
+        <label>Destination <input id="routeDest" placeholder="destination address" autocomplete="off" spellcheck="false"></label>
+        <button class="btn primary" id="routeBtn" type="button">Plan route</button>
+        <div class="controlOut" id="routeOut" aria-live="polite"></div>
+      </div>
+      <div class="controlBox">
+        <h3>Alerts · passkey · SDK</h3>
+        <p class="hint">Alert payloads you send with your own bot token — Orbit Lens never sees it. Optional passkey gates human approvals on this device.</p>
+        <div class="agentBtns">
+          <button class="btn ghost small" id="alertBtn" type="button">Telegram payload</button>
+          <button class="btn ghost small" id="webhookBtn" type="button">Webhook payload</button>
+          <button class="btn ghost small" id="passkeyBtn" type="button">Register passkey approval</button>
+          <button class="btn ghost small" id="sdkBtn" type="button">SDK snippet</button>
+        </div>
+        <label>Payload / snippet <textarea id="alertOut" readonly placeholder="Generated payload appears here"></textarea></label>
+        <button class="btn primary" id="alertCopy" type="button">Copy</button>
+        <div class="controlOut" id="passkeyOut" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
 
   <!-- LEDGER -->
   <section class="card" id="ledgerSection">
