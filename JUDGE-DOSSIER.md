@@ -23,7 +23,7 @@ npm run x402-selftest          # own facilitator: forged signature rejected, rea
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
 - /api/analytics — concentration (HHI/top shares), payer-payee graph, amount distribution, evidence funnel, temporal + anomaly signals, all derived from indexed rows
-- contracts/orbit-guard-policy — custom Soroban policy contract source + unit tests (caps, allowlist, pause/kill, nonce replay); live enforcement today is multisig threshold, contract not yet deployed (no Rust toolchain on build VM) — stated plainly, not claimed
+- contracts/orbit-guard-policy — custom Soroban policy contract DEPLOYED testnet CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H, allow tx 0df9dd06, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), proof public/soroban-proof.json
 
 ## Why this is deep, not a demo shell
 Observe: persistent indexer with paging cursor, dedupe, evidence-graded
@@ -38,7 +38,7 @@ settlement verification against Horizon (issuer-verified leg, exact payee/amount
 
 ## Honest limitations
 Classifier grades protocol shape, not agent intent. Settlement proof is
-testnet by design (no mainnet funds). Soroban contract is source+tests,
+testnet by design (no mainnet funds). Soroban contract deployed+invoked testnet (see proof),
 not deployed. Competitors with mainnet wallets (Veil) and deeper dossiers
 (Stellar Policy Pay) remain ahead on those axes; Orbit Lens leads on the
 combined observe+guard+facilitate+receipt loop with measured evidence.

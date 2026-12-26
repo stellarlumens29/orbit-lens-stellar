@@ -8,3 +8,7 @@ node_modules/
 
 # Demo captures/renders are local deliverables, not repo content
 demo/
+
+# Rust build artifacts
+contracts/*/target/
+contracts/*/test_snapshots/

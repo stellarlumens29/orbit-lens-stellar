@@ -1,0 +1,17 @@
+{
+  "contract": "orbit-guard-policy",
+  "network": "testnet",
+  "contract_id": "CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H",
+  "deploy_tx": "4c9c0414b1a559f07b480ecb826803ee59200b0152c69d68450588c2c82400c3",
+  "init_tx": "30c4ab2119feaf5e9289e2c195eb843fe805f1a54c73001584c9ddf205c11ebe",
+  "set_policy_tx": "be84dd81b14806f0318bde5b11d05225e23daf7d3b6621d1eb07a11947430726",
+  "allow_tx": "0df9dd06e4dc9bd1869d2eb52de3313ed5712d860fa888eb634ac8f75080f42b",
+  "allow_result": "authorize 1000000 stroops returned false (straight allow, below approval threshold)",
+  "deny_over_cap": "authorize 6000000 rejected Error(Contract, #6) PerCallCapExceeded at simulation, nothing recorded",
+  "deny_stranger_payee": "authorize to non-allowlisted payee rejected Error(Contract, #5) PayeeNotAllowlisted, nothing recorded",
+  "state_after": { "spent_today": "1000000", "decision_count": 1 },
+  "policy": { "per_call_cap": "5000000", "daily_cap": "50000000", "approval_above": "2500000" },
+  "sdk": "soroban-sdk 25.3.2, wasm32v1-none, 20K wasm, 3 unit tests pass",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H",
+  "verified_at": "2026-12-26"
+}

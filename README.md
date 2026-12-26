@@ -40,10 +40,21 @@ currently returns "Transaction not found" for these transactions.
   tx [`3638261e2fb427dfd1d2ac868a83f26cbdbabf475b2f3774f3f5472cc9684ce6`](https://horizon-testnet.stellar.org/transactions/3638261e2fb427dfd1d2ac868a83f26cbdbabf475b2f3774f3f5472cc9684ce6)
   (ledger 6446736), enforcement armed in tx `6d048219…` (ledger 6446735).
   Machine-readable: [`public/enforcement-proof.json`](public/enforcement-proof.json),
-  reproduce with `npm run enforcement`. Honest scope: this is classic
-  multisig threshold enforcement, not a custom Soroban contract; Soroban
-  is exercised through the SEP-41 USDC SAC transfer + facilitator auth
-  entries above.
+  reproduce with `npm run enforcement`.
+
+- **Custom Soroban policy contract, deployed + invoked on testnet:**
+  `orbit-guard-policy` (soroban-sdk 25, caps + payee allowlist +
+  pause/kill + nonce replay guard, cap 0 = deny-all) is live at contract
+  [`CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H`](https://stellar.expert/explorer/testnet/contract/CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H),
+  deployed 26 Dec 2026 (tx `4c9c0414…`). Live invoke proof: ALLOW
+  `authorize(1_000_000)` settled (tx
+  [`0df9dd06e4dc9bd1869d2eb52de3313ed5712d860fa888eb634ac8f75080f42b`](https://stellar.expert/explorer/testnet/tx/0df9dd06e4dc9bd1869d2eb52de3313ed5712d860fa888eb634ac8f75080f42b));
+  over-cap `authorize(6_000_000)` rejected `Error(Contract, #6)`
+  PerCallCapExceeded; non-allowlisted payee rejected
+  `Error(Contract, #5)` PayeeNotAllowlisted — denials record nothing
+  (`spent_today` stayed 1_000_000, `decision_count` 1). Source + 3 unit
+  tests in [`contracts/orbit-guard-policy`](contracts/orbit-guard-policy),
+  machine-readable proof: [`public/soroban-proof.json`](public/soroban-proof.json).
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
