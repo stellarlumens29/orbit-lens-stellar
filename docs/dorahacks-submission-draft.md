@@ -19,10 +19,16 @@ scores likely agent payments with transparent, issuer-verified heuristics
 (Soroban invoke shape, stablecoin balance change, micropayment size). The
 live catalog is derived from that index — payees that actually received
 likely agent payments, with counts, volume, median price hint and a sample
-transaction anyone can verify; nothing is hand-written. Horizon does not
-label x402 settlements, so every row shows its score and reasons instead of
-claiming certainty. Measured 26 Dec: 44,110 operations indexed, 205 likely
-agent payments, 51 catalog payees, $168.66 likely volume.
+transaction anyone can verify; nothing is hand-written. A history chart
+(adaptive buckets, likely/possible bars, volume line, median and signal
+strength per bucket, data-table fallback), catalog search/sort/filter and
+free CSV/JSON export sit on top of the same index. Horizon does not
+label x402 settlements, so every row shows its score, signal-strength
+confidence (score/10 %, not a probability) and reasons instead of
+claiming certainty. Medians keep micro-USDC precision so sub-cent prices
+never render as $0.00. Measured 26 Dec 02:02 UTC: 180,725 operations
+indexed, 1,206 likely agent payments, 155 catalog payees, $1,051.08
+likely volume.
 
 Orbit Guard: before an agent pays a 402 challenge, a policy firewall checks
 allowlist, per-call cap, daily cap and human-approval threshold. Every

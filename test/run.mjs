@@ -12,7 +12,7 @@ import { isLoopbackHost, resolveAuthConfig, tokenMatches, extractToken, isAuthor
 import { createRateLimiter, classifyRequest, requestCost, DEFAULT_LIMITS } from '../src/ratelimit.js';
 import { createStateStore, resolveStateFile } from '../src/state.js';
 import { createSerialQueue } from '../src/queue.js';
-import { createIndexer, buildCatalog, extractPayee, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
+import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -390,6 +390,16 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     const cat = await (await fetch(s.base + '/api/catalog')).json();
     assert.equal(cat.source, 'horizon-indexer');
     assert.ok(cat.demoCatalog.every((c) => /demo list price/.test(c.source)));
+    assert.ok(Array.isArray(idxSnap.history.buckets));
+    const hist = await (await fetch(s.base + '/api/history?bucketMinutes=60')).json();
+    assert.ok(Array.isArray(hist.buckets));
+    const health = await (await fetch(s.base + '/api/health')).json();
+    assert.equal(health.ok, true);
+    const exp = await fetch(s.base + '/api/export?type=catalog&format=csv');
+    assert.equal(exp.status, 200);
+    assert.match(exp.headers.get('content-type'), /text\/csv/);
+    assert.equal((await fetch(s.base + '/api/export?type=nope')).status, 400);
+    assert.equal((await fetch(s.base + '/api/export?format=xml')).status, 400);
     assert.equal((await post(s.base, '/api/indexer/sync', { pages: 99 })).status, 400);
     assert.equal((await post(s.base, '/api/indexer/sync', { direction: 'sideways' })).status, 400);
   } finally { await stopServer(s.child); }
@@ -449,5 +459,45 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   } finally { await stopServer(s.child); }
 }
 
+
+// ---- History chart data, median precision, confidence, export ----
+{
+  const A = 'G' + 'A'.repeat(55); const B = 'G' + 'B'.repeat(55);
+  const row = (id, at, amt, score = 8, label = 'LIKELY_AGENT_PAYMENT') => ({
+    id: String(id), pagingToken: String(id), tx: 'a'.repeat(64), type: 'invoke_host_function',
+    at, source: A, payee: B, score, label, confidencePct: score * 10, amountUsdc: amt, reasons: [] });
+  const rows = [
+    row(1, '2026-12-26T00:01:00Z', 0.0004),
+    row(2, '2026-12-26T00:03:00Z', 0.0006),
+    row(3, '2026-12-26T01:02:00Z', 0.02, 6, 'POSSIBLE_AGENT_PAYMENT'),
+    row(4, '2026-12-26T03:00:00Z', null, 0, 'OTHER'),
+  ];
+  const hist = buildHistory(rows, { bucketMinutes: 60 });
+  assert.equal(hist.bucketMinutes, 60);
+  assert.equal(hist.buckets.length, 4); // empty 02:00 bucket emitted as zero
+  assert.equal(hist.buckets[0].likely, 2);
+  assert.equal(hist.buckets[0].medianUsdc, 0.0005); // micro median, never $0.00
+  assert.equal(hist.buckets[0].avgConfidencePct, 80);
+  assert.equal(hist.buckets[2].likely + hist.buckets[2].possible, 0);
+  assert.equal(buildHistory([]).buckets.length, 0);
+  const cat = buildCatalog(rows);
+  assert.equal(cat[0].medianUsdc, 0.0005);
+  assert.equal(cat[0].avgConfidencePct, 73); // (8+8+6)/3*10 rounded
+  assert.equal(queryCatalog(cat, { q: 'bbb', sort: 'median' }).length, 1);
+  assert.equal(queryCatalog(cat, { q: 'ZZZ' }).length, 0);
+  assert.equal(queryCatalog(cat, { minLikely: 99 }).length, 0);
+  const csv = toCsv([{ a: '=HYPERLINK("x")', b: 'y,z' }], ['a', 'b']);
+  assert.ok(csv.includes("'=HYPERLINK")); // formula injection guarded
+  assert.ok(csv.includes('"y,z"'));
+  const c = classifyOp({ type: 'invoke_host_function', asset_balance_changes: [
+    { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004' }] });
+  assert.equal(c.confidencePct, c.score * 10);
+  const agg2 = aggregate([
+    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004' }] },
+    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0006' }] },
+  ]);
+  assert.equal(agg2.medianLikelyUsdc, 0.0005); // even-count median, 6dp
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('all tests passed (policy, classifier v2, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog, server integration)');
+console.log('all tests passed (policy, classifier v2, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, server integration)');

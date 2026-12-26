@@ -18,7 +18,7 @@
     <span class="brandText"><strong>Orbit Lens</strong><small>Agent payments observatory · Stellar</small></span>
   </a>
   <nav class="nav" aria-label="Sections">
-    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#indexerSection">Indexer + catalog</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
+    <a href="#proofSection">Proof</a><a href="#scanSection">Live scan</a><a href="#indexerSection">Indexer + catalog</a><a href="#historySection">History</a><a href="#guardSection">Orbit Guard</a><a href="#ledgerSection">Receipts</a>
   </nav>
   <a class="builtOn" href="https://stellar.org" target="_blank" rel="noopener" aria-label="Built on Stellar">
     <span>Built on</span><img src="assets/stellar-logo.png" alt="Stellar" width="96" height="30">
@@ -38,7 +38,7 @@
         <a class="btn ghost" href="#guardSection">Try Orbit Guard ↓</a>
       </div>
       <ul class="heroTicks">
-        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Honest heuristic labels</li>
+        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Honest heuristic labels + signal-strength confidence</li><li>History chart + free CSV/JSON export</li>
       </ul>
     </div>
     <aside class="heroPanel" aria-label="Live status">
@@ -98,9 +98,29 @@
     <p class="hint">Every operation is indexed once with a persisted <b>paging-token cursor</b> and deduped by operation id, so history survives restarts and syncs never re-scan or skip. The catalog below is <b>derived from the index</b>: payee accounts that received likely agent payments, with payment count, volume, median price hint and a sample transaction you can verify. Nothing here is hand-written.</p>
     <div class="scanMeta" id="idxMeta" aria-live="polite">Loading indexer…</div>
     <div id="idxStats"></div>
+    <div id="historySection">
+      <h3 class="idxH">History — indexed agent payments over time</h3>
+      <p class="hint">Bars are likely (green) + possible (amber) payments per bucket; the line is likely volume. Confidence is <b>signal strength (score/10)</b>, not a probability — Horizon has no x402 label, so Orbit Lens never claims certainty.</p>
+      <div class="toolRow" role="group" aria-label="History controls">
+        <label>Range <select id="histRange"><option value="0">All indexed</option><option value="60">Last 1h</option><option value="360">Last 6h</option><option value="1440">Last 24h</option></select></label>
+        <button class="btn ghost small" id="expHistoryCsv" type="button">Export history CSV</button>
+        <button class="btn ghost small" id="expCatalogCsv" type="button">Export catalog CSV</button>
+        <button class="btn ghost small" id="expJson" type="button">Export JSON</button>
+      </div>
+      <div id="idxHistory"><div class="skeleton">Building history…</div></div>
+    </div>
     <h3 class="idxH">Live catalog — payees discovered on-chain</h3>
+    <div class="toolRow">
+      <label class="growLabel">Search payee <input id="catQ" type="search" placeholder="G… partial address" autocomplete="off" spellcheck="false"></label>
+      <label>Sort <select id="catSort"><option value="likely">Most likely</option><option value="volume">Volume</option><option value="median">Median price</option><option value="payers">Unique payers</option><option value="confidence">Confidence</option><option value="recent">Recently seen</option></select></label>
+      <label>Min likely <input id="catMin" type="number" min="0" step="1" value="0" inputmode="numeric"></label>
+    </div>
     <div id="idxCatalog" class="idxGrid"><div class="skeleton">Indexing Horizon mainnet…</div></div>
     <h3 class="idxH">Recently indexed agent payments</h3>
+    <div class="toolRow">
+      <label>Label <select id="recentLabel"><option value="">Likely + possible</option><option value="LIKELY_AGENT_PAYMENT">Likely only</option><option value="POSSIBLE_AGENT_PAYMENT">Possible only</option></select></label>
+      <label class="growLabel">Search <input id="recentQ" type="search" placeholder="payee, payer, tx or type" autocomplete="off" spellcheck="false"></label>
+    </div>
     <div id="idxRecent"></div>
   </section>
 

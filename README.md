@@ -75,7 +75,7 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   reproduce with `npm run x402-selftest`. `npm run x402-pay` also pays
   Stellar's official demo endpoint for real (proof above).
 - **Heuristic, issuer-verified:** Horizon does not label x402/MPP settlements.
-  Orbit Lens scores independent signals out of 10 and shows score, confidence
+  Orbit Lens scores independent signals out of 10 and shows score, signal-strength confidence (score/10 %, not a probability)
   and reasons per row. A stablecoin *code* alone earns almost nothing — anyone
   can issue a token called "USDC" — full weight needs a known Circle issuer
   (mainnet `GA5ZSEJY…`, testnet `GBBD47IF…`), a bare Soroban invoke or
@@ -97,18 +97,30 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   payment counts, volume, median price hint, unique payers, avg score and a
   verifiable sample tx (`GET /api/indexer`, `GET /api/catalog`,
   `POST /api/indexer/sync` for forward/backfill). Possible-only payees never
-  mint a catalog entry and self-payments are excluded. Measured 26 Dec 2026:
-  44,110 mainnet operations indexed, 205 likely agent payments, 51 catalog
-  payees, $168.66 likely volume — [`public/indexer-proof.json`](public/indexer-proof.json). Honest
+  mint a catalog entry and self-payments are excluded. Measured 26 Dec 2026
+  02:02 UTC: 180,725 mainnet operations indexed, 1,206 likely agent
+  payments, 155 catalog payees, $1,051.08 likely volume —
+  [`public/indexer-proof.json`](public/indexer-proof.json) (reproduce/refresh
+  with `npm run index:sync`). Honest
   limit: retention is two-tier — scored rows (likely/possible) are kept
   long-term (cap 10,000) while unscored operations roll in a 10,000-row
   recent window, because mainnet volume is mostly DEX offers; backfill
   walks older history on demand. Catalog median/volume are likely-only so
   a possible swap leg cannot skew the price hint. The static Pages demo runs the same indexer
   in the browser against public Horizon and persists it in local storage.
-- **Not yet:** history charts over the index, facilitator allowlist learned
-  from observed settlements, mainnet settlement (testnet only by design —
-  no real funds, no mainnet keys anywhere in this repo).
+- **History + confidence + export (all free):** the index derives a
+  time-series history (adaptive 5m/1h/1d buckets, empty buckets shown as
+  zeros, likely/possible bars + volume line + median + signal strength per
+  bucket, accessible data table), catalog search/sort/min-likely filters,
+  recent-payment label/search filters, and CSV/JSON export
+  (`GET /api/history`, `GET /api/export?type=catalog|history|recent&format=csv|json`,
+  `GET /api/health`, `GET /api/catalog?q=&sort=&minLikely=`). Confidence is
+  shown as **signal strength (score/10 %)**, explicitly not a probability.
+  Medians keep micro-USDC precision (6dp) and the UI formats sub-cent
+  amounts adaptively, so a real $0.0004 median never renders as $0.00.
+- **Not yet:** facilitator allowlist learned from observed settlements,
+  mainnet settlement (testnet only by design — no real funds, no mainnet
+  keys anywhere in this repo).
 
 ## Security, rate limits & persistence
 

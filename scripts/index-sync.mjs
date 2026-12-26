@@ -31,6 +31,9 @@ const proof = {
   cursor: r.stats.cursor,
   newestAt: r.stats.newestAt,
   oldestAt: r.stats.oldestAt,
+  medianLikelyUsdc: r.stats.medianLikelyUsdc,
+  avgConfidencePct: r.stats.avgConfidencePct,
+  history: r.history,
   catalogTop: r.catalog.slice(0, 10),
   note: 'Snapshot of the local persistent index at syncedAt. '
     + 'The live server keeps syncing; catalog entries are payees of '

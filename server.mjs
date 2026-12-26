@@ -12,7 +12,7 @@ import { resolveAuthConfig, isAuthorized } from './src/auth.js';
 import { createRateLimiter, classifyRequest, requestCost, clientIp } from './src/ratelimit.js';
 import { createStateStore, resolveStateFile } from './src/state.js';
 import { createSerialQueue } from './src/queue.js';
-import { createIndexer, resolveIndexFile, resolveHorizon } from './src/indexer.js';
+import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } from './src/indexer.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.HOST || '127.0.0.1';
@@ -234,6 +234,31 @@ async function handle(req, res) {
 
   // Persistent indexer: stats + derived catalog + recent scored rows.
   if (u.pathname === '/api/indexer') return send(res, 200, indexer.snapshot());
+  if (u.pathname === '/api/history') {
+    const bm = Number(u.searchParams.get('bucketMinutes'));
+    return send(res, 200, { source: 'horizon-indexer', network: indexNetwork,
+      generatedAt: new Date().toISOString(), ...indexer.history({ bucketMinutes: bm || null }) });
+  }
+  if (u.pathname === '/api/health') {
+    const st = indexer.stats();
+    return send(res, 200, { ok: true, network: indexNetwork, indexedTotal: st.indexedTotal,
+      catalogSize: indexer.catalog().length, lastSyncAt: st.lastSyncAt,
+      lastSyncError: st.lastSyncError, settleQueuePending: settleQueue.pending });
+  }
+  // Free export of derived data. CSV cells are formula-injection guarded.
+  if (u.pathname === '/api/export') {
+    const type = u.searchParams.get('type') || 'catalog';
+    const format = u.searchParams.get('format') || 'json';
+    if (!['catalog', 'history', 'recent'].includes(type)) return send(res, 400, { error: 'type must be catalog, history or recent' });
+    if (!['json', 'csv'].includes(format)) return send(res, 400, { error: 'format must be json or csv' });
+    const snap = indexer.snapshot();
+    const rows = type === 'catalog' ? queryCatalog(indexer.catalog(), { limit: 500 })
+      : type === 'history' ? snap.history.buckets : snap.recent;
+    if (format === 'json') return send(res, 200, { type, generatedAt: new Date().toISOString(), rows });
+    const cols = rows.length ? Object.keys(rows[0]).filter((k) => k !== 'reasons') : ['empty'];
+    return send(res, 200, toCsv(rows, cols), 'text/csv; charset=utf-8',
+      { 'content-disposition': `attachment; filename="orbit-lens-${type}.csv"` });
+  }
   // Live catalog derived from indexed Horizon operations. The guard demo
   // endpoints stay available, explicitly labelled as demo list prices.
   if (u.pathname === '/api/catalog') {
@@ -242,7 +267,11 @@ async function handle(req, res) {
       source: 'horizon-indexer', network: indexNetwork, horizon: indexHorizon,
       generatedAt: new Date().toISOString(),
       stats: { ...indexer.stats(), catalogSize: live.length },
-      catalog: live.slice(0, 50),
+      catalog: queryCatalog(live, {
+        q: u.searchParams.get('q') || '', sort: u.searchParams.get('sort') || 'likely',
+        minLikely: Number(u.searchParams.get('minLikely')) || 0,
+        limit: Number(u.searchParams.get('limit')) || 50,
+      }),
       demoCatalog: catalog.map((c) => ({ ...c, source: 'demo list price (Orbit Guard endpoint)' })),
     });
   }

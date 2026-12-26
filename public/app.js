@@ -5,7 +5,16 @@
 //    settlement proof is read from proof.json.
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = (n) => '$' + (Math.abs(Number(n || 0)) > 0 && Math.abs(Number(n || 0)) < 0.01 ? Number(n).toFixed(4) : Number(n || 0).toFixed(2));
+const money = (n) => {
+  const v = Number(n || 0);
+  if (!Number.isFinite(v) || v === 0) return '$0.00';
+  const a = Math.abs(v);
+  // Micro-payments: keep enough precision that a real amount never reads
+  // $0.00 (the old median bug). 6dp = micro-USDC, trailing zeros trimmed.
+  if (a < 0.01) return '$' + v.toFixed(6).replace(/0+$/, '').replace(/\.$/, '.0');
+  if (a < 1) return '$' + v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '.00');
+  return '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
 let SERVER = true;
 let state = null;
 let tourRunning = false;
@@ -109,7 +118,8 @@ function classifyOp(op) {
     : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
   const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
     : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
-  return { score, maxScore: 10, label, confidence, reasons, amountUsdc: amt || null };
+  const confidencePct = score * 10; // signal strength, not probability
+  return { score, maxScore: 10, label, confidence, confidencePct, signalStrength: confidencePct, reasons, amountUsdc: amt || null };
 }
 
 // --- presentation helpers ---
@@ -384,7 +394,7 @@ async function scan() {
       ? shown.map((r) => {
           const cls = r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible';
           return `<div class="scanRow">
-            <div class="scoreBadge ${cls}"><b>${r.score}/10</b><small>${cls.toUpperCase()}</small>
+            <div class="scoreBadge ${cls}"><b>${r.score}/10</b><small>${cls.toUpperCase()} · ${r.confidencePct ?? r.score * 10}% signal</small>
               <div class="scoreBar"><i style="width:${(r.score / 10) * 100}%"></i></div></div>
             <div class="scanMain">
               <div class="scanTitle">${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}</div>
@@ -450,7 +460,7 @@ function opToRow(op) {
     tx: String(op.transaction_hash || ''), type: String(op.type || 'unknown'),
     at: String(op.created_at || ''),
     source: ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null,
-    payee: extractPayee(op), score: c.score, label: c.label,
+    payee: extractPayee(op), score: c.score, label: c.label, confidence: c.confidence, confidencePct: c.confidencePct,
     amountUsdc: c.amountUsdc, reasons: c.reasons };
 }
 function buildCatalog(rows) {
@@ -474,12 +484,62 @@ function buildCatalog(rows) {
     return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
   return [...byPayee.values()].filter((e) => e.likely > 0).map((e) => ({
     payee: e.payee, payments: e.payments, likely: e.likely, possible: e.possible,
-    volumeUsdc: +(e.volumeMicro / 1e6).toFixed(4),
-    medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(4) : null,
+    volumeUsdc: +(e.volumeMicro / 1e6).toFixed(6),
+    medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(6) : null,
+    minUsdc: e.amounts.length ? +Math.min(...e.amounts).toFixed(6) : null,
+    maxUsdc: e.amounts.length ? +Math.max(...e.amounts).toFixed(6) : null,
+    avgConfidencePct: Math.round((e.scoreSum / e.payments) * 10),
     uniquePayers: e.payers.size, avgScore: +(e.scoreSum / e.payments).toFixed(1),
     firstSeen: e.firstSeen, lastSeen: e.lastSeen, sampleTx: e.sampleTx,
   })).sort((a, b) => b.likely - a.likely || b.payments - a.payments || b.volumeUsdc - a.volumeUsdc);
 }
+
+function buildHistory(rows) {
+  const all = rows.filter((r) => !Number.isNaN(Date.parse(r.at)));
+  if (!all.length) return { bucketMinutes: 60, buckets: [] };
+  const times = all.map((r) => Date.parse(r.at));
+  const spanMin = Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000);
+  const bm = spanMin <= 120 ? 5 : spanMin <= 2880 ? 60 : 1440;
+  const sizeMs = bm * 60000;
+  const end = Math.floor(Math.max(...times) / sizeMs) * sizeMs;
+  const start = Math.floor(Math.min(...times) / sizeMs) * sizeMs;
+  const count = Math.min(96, Math.floor((end - start) / sizeMs) + 1);
+  const first = end - (count - 1) * sizeMs;
+  const buckets = Array.from({ length: count }, (_, i) => ({ start: new Date(first + i * sizeMs).toISOString(),
+    ops: 0, likely: 0, possible: 0, volumeMicro: 0, amounts: [], payers: new Set(), payees: new Set(), scoreSum: 0, scored: 0 }));
+  const medianOf = (xs) => { const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+  for (const r of all) {
+    const i = Math.floor((Date.parse(r.at) - first) / sizeMs);
+    if (i < 0 || i >= count) continue;
+    const b = buckets[i]; b.ops++;
+    if (r.label === 'OTHER') continue;
+    if (r.label === 'LIKELY_AGENT_PAYMENT') { b.likely++; if (r.amountUsdc) { b.volumeMicro += Math.round(r.amountUsdc * 1e6); b.amounts.push(r.amountUsdc); } }
+    else b.possible++;
+    if (r.source) b.payers.add(r.source);
+    if (r.payee) b.payees.add(r.payee);
+    b.scoreSum += r.score; b.scored++;
+  }
+  return { bucketMinutes: bm, buckets: buckets.map((b) => ({ start: b.start, ops: b.ops, likely: b.likely,
+    possible: b.possible, volumeUsdc: +(b.volumeMicro / 1e6).toFixed(6),
+    medianUsdc: b.amounts.length ? +medianOf(b.amounts).toFixed(6) : null,
+    uniquePayers: b.payers.size, uniquePayees: b.payees.size,
+    avgScore: b.scored ? +(b.scoreSum / b.scored).toFixed(1) : null,
+    avgConfidencePct: b.scored ? Math.round((b.scoreSum / b.scored) * 10) : null })) };
+}
+let lastSnap = null;
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast(name + ' downloaded');
+}
+function csvOf(rows) {
+  const cols = rows.length ? Object.keys(rows[0]).filter((k) => k !== 'reasons') : ['empty'];
+  const cell = (v) => { let t = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t; };
+  return [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
+}
+
 function idxLoadLocal() {
   try {
     const j = JSON.parse(localStorage.getItem(IDX_KEY) || 'null');
@@ -496,9 +556,17 @@ function idxSnapshotLocal(d) {
       possible: d.rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length,
       likelyVolumeUsdc: likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,
       catalogSize: catalog.length, cursor: d.cursor,
+      medianLikelyUsdc: (() => { const a = likely.map((r) => r.amountUsdc).filter(Boolean).sort((x, y) => x - y);
+        if (!a.length) return null; const m = Math.floor(a.length / 2);
+        return +((a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2)).toFixed(6); })(),
+      uniquePayees: new Set(likely.map((r) => r.payee).filter(Boolean)).size,
+      avgConfidencePct: d.rows.filter((r) => r.label !== 'OTHER').length
+        ? Math.round(d.rows.filter((r) => r.label !== 'OTHER').reduce((a, r) => a + r.score, 0)
+          / d.rows.filter((r) => r.label !== 'OTHER').length * 10) : null,
       newestAt: d.rows[0]?.at || null, oldestAt: d.rows[d.rows.length - 1]?.at || null,
       lastSyncAt: d.lastSyncAt, persistent: true },
     catalog: catalog.slice(0, 50),
+    history: buildHistory(d.rows),
     recent: d.rows.filter((r) => r.label !== 'OTHER').slice(0, 50),
   };
 }
@@ -540,39 +608,125 @@ async function idxSyncLocal(direction) {
   try { localStorage.setItem(IDX_KEY, JSON.stringify(d)); } catch { /* quota: keep in-memory */ }
   return { ...idxSnapshotLocal(d), added };
 }
+function renderHistory(snap) {
+  const el = $('idxHistory'); if (!el) return;
+  const rangeMin = Number($('histRange')?.value || 0);
+  let buckets = snap.history?.buckets || [];
+  if (rangeMin && buckets.length) {
+    const cutoff = Date.now() - rangeMin * 60000;
+    const f = buckets.filter((b) => Date.parse(b.start) >= cutoff - (snap.history.bucketMinutes || 60) * 60000);
+    if (f.length) buckets = f;
+  }
+  if (!buckets.length) { el.innerHTML = '<div class="empty">No indexed history yet — sync the indexer first.</div>'; return; }
+  const W = 1040, H = 260, padL = 44, padR = 54, padT = 18, padB = 34;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const maxCount = Math.max(1, ...buckets.map((b) => b.likely + b.possible));
+  const maxVol = Math.max(0.000001, ...buckets.map((b) => b.volumeUsdc || 0));
+  const bw = Math.max(2, iw / buckets.length);
+  const yC = (v) => padT + ih - (v / maxCount) * ih;
+  const yV = (v) => padT + ih - (v / maxVol) * ih;
+  let bars = '', pts = '';
+  buckets.forEach((b, i) => {
+    const x = padL + i * bw;
+    const lh = (b.likely / maxCount) * ih, ph = (b.possible / maxCount) * ih;
+    const tip = `${fmtTime(b.start)} · ${b.likely} likely · ${b.possible} possible · ${money(b.volumeUsdc)} volume · median ${b.medianUsdc != null ? money(b.medianUsdc) : '—'} · ${b.avgConfidencePct ?? '—'}% signal`;
+    bars += `<g><title>${esc(tip)}</title>`
+      + `<rect x="${x.toFixed(1)}" y="${(padT + ih - lh).toFixed(1)}" width="${Math.max(1, bw - 1.5).toFixed(1)}" height="${lh.toFixed(1)}" rx="2" fill="#5eeaa0" opacity="0.92"/>`
+      + `<rect x="${x.toFixed(1)}" y="${(padT + ih - lh - ph).toFixed(1)}" width="${Math.max(1, bw - 1.5).toFixed(1)}" height="${ph.toFixed(1)}" rx="2" fill="#ffd166" opacity="0.9"/></g>`;
+    pts += `${(x + bw / 2).toFixed(1)},${yV(b.volumeUsdc || 0).toFixed(1)} `;
+  });
+  const grid = [0, 0.5, 1].map((f) => {
+    const y = padT + ih * (1 - f);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#2a3a66" stroke-dasharray="3 5"/>`
+      + `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#7d8db1" font-size="12">${Math.round(maxCount * f)}</text>`
+      + `<text x="${W - padR + 8}" y="${y + 4}" fill="#8fd3ff" font-size="12">${esc(money(maxVol * f))}</text>`;
+  }).join('');
+  const first = buckets[0], last = buckets[buckets.length - 1];
+  const totL = buckets.reduce((a, b) => a + b.likely, 0);
+  const totP = buckets.reduce((a, b) => a + b.possible, 0);
+  const totV = buckets.reduce((a, b) => a + (b.volumeUsdc || 0), 0);
+  el.innerHTML = `
+    <div class="scanSummary">
+      <span class="sumChip likely"><b>${totL}</b> likely in view</span>
+      <span class="sumChip possible"><b>${totP}</b> possible</span>
+      <span class="sumChip"><b>${money(totV)}</b> likely volume</span>
+      <span class="sumChip"><b>${snap.history.bucketMinutes}m</b> buckets · ${buckets.length} shown</span>
+    </div>
+    <div class="chartWrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="History chart: ${totL} likely and ${totP} possible agent payments, ${money(totV)} likely volume, from ${esc(fmtTime(first.start))} to ${esc(fmtTime(last.start))}">
+      ${grid}${bars}
+      <polyline points="${pts.trim()}" fill="none" stroke="#8fd3ff" stroke-width="2.5" stroke-linejoin="round"/>
+      <text x="${padL}" y="${H - 10}" fill="#7d8db1" font-size="12">${esc(fmtTime(first.start))}</text>
+      <text x="${W - padR}" y="${H - 10}" text-anchor="end" fill="#7d8db1" font-size="12">${esc(fmtTime(last.start))}</text>
+    </svg></div>
+    <p class="hint chartLegend"><span class="legendDot likely"></span> likely &nbsp;<span class="legendDot possible"></span> possible &nbsp;<span class="legendLine"></span> likely volume (right axis) · hover a bar for median + signal strength</p>
+    <details class="histTable"><summary>History data table</summary>
+      <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Likely</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Signal</th></tr></thead>
+      <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${b.ops}</td><td>${b.likely}</td><td>${b.possible}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${b.uniquePayers}</td><td>${b.uniquePayees}</td><td>${b.avgConfidencePct ?? '—'}%</td></tr>`).join('')}</tbody></table></div>
+    </details>`;
+}
+function filteredCatalog(snap) {
+  const q = ($('catQ')?.value || '').trim().toUpperCase();
+  const sort = $('catSort')?.value || 'likely';
+  const min = Math.max(0, Number($('catMin')?.value) || 0);
+  const sorts = { likely: (a, b) => b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+    volume: (a, b) => b.volumeUsdc - a.volumeUsdc,
+    median: (a, b) => (b.medianUsdc || 0) - (a.medianUsdc || 0),
+    payers: (a, b) => b.uniquePayers - a.uniquePayers || b.likely - a.likely,
+    confidence: (a, b) => (b.avgConfidencePct || 0) - (a.avgConfidencePct || 0),
+    recent: (a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)) };
+  return (snap.catalog || []).filter((c) => c.likely >= min && (!q || c.payee.toUpperCase().includes(q)))
+    .sort(sorts[sort] || sorts.likely);
+}
 function renderIndexer(snap) {
+  lastSnap = snap;
   const st = snap.stats;
   $('idxMeta').textContent = `${st.network} · ${st.horizon} · cursor ${st.cursor || '—'}`
     + ` · last sync ${st.lastSyncAt ? fmtTime(st.lastSyncAt) : 'never'}`
     + ` · window ${st.oldestAt ? fmtTime(st.oldestAt) : '—'} → ${st.newestAt ? fmtTime(st.newestAt) : '—'}`
     + (SERVER ? ' · persisted on disk, auto-syncing' : ' · persisted in your browser');
-  const lo=$('loopObserve'); if(lo) lo.textContent=Number(st.indexedTotal).toLocaleString()+' ops indexed · '+st.catalogSize+' catalog payees';
+  const lo = $('loopObserve'); if (lo) lo.textContent = Number(st.indexedTotal).toLocaleString() + ' ops indexed · ' + st.catalogSize + ' catalog payees';
   $('idxStats').innerHTML = `<div class="scanSummary">
     <span class="sumChip"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations indexed</span>
     <span class="sumChip likely"><b>${st.likely}</b> likely agent payments</span>
     <span class="sumChip possible"><b>${st.possible}</b> possible</span>
     <span class="sumChip"><b>${st.catalogSize}</b> catalog payees</span>
     <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> likely volume indexed</span>
+    ${st.medianLikelyUsdc != null ? `<span class="sumChip"><b>${money(st.medianLikelyUsdc)}</b> median likely payment</span>` : ''}
+    ${st.p95LikelyUsdc != null ? `<span class="sumChip"><b>${money(st.p95LikelyUsdc)}</b> p95 likely</span>` : ''}
+    ${st.avgConfidencePct != null ? `<span class="sumChip"><b>${st.avgConfidencePct}%</b> avg signal strength</span>` : ''}
+    ${st.uniquePayees != null ? `<span class="sumChip"><b>${st.uniquePayees}</b> unique payees</span>` : ''}
   </div>`;
-  $('idxCatalog').innerHTML = snap.catalog.length ? snap.catalog.slice(0, 9).map((c) => `
+  renderHistory(snap);
+  const cat = filteredCatalog(snap);
+  $('idxCatalog').innerHTML = cat.length ? cat.slice(0, 12).map((c) => `
     <div class="idxCard">
       <span class="idxPayee">${esc(c.payee)}</span>
       <div class="idxPrice">${c.medianUsdc != null ? money(c.medianUsdc) : '—'} <small>median payment</small></div>
+      <div class="confBar" role="img" aria-label="Average signal strength ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)} percent"><i style="width:${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}%"></i></div>
       <div class="idxMeta"><b>${c.likely}</b> likely · ${c.payments} payments · ${money(c.volumeUsdc)} likely volume<br>
-      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'} · avg score ${c.avgScore}/10<br>
-      last seen ${esc(fmtTime(c.lastSeen))}</div>
-      <a href="https://stellar.expert/explorer/public/tx/${esc(c.sampleTx)}" target="_blank" rel="noopener">verify sample tx ↗</a>
+      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'} · avg score ${c.avgScore}/10 · ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}% signal<br>
+      ${c.minUsdc != null ? `range ${money(c.minUsdc)} – ${money(c.maxUsdc)}<br>` : ''}
+      first ${esc(fmtTime(c.firstSeen))} · last ${esc(fmtTime(c.lastSeen))}</div>
+      <span class="idxLinks">
+        <a href="https://stellar.expert/explorer/public/tx/${esc(c.sampleTx)}" target="_blank" rel="noopener">verify sample tx ↗</a>
+        <a href="https://stellar.expert/explorer/public/account/${esc(c.payee)}" target="_blank" rel="noopener">payee account ↗</a>
+        <button class="copyBtn" type="button" onclick="copyText('${esc(c.payee)}','Payee')">Copy payee</button>
+      </span>
     </div>`).join('')
-    : '<div class="empty">No likely agent payments indexed yet — sync again or backfill older history.</div>';
-  $('idxRecent').innerHTML = snap.recent.length ? snap.recent.slice(0, 8).map((r) => `
+    : '<div class="empty">No catalog payees match — clear the search, lower min-likely, sync again or backfill older history.</div>';
+  const labelF = $('recentLabel')?.value || '';
+  const rq = ($('recentQ')?.value || '').trim().toLowerCase();
+  const recent = (snap.recent || []).filter((r) => (!labelF || r.label === labelF)
+    && (!rq || [r.payee, r.source, r.tx, r.type].some((x) => String(x || '').toLowerCase().includes(rq))));
+  $('idxRecent').innerHTML = recent.length ? recent.slice(0, 10).map((r) => `
     <div class="idxRecentRow">
-      <span class="scoreBadge ${r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible'}"><b>${r.score}/10</b></span>
+      <span class="scoreBadge ${r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible'}"><b>${r.score}/10</b><small>${r.confidencePct ?? r.score * 10}% signal</small></span>
       <span class="grow"><b>${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ' · ' + money(r.amountUsdc) : ''}</b>
       ${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}
       <br>${esc((r.reasons || []).join(' · '))}</span>
       <span>${esc(fmtTime(r.at))}<br><a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.tx))} ↗</a></span>
     </div>`).join('')
-    : '<div class="empty">Nothing scored yet in the indexed window.</div>';
+    : '<div class="empty">No indexed payments match the current filter.</div>';
 }
 async function loadIndexer(syncDirection) {
   try {
@@ -602,6 +756,14 @@ async function loadIndexer(syncDirection) {
 }
 $('idxSync').onclick = () => loadIndexer('forward');
 $('idxBackfill').onclick = () => loadIndexer('backfill');
+for (const id of ['histRange', 'catQ', 'catSort', 'catMin', 'recentLabel', 'recentQ']) {
+  const el = $(id);
+  if (el) el.addEventListener('input', () => { if (lastSnap) renderIndexer(lastSnap); });
+}
+if ($('expHistoryCsv')) $('expHistoryCsv').onclick = () => lastSnap && download('orbit-lens-history.csv', csvOf(lastSnap.history?.buckets || []), 'text/csv');
+if ($('expCatalogCsv')) $('expCatalogCsv').onclick = () => lastSnap && download('orbit-lens-catalog.csv', csvOf(filteredCatalog(lastSnap)), 'text/csv');
+if ($('expJson')) $('expJson').onclick = () => lastSnap && download('orbit-lens-export.json',
+  JSON.stringify({ generatedAt: new Date().toISOString(), stats: lastSnap.stats, history: lastSnap.history, catalog: filteredCatalog(lastSnap), recent: lastSnap.recent }, null, 2), 'application/json');
 
 // --- Soroban RPC live USDC contract events (official testnet endpoint) ---
 async function loadRpc() {

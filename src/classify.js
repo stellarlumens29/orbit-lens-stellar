@@ -86,7 +86,11 @@ export function classifyOp(op) {
     : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
   const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
     : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
-  return { score, maxScore: 10, label, confidence, reasons, amountUsdc: amt || null };
+  // Signal strength, NOT a probability: Horizon has no x402 label, so this
+  // is score/10 expressed as a percent for scanning, labelled as such in UI.
+  const confidencePct = score * 10;
+  return { score, maxScore: 10, label, confidence, confidencePct,
+    signalStrength: confidencePct, reasons, amountUsdc: amt || null };
 }
 
 export function aggregate(ops) {
@@ -107,14 +111,25 @@ export function aggregate(ops) {
     if (c.label === 'POSSIBLE_AGENT_PAYMENT') possible++;
   }
   const sorted = [...likelyAmounts].sort((a, b) => a - b);
-  const median = sorted.length
-    ? sorted[Math.floor(sorted.length / 2)] : null;
+  const quantile = (q) => {
+    if (!sorted.length) return null;
+    const pos = (sorted.length - 1) * q;
+    const lo = Math.floor(pos); const hi = Math.ceil(pos);
+    return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+  };
+  const median = quantile(0.5);
   return {
     total: ops.length, byType, byLabel, likely, possible,
     // Volume counts LIKELY rows only, once per operation (max leg), so a
     // two-sided balance change is never double-counted.
     usdcVolume: +likelyAmounts.reduce((a, b) => a + b, 0).toFixed(4),
-    medianLikelyUsdc: median === null ? null : +median.toFixed(4),
+    // 6dp = micro-USDC precision: a $0.0004 median must never render $0.00.
+    medianLikelyUsdc: median === null ? null : +median.toFixed(6),
+    p25LikelyUsdc: sorted.length ? +quantile(0.25).toFixed(6) : null,
+    p75LikelyUsdc: sorted.length ? +quantile(0.75).toFixed(6) : null,
+    p95LikelyUsdc: sorted.length ? +quantile(0.95).toFixed(6) : null,
+    minLikelyUsdc: sorted.length ? +sorted[0].toFixed(6) : null,
+    maxLikelyUsdc: sorted.length ? +sorted[sorted.length - 1].toFixed(6) : null,
     uniquePayers: payers.size, uniquePayees: payees.size,
   };
 }

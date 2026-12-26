@@ -84,6 +84,7 @@ export function opToRow(op) {
     score: c.score,
     label: c.label,
     confidence: c.confidence,
+    confidencePct: c.confidencePct,
     amountUsdc: c.amountUsdc,
     reasons: c.reasons.slice(0, 6),
   };
@@ -99,6 +100,7 @@ function validRow(r) {
     && (r.payee === null || ACCOUNT_RE.test(r.payee || ''))
     && Number.isFinite(r.score) && r.score >= 0 && r.score <= 10
     && LABELS.has(r.label)
+    && (r.confidencePct === undefined || (Number.isFinite(r.confidencePct) && r.confidencePct >= 0 && r.confidencePct <= 100))
     && (r.amountUsdc === null || (Number.isFinite(r.amountUsdc) && r.amountUsdc >= 0))
     && Array.isArray(r.reasons) && r.reasons.every((x) => typeof x === 'string' && x.length <= 160);
 }
@@ -145,8 +147,11 @@ export function buildCatalog(rows) {
       payments: e.payments,
       likely: e.likely,
       possible: e.possible,
-      volumeUsdc: +(e.volumeMicro / 1e6).toFixed(4),
-      medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(4) : null,
+      volumeUsdc: +(e.volumeMicro / 1e6).toFixed(6),
+      medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(6) : null,
+      minUsdc: e.amounts.length ? +Math.min(...e.amounts).toFixed(6) : null,
+      maxUsdc: e.amounts.length ? +Math.max(...e.amounts).toFixed(6) : null,
+      avgConfidencePct: Math.round((e.scoreSum / e.payments) * 10),
       uniquePayers: e.payers.size,
       avgScore: +(e.scoreSum / e.payments).toFixed(1),
       firstSeen: e.firstSeen,
@@ -154,6 +159,89 @@ export function buildCatalog(rows) {
       sampleTx: e.sampleTx,
     }))
     .sort((a, b) => b.likely - a.likely || b.payments - a.payments || b.volumeUsdc - a.volumeUsdc);
+}
+
+
+// History time-series derived from indexed rows (free, no extra source).
+// Bucket width adapts to the retained window unless explicitly requested:
+// <=2h span -> 5m, <=48h -> 1h, else 1d. Empty buckets inside the window
+// are emitted as zeros so the chart never invents continuity.
+export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } = {}) {
+  const scored = rows.filter((r) => r.label !== 'OTHER' && !Number.isNaN(Date.parse(r.at)));
+  const all = rows.filter((r) => !Number.isNaN(Date.parse(r.at)));
+  if (!all.length) return { bucketMinutes: bucketMinutes || 60, buckets: [] };
+  const times = all.map((r) => Date.parse(r.at));
+  const spanMin = Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000);
+  let bm = bucketMinutes;
+  if (![5, 15, 60, 360, 1440].includes(bm)) {
+    bm = spanMin <= 120 ? 5 : spanMin <= 2880 ? 60 : 1440;
+  }
+  const sizeMs = bm * 60000;
+  const start = Math.floor(Math.min(...times) / sizeMs) * sizeMs;
+  const end = Math.floor(Math.max(...times) / sizeMs) * sizeMs;
+  const count = Math.min(limitBuckets, Math.floor((end - start) / sizeMs) + 1);
+  const firstStart = end - (count - 1) * sizeMs;
+  const buckets = Array.from({ length: count }, (_, i) => ({
+    start: new Date(firstStart + i * sizeMs).toISOString(),
+    ops: 0, likely: 0, possible: 0, volumeMicro: 0, amounts: [],
+    payers: new Set(), payees: new Set(), scoreSum: 0, scored: 0,
+  }));
+  const idx = (t) => Math.floor((t - firstStart) / sizeMs);
+  for (const r of all) {
+    const i = idx(Date.parse(r.at));
+    if (i >= 0 && i < count) buckets[i].ops++;
+  }
+  for (const r of scored) {
+    const i = idx(Date.parse(r.at));
+    if (i < 0 || i >= count) continue;
+    const b = buckets[i];
+    if (r.label === 'LIKELY_AGENT_PAYMENT') {
+      b.likely++;
+      if (r.amountUsdc) { b.volumeMicro += Math.round(r.amountUsdc * 1e6); b.amounts.push(r.amountUsdc); }
+    } else b.possible++;
+    if (r.source) b.payers.add(r.source);
+    if (r.payee) b.payees.add(r.payee);
+    b.scoreSum += r.score; b.scored++;
+  }
+  return {
+    bucketMinutes: bm,
+    buckets: buckets.map((b) => ({
+      start: b.start, ops: b.ops, likely: b.likely, possible: b.possible,
+      volumeUsdc: +(b.volumeMicro / 1e6).toFixed(6),
+      medianUsdc: b.amounts.length ? +median(b.amounts).toFixed(6) : null,
+      uniquePayers: b.payers.size, uniquePayees: b.payees.size,
+      avgScore: b.scored ? +(b.scoreSum / b.scored).toFixed(1) : null,
+      avgConfidencePct: b.scored ? Math.round((b.scoreSum / b.scored) * 10) : null,
+    })),
+  };
+}
+
+export function queryCatalog(catalog, { q = '', sort = 'likely', minLikely = 0, limit = 50 } = {}) {
+  const needle = String(q || '').trim().toUpperCase();
+  const sorts = {
+    likely: (a, b) => b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+    volume: (a, b) => b.volumeUsdc - a.volumeUsdc,
+    median: (a, b) => (b.medianUsdc || 0) - (a.medianUsdc || 0),
+    recent: (a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)),
+    payers: (a, b) => b.uniquePayers - a.uniquePayers || b.likely - a.likely,
+    confidence: (a, b) => (b.avgConfidencePct || 0) - (a.avgConfidencePct || 0),
+  };
+  const n = Math.min(500, Math.max(1, Math.floor(limit) || 50));
+  return catalog
+    .filter((c) => c.likely >= (Math.max(0, Math.floor(minLikely) || 0)))
+    .filter((c) => !needle || c.payee.toUpperCase().includes(needle))
+    .sort(sorts[sort] || sorts.likely)
+    .slice(0, n);
+}
+
+// CSV with formula-injection guard: cells starting = + - @ get a leading '.
+export function toCsv(rows, columns) {
+  const cell = (v) => {
+    let t = v === null || v === undefined ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
+  };
+  return [columns.join(','), ...rows.map((r) => columns.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
 }
 
 // Two-tier retention: mainnet makes ~100 ops/sec, so a flat cap would
@@ -348,8 +436,19 @@ export function createIndexer({
     const possible = rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT');
     const byType = {};
     for (const r of rows) byType[r.type] = (byType[r.type] || 0) + 1;
+    const amounts = likely.map((r) => r.amountUsdc).filter(Boolean).sort((a, b) => a - b);
+    const q = (f) => amounts.length ? +amounts[Math.min(amounts.length - 1, Math.floor(amounts.length * f))].toFixed(6) : null;
+    const scoreDist = {};
+    for (const r of rows) if (r.label !== 'OTHER') scoreDist[r.score] = (scoreDist[r.score] || 0) + 1;
     return {
       network, horizon,
+      medianLikelyUsdc: amounts.length ? +median(amounts).toFixed(6) : null,
+      p95LikelyUsdc: q(0.95), minLikelyUsdc: amounts.length ? +amounts[0].toFixed(6) : null,
+      maxLikelyUsdc: amounts.length ? +amounts[amounts.length - 1].toFixed(6) : null,
+      uniquePayees: new Set(likely.map((r) => r.payee).filter(Boolean)).size,
+      avgConfidencePct: (likely.length + possible.length)
+        ? Math.round(([...likely, ...possible].reduce((a, r) => a + r.score, 0) / (likely.length + possible.length)) * 10) : null,
+      scoreDistribution: scoreDist,
       indexedTotal: data.seenTotal,
       retained: rows.length,
       rowCap: INDEX_ROW_CAP, scoredCap: INDEX_SCORED_CAP,
@@ -376,6 +475,7 @@ export function createIndexer({
       ...extra,
       stats: { ...stats(), catalogSize: catalog.length },
       catalog: catalog.slice(0, 50),
+      history: buildHistory(data.rows),
       recent: data.rows.filter((r) => r.label !== 'OTHER').slice(0, 50),
     };
   }
@@ -385,5 +485,6 @@ export function createIndexer({
     get data() { return data; },
     load, save, ingest, sync, stats, snapshot,
     catalog: () => buildCatalog(data.rows),
+    history: (opts) => buildHistory(data.rows, opts),
   };
 }

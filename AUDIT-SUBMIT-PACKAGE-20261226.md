@@ -171,3 +171,30 @@ comparison, no push/submit without ACC.
   identity, heuristic labels, index history starts 26 Dec (grows while
   running), settlement testnet-only, $0.00 median cards visible in demo
   (UI fixed after record), Pages still serves pre-indexer build until push.
+
+## Revision 26 Dec 2026 ~09:05 WIB — history/median/confidence/maximal free
+- History time-series: adaptive 5m/1h/1d buckets (empty = zero), likely/possible
+  bars + volume line + median/signal per bucket, range filter, data-table
+  fallback, aria-labelled SVG. API GET /api/history.
+- Median fix: 6dp micro-USDC everywhere (catalog, aggregate even-count median,
+  history, stats), UI money() adaptive precision — sub-cent never $0.00.
+- Confidence: signal strength score/10 % on scan/catalog/recent/history,
+  explicitly not a probability. Catalog avgConfidencePct + confidence bar.
+- Maximal free features: catalog search/sort/min-likely, recent label/search
+  filters, CSV/JSON export (formula-injection guarded), GET /api/health,
+  GET /api/catalog?q=&sort=&minLikely=, stats median/p95/min/max/unique
+  payees/avg signal/score distribution, payee account links + copy.
+- Live proof 02:08 UTC: 203,954 ops indexed, 1,347 likely, 1,579 possible,
+  169 catalog payees, $1,201.52 likely volume, median $0.01758, avg signal 63%.
+- Demo v9: demo/orbit-lens-demo-stellar-hacks-v9.mp4 78.89s 1920x1080 24fps
+  1893 frames, real localhost capture incl. history chart + catalog search,
+  VO/captions/watermark/SFX, audio mean -17.4dB max -1.5dB,
+  md5 8498a2fb1babf4f4fe1bca36ce476e41. Latest version only, no old/new.
+- npm test PASS incl. new history/median/confidence/export + endpoint tests.
+  Secret scan clean, git diff --check clean. Pushed automatically per user
+  rule; NOT submitted (submit waits ACC).
+- Honest score: package 94/100, judging estimate 88/100 (working 28/30,
+  innovation 21/25, market 21/25, code 18/20). Minus: competitors deeper
+  (Leash vault/dataset, Policy Pay passkey/CCTP), heuristic labels not
+  certainty, testnet settlement only, retention caps, static Pages indexer
+  persists per-browser.
