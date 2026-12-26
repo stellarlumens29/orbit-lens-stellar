@@ -35,7 +35,8 @@ const num = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Numb
 // any inconsistent cap ordering is rejected, never silently widened.
 export function validateAgent(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'agent must be an object' };
-  const a = { ...input };
+  const FIELDS = ['id','name','wallet','status','dailyCapUsdc','perCallCapUsdc','approvalAboveUsdc','hourlyCapUsdc','weeklyCapUsdc','maxCallsPerHour','maxCallsPerDay','allowlist','denylist','blockedCategories','activeHoursUtc','expiresAt','minEvidenceScore'];
+  const a = {}; for (const k of FIELDS) if (k in input) a[k] = input[k]; // whitelist: unknown/secret-like fields never persisted
   if (!ID_RE.test(String(a.id || ''))) return { error: 'id must be lowercase slug (a-z, 0-9, -, max 40)' };
   a.name = String(a.name || a.id).trim().slice(0, 60);
   if (!a.name) return { error: 'name required' };
@@ -55,9 +56,10 @@ export function validateAgent(input) {
     a[k] = Number(a[k]);
   }
   if (a.approvalAboveUsdc > a.perCallCapUsdc) return { error: 'approvalAboveUsdc cannot exceed perCallCapUsdc' };
-  if (a.perCallCapUsdc > a.dailyCapUsdc && a.dailyCapUsdc > 0) return { error: 'perCallCapUsdc cannot exceed dailyCapUsdc' };
-  if (a.hourlyCapUsdc > a.dailyCapUsdc && a.dailyCapUsdc > 0) return { error: 'hourlyCapUsdc cannot exceed dailyCapUsdc' };
-  if (a.dailyCapUsdc > a.weeklyCapUsdc && a.weeklyCapUsdc > 0) return { error: 'dailyCapUsdc cannot exceed weeklyCapUsdc' };
+  // Cap semantics (one rule everywhere): 0 = deny-all, never unlimited.
+  if (a.perCallCapUsdc > a.dailyCapUsdc) return { error: 'perCallCapUsdc cannot exceed dailyCapUsdc' };
+  if (a.hourlyCapUsdc > a.dailyCapUsdc) return { error: 'hourlyCapUsdc cannot exceed dailyCapUsdc' };
+  if (a.dailyCapUsdc > a.weeklyCapUsdc) return { error: 'dailyCapUsdc cannot exceed weeklyCapUsdc' };
   for (const k of ['allowlist', 'denylist', 'blockedCategories']) {
     const v = a[k] === undefined ? [] : a[k];
     if (!Array.isArray(v) || v.length > 200 || v.some((x) => typeof x !== 'string' || !x.trim() || x.length > 253)) {
@@ -101,13 +103,16 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
   if (agent.allowlist?.length && !agent.allowlist.includes(host)) reasons.push('host not allowlisted');
   if (agent.blockedCategories?.includes(String(req.category || '').toLowerCase())) reasons.push('category blocked');
   if (amount > agent.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  if ((usage.spentHour || 0) + amount > agent.hourlyCapUsdc && agent.hourlyCapUsdc > 0) reasons.push('hourly velocity cap exceeded');
-  if ((usage.spentToday || 0) + amount > agent.dailyCapUsdc && agent.dailyCapUsdc > 0) reasons.push('daily cap exceeded');
-  if ((usage.spentWeek || 0) + amount > agent.weeklyCapUsdc && agent.weeklyCapUsdc > 0) reasons.push('weekly cap exceeded');
-  if (agent.maxCallsPerHour > 0 && (usage.callsHour || 0) + 1 > agent.maxCallsPerHour) reasons.push('hourly call limit exceeded');
-  if (agent.maxCallsPerDay > 0 && (usage.callsToday || 0) + 1 > agent.maxCallsPerDay) reasons.push('daily call limit exceeded');
-  if (agent.minEvidenceScore > 0 && Number.isFinite(req.evidenceScore) && req.evidenceScore < agent.minEvidenceScore) {
-    reasons.push(`merchant evidence ${req.evidenceScore}/100 below floor ${agent.minEvidenceScore}`);
+  const u = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  if (u(usage.spentHour) + amount > agent.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
+  if (u(usage.spentToday) + amount > agent.dailyCapUsdc) reasons.push('daily cap exceeded');
+  if (u(usage.spentWeek) + amount > agent.weeklyCapUsdc) reasons.push('weekly cap exceeded');
+  if (u(usage.callsHour) + 1 > agent.maxCallsPerHour) reasons.push('hourly call limit exceeded');
+  if (u(usage.callsToday) + 1 > agent.maxCallsPerDay) reasons.push('daily call limit exceeded');
+  if (agent.minEvidenceScore > 0) {
+    const ev = Number(req.evidenceScore);
+    if (!Number.isFinite(ev)) reasons.push(`merchant evidence missing, floor ${agent.minEvidenceScore} required (fail closed)`);
+    else if (ev < agent.minEvidenceScore) reasons.push(`merchant evidence ${ev}/100 below floor ${agent.minEvidenceScore}`);
   }
   if (reasons.length) return { decision: 'DENY', reasons };
   if (amount > agent.approvalAboveUsdc) return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
@@ -147,7 +152,7 @@ export function backtest(agent, rows) {
     const usage = usageFromLedger(ledger, agent.id, at);
     // Backtest rows are on-chain payees, not demo hosts: allowlist is about
     // API hosts, so replay checks caps/velocity/evidence, labelled as such.
-    const v = evaluateAgent({ ...agent, allowlist: [], denylist: [], activeHoursUtc: null, expiresAt: null },
+    const v = evaluateAgent({ ...agent, status: 'active', allowlist: [], denylist: [], activeHoursUtc: null, expiresAt: null },
       usage, { amountUsdc: Number(r.amountUsdc), category: r.category || 'data',
         evidenceScore: Number.isFinite(r.evidenceScore) ? r.evidenceScore : undefined }, at);
     const micro = Math.round(Number(r.amountUsdc) * 1e6);

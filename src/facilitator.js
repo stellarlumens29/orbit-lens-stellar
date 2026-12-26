@@ -48,6 +48,16 @@ export function decodePaymentSignature(header) {
   } catch { return null; }
 }
 
+// Replay fingerprint over the canonical decoded payload, so re-encoding the
+// same payment (base64 whitespace/padding, key order) cannot mint a fresh
+// fingerprint. The on-chain auth nonce remains the backstop.
+export function paymentFingerprint(payload) {
+  const canon = (v) => v === null || typeof v !== 'object' ? JSON.stringify(v)
+    : Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+    : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  return createHash('sha256').update(canon(payload)).digest('hex');
+}
+
 // requirements: the exact accepts[0] terms this server issued for the item.
 // opts: { queue, hasReplay, markReplay, getScheme } — queue/hasReplay/
 // markReplay are injected by server.mjs (shared settle queue + persistent
@@ -65,7 +75,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     || a.asset !== requirements.asset || a.payTo !== requirements.payTo) {
     return { ok: false, error: 'payment terms do not match issued requirements' };
   }
-  const fingerprint = createHash('sha256').update(header).digest('hex');
+  const fingerprint = paymentFingerprint(payload);
   const hasReplay = opts.hasReplay || ((fp) => seenPayloads.has(fp));
   const markReplay = opts.markReplay || ((fp) => { seenPayloads.add(fp); });
   const queue = opts.queue || defaultQueue;

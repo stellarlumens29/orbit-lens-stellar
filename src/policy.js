@@ -29,7 +29,7 @@ export function validatePolicyPatch(current, patch) {
   if (next.approvalAboveUsdc > next.perCallCapUsdc) {
     return { error: 'approvalAboveUsdc cannot exceed perCallCapUsdc' };
   }
-  if (next.perCallCapUsdc > next.dailyCapUsdc && next.dailyCapUsdc > 0) {
+  if (next.perCallCapUsdc > next.dailyCapUsdc) { // 0 = deny-all, never unlimited
     return { error: 'perCallCapUsdc cannot exceed dailyCapUsdc' };
   }
   for (const k of ['allowlist', 'blockedCategories']) {
@@ -60,7 +60,8 @@ export function evaluate(policy, spentToday, req) {
     reasons.push('category blocked');
   }
   if (amount > policy.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  if (spentToday + amount > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
+  const spent = Number.isFinite(Number(spentToday)) && Number(spentToday) > 0 ? Number(spentToday) : 0;
+  if (spent + amount > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
   if (reasons.length) return { decision: 'DENY', reasons };
   if (amount > policy.approvalAboveUsdc) {
     return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
@@ -72,7 +73,12 @@ export function evaluate(policy, spentToday, req) {
 // chars so `orbitlens:<receipt>` still fits Stellar's 28-byte text memo.
 // Replaces the old 32-bit FNV hash, which collided far too easily to anchor
 // a payment decision.
+function canonicalStringify(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(canonicalStringify).join(',') + ']';
+  return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonicalStringify(v[k])).join(',') + '}';
+}
 export function receiptHash(r) {
-  const canonical = JSON.stringify(r, Object.keys(r).sort());
+  const canonical = canonicalStringify(r);
   return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }

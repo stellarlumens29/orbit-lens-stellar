@@ -59,16 +59,36 @@ function normalise(parsed, now) {
       }
     }
   }
+  // Ledger/approvals are validated + whitelisted on load: a hand-edited or
+  // corrupt state file must never smuggle a non-numeric amountUsdc (NaN spent
+  // bypasses caps), an unknown decision, or secret-like extra fields.
+  const DECISIONS = new Set(['ALLOW', 'DENY', 'NEEDS_APPROVAL', 'APPROVED', 'DENIED']);
+  const str = (v, n = 300) => (typeof v === 'string' ? v.slice(0, n) : null);
+  const cleanRec = (x, extra = []) => {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    const amount = Number(x.amountUsdc);
+    if (!DECISIONS.has(x.decision) || !Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return null;
+    if (typeof x.at !== 'string' || Number.isNaN(Date.parse(x.at))) return null;
+    const rec = { at: x.at, api: str(x.api) || 'unknown', host: str(x.host, 253),
+      amountUsdc: amount, decision: x.decision,
+      reasons: Array.isArray(x.reasons) ? x.reasons.filter((r) => typeof r === 'string').slice(0, 20).map((r) => r.slice(0, 300)) : [] };
+    for (const k of ['x402', 'receipt', 'agentId', 'settlement', 'txHash', 'explorer', ...extra]) {
+      const v = str(x[k], 500); if (v != null) rec[k] = v;
+    }
+    if (typeof x.dryRun === 'boolean') rec.dryRun = x.dryRun;
+    return rec;
+  };
   if (Array.isArray(parsed.ledger)) {
-    data.ledger = parsed.ledger
-      .filter((x) => x && typeof x === 'object' && !Array.isArray(x))
-      .slice(0, LEDGER_CAP);
+    data.ledger = parsed.ledger.map((x) => cleanRec(x)).filter(Boolean).slice(0, LEDGER_CAP);
   }
   if (Array.isArray(parsed.approvals)) {
-    data.approvals = parsed.approvals
-      .filter((x) => x && typeof x === 'object' && typeof x.id === 'string'
-        && (!x.expiresAt || x.expiresAt > now))
-      .slice(0, APPROVALS_CAP);
+    data.approvals = parsed.approvals.map((x) => {
+      const rec = cleanRec(x, ['category', 'result']);
+      if (!rec || typeof x.id !== 'string' || !x.id || x.id.length > 200) return null;
+      if (!Number.isFinite(x.expiresAt) || x.expiresAt <= now) return null;
+      return { ...rec, id: x.id, category: str(x.category, 100) || 'data',
+        result: str(x.result, 500), expiresAt: x.expiresAt };
+    }).filter(Boolean).slice(0, APPROVALS_CAP);
   }
   if (Array.isArray(parsed.replay)) {
     const seen = new Set();

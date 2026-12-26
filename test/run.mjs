@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluate, DEFAULT_POLICY, validatePolicyPatch, receiptHash } from '../src/policy.js';
 import { classifyOp, aggregate } from '../src/classify.js';
 import { paymentRequired, paymentRequiredHeader, TESTNET } from '../src/stellar.js';
-import { decodePaymentSignature, verifyAndSettle } from '../src/facilitator.js';
+import { decodePaymentSignature, verifyAndSettle, paymentFingerprint } from '../src/facilitator.js';
 import { isLoopbackHost, resolveAuthConfig, tokenMatches, extractToken, isAuthorized } from '../src/auth.js';
 import { createRateLimiter, classifyRequest, requestCost, DEFAULT_LIMITS } from '../src/ratelimit.js';
 import { createStateStore, resolveStateFile } from '../src/state.js';
@@ -227,7 +227,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   const data = store.load();
   data.policy = { ...data.policy, dailyCapUsdc: 7 };
   data.ledger.unshift({ at: new Date().toISOString(), decision: 'DENY', amountUsdc: 0.08, receipt: 'abc' });
-  data.approvals.unshift({ id: 'live', expiresAt: Date.now() + 60000 });
+  data.approvals.unshift({ id: 'live', at: new Date().toISOString(), api: 'x', host: 'api.weather.example', amountUsdc: 0.3, decision: 'NEEDS_APPROVAL', reasons: [], category: 'data', result: 'r', expiresAt: Date.now() + 60000 });
   data.approvals.unshift({ id: 'expired', expiresAt: Date.now() - 1000 });
   const fp = 'a'.repeat(64);
   store.markReplay(fp); // persists everything, atomically
@@ -693,6 +693,49 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(enf.allowCase.txHash, /^[0-9a-f]{64}$/);
 }
 
+
+// ---- Audit regression 26 Dec: 10 static-audit bugs stay fixed ----
+{
+  const a = structuredClone(DEFAULT_AGENTS[0]);
+  // 1 evidence floor fail-closed on missing/NaN
+  assert.equal(evaluateAgent({ ...a, minEvidenceScore: 60 }, {}, { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...a, minEvidenceScore: 60 }, {}, { host: 'api.weather.example', amountUsdc: 0.05, evidenceScore: NaN }).decision, 'DENY');
+  // 2 cap 0 = deny-all everywhere + ordering unconditional
+  assert.equal(evaluateAgent({ ...a, dailyCapUsdc: 0 }, {}, { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...a, hourlyCapUsdc: 0 }, {}, { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.ok(validateAgent({ ...a, dailyCapUsdc: 0 }).error);
+  assert.ok(validatePolicyPatch(DEFAULT_POLICY, { dailyCapUsdc: 0 }).error);
+  assert.equal(evaluate({ ...DEFAULT_POLICY, dailyCapUsdc: 0 }, 0, { host: 'api.weather.example', category: 'data', amountUsdc: 0.05 }).decision, 'DENY');
+  // 4 unknown/secret-like fields stripped
+  const v = validateAgent({ ...a, secretKey: 'SXXXX', evil: 1 });
+  assert.ok(!('secretKey' in v.agent) && !('evil' in v.agent));
+  // 5 backtest of paused agent replays caps, not pause
+  const bt = backtest({ ...a, status: 'paused' }, [{ at: '2026-12-26T00:00:00Z', amountUsdc: 0.05 }]);
+  assert.equal(bt.allow, 1);
+  // 6 receipt hash binds nested objects
+  assert.notEqual(receiptHash({ a: { x: 1 } }), receiptHash({ a: { x: 2 } }));
+  assert.equal(receiptHash({ a: { x: 1, y: 2 } }), receiptHash({ a: { y: 2, x: 1 } }));
+  // 7 replay fingerprint canonical over decoded payload
+  assert.equal(paymentFingerprint({ a: 1, b: { c: 2, d: 3 } }), paymentFingerprint({ b: { d: 3, c: 2 }, a: 1 }));
+  // 10 loopback octet validation
+  assert.ok(!isLoopbackHost('127.999.999.999') && !isLoopbackHost('127.01.0.1') && isLoopbackHost('127.0.0.1'));
+  // 3 state ledger sanitisation: NaN amount / bad decision / extra fields dropped
+  const f2 = path.join(tmpDir, 'evil-state.json');
+  fs.writeFileSync(f2, JSON.stringify({ ledger: [
+    { at: new Date().toISOString(), decision: 'ALLOW', amountUsdc: 'NaNish', secret: 'x' },
+    { at: new Date().toISOString(), decision: 'ALLOW', amountUsdc: 0.1, secret: 'x' },
+    { at: 'junk', decision: 'ALLOW', amountUsdc: 0.1 },
+    { at: new Date().toISOString(), decision: 'HACK', amountUsdc: 0.1 }],
+    approvals: [{ id: 'bad', expiresAt: Date.now() + 60000 }] }));
+  const dEvil = createStateStore(f2).load();
+  assert.equal(dEvil.ledger.length, 1);
+  assert.ok(!('secret' in dEvil.ledger[0]));
+  assert.equal(dEvil.approvals.length, 0);
+  // 8/9 server source guards (symlink realpath + account 502 mapping)
+  const srv = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  assert.match(srv, /realpathSync\(fp\)/);
+  assert.match(srv, /account read failed/);
+}
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, classifier eval F1 gate + prune hash-chain + settlement verify + IndexedDB persistence, server integration)');

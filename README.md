@@ -181,6 +181,16 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   control plane exercised — 0 elements outside the viewport, body scroll
   width equals viewport width at every size (proof-grid memo wrap, chart
   and badge min-widths fixed after a user screenshot).
+- **Security audit 26 Dec 2026:** a static audit found 10 bugs; all fixed
+  with regression tests — evidence floor fail-closed on missing score, cap
+  `0` = deny-all in every evaluator (never unlimited), ledger/approvals
+  validated + whitelisted on state load (a non-numeric amount can no longer
+  NaN-bypass caps), unknown agent fields never persisted, paused-agent
+  backtest replays caps, receipt hash binds nested objects (recursive
+  canonical JSON), replay fingerprint is over the canonical decoded payload
+  (re-encoding cannot mint a fresh one), static serving uses realpath
+  containment (symlinks cannot escape `public/`), `/api/account` maps
+  upstream failure to 502, loopback host validation rejects bad octets.
 - **Measured classifier + independent verification:** the triage
   classifier ships a golden-fixture evaluation harness (`npm run eval`,
   `GET /api/eval`) — 22 hand-labeled protocol-shape cases, precision /

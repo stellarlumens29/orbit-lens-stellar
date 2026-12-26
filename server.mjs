@@ -86,7 +86,7 @@ const spent = () => {
   const micro = state.ledger
     .filter((x) => (x.decision === 'ALLOW' || x.decision === 'APPROVED')
       && String(x.at || '').slice(0, 10) === today)
-    .reduce((a, x) => a + Math.round(x.amountUsdc * 1e6), 0);
+    .reduce((a, x) => a + (Number.isFinite(Number(x.amountUsdc)) && Number(x.amountUsdc) > 0 ? Math.round(Number(x.amountUsdc) * 1e6) : 0), 0);
   return micro / 1e6;
 };
 
@@ -550,10 +550,12 @@ async function handle(req, res) {
   if (u.pathname === '/api/account') {
     const id = u.searchParams.get('id') || '';
     if (!/^G[A-Z2-7]{55}$/.test(id)) return send(res, 400, { error: 'invalid Stellar public key format' });
-    const r = await fetch('https://horizon-testnet.stellar.org/accounts/' + id, { signal: AbortSignal.timeout(10000) });
-    if (!r.ok) return send(res, r.status, { error: 'account not found on testnet' });
-    const j = await r.json();
-    return send(res, 200, { id: j.id, balances: j.balances, sequence: j.sequence });
+    try {
+      const r = await fetch('https://horizon-testnet.stellar.org/accounts/' + id, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return send(res, r.status === 404 ? 404 : 502, { error: 'account not found on testnet' });
+      const j = await r.json();
+      return send(res, 200, { id: j.id, balances: j.balances, sequence: j.sequence });
+    } catch (e) { return send(res, 502, { error: 'account read failed: ' + String(e.message || e).slice(0, 160) }); }
   }
 
   if (u.pathname === '/api/scan') {
@@ -613,11 +615,18 @@ async function handle(req, res) {
   const publicRoot = path.join(root, 'public');
   const fp = pathname === '/' ? path.join(publicRoot, 'index.html')
     : path.resolve(publicRoot, '.' + pathname);
-  if ((fp === publicRoot || fp.startsWith(publicRoot + path.sep))
-    && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+  // realpath containment: a symlink inside public/ must not escape it.
+  let realFp = null;
+  try {
+    const realRoot = fs.realpathSync(publicRoot);
+    const cand = fs.realpathSync(fp);
+    if ((cand === realRoot || cand.startsWith(realRoot + path.sep)) && fs.statSync(cand).isFile()) realFp = cand;
+  } catch { realFp = null; }
+  if (realFp) {
+    const fp2 = realFp;
     const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
-    const type = types[path.extname(fp)] || 'text/plain';
-    return send(res, 200, type.startsWith('image/') ? fs.readFileSync(fp) : fs.readFileSync(fp, 'utf8'), type);
+    const type = types[path.extname(fp2)] || 'text/plain';
+    return send(res, 200, type.startsWith('image/') ? fs.readFileSync(fp2) : fs.readFileSync(fp2, 'utf8'), type);
   }
   return send(res, 404, { error: 'not found' });
 }
