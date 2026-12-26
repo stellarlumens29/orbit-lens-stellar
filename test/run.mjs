@@ -12,7 +12,8 @@ import { isLoopbackHost, resolveAuthConfig, tokenMatches, extractToken, isAuthor
 import { createRateLimiter, classifyRequest, requestCost, DEFAULT_LIMITS } from '../src/ratelimit.js';
 import { createStateStore, resolveStateFile } from '../src/state.js';
 import { createSerialQueue } from '../src/queue.js';
-import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
+import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, migrateRow, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
+import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -39,10 +40,17 @@ assert.equal(receiptHash({ a: 1, b: 2 }), receiptHash({ b: 2, a: 1 }));
 assert.equal(receiptHash({ a: 1 }).length, 16);
 assert.notEqual(receiptHash({ a: 1 }), receiptHash({ a: 2 }));
 
-// Classifier v2
-const sorobanUsdc = { type: 'invoke_host_function', asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0500000' }] };
-assert.equal(classifyOp(sorobanUsdc).label, 'LIKELY_AGENT_PAYMENT');
-assert.equal(classifyOp(sorobanUsdc).confidence, 'high');
+// Classifier v3: Horizon rows are triage; only SAC-transfer-shaped
+// invokes become candidates for envelope evidence grading.
+const P1 = 'GAUA7XL5K54CC2DDGP77FJ2YBHRJLT36CPZDXWPM6MP7MANOGG77PNJU';
+const P2 = 'GCAQSQVXUJZPDND4EUWQYRCJ64IGQ3REQK2CVSXHUQQ26GCTEMIGJDSC';
+const sorobanUsdc = { type: 'invoke_host_function', source_account: P1, asset_balance_changes: [
+  { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0500000', from: P1 },
+  { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0500000', to: P2 }] };
+assert.equal(classifyOp(sorobanUsdc).label, 'CANDIDATE_AGENT_PAYMENT');
+assert.equal(classifyOp(sorobanUsdc).evidenceTier, 'CANDIDATE');
+assert.equal(classifyOp(sorobanUsdc).payer, P1);
+assert.equal(classifyOp(sorobanUsdc).payee, P2);
 // Spoofed USDC code from a random issuer must NOT read as a likely payment
 const spoof = { type: 'invoke_host_function', asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', amount: '0.0500000' }] };
 assert.equal(classifyOp(spoof).label, 'OTHER');
@@ -51,15 +59,77 @@ assert.equal(classifyOp({ type: 'invoke_host_function', asset_balance_changes: [
 // Bare claimable-balance claim with no movement scores nothing
 assert.equal(classifyOp({ type: 'claim_claimable_balance' }).score, 0);
 assert.equal(classifyOp({ type: 'create_account' }).label, 'OTHER');
-assert.equal(classifyOp({ type: 'path_payment_strict_receive', asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.2500000', source_asset_code: 'XLM', source_amount: '1.1' }).label, 'LIKELY_AGENT_PAYMENT');
-assert.equal(classifyOp({ type: 'create_claimable_balance', asset: `USDC:${USDC_ISSUER}`, amount: '0.5000000' }).label, 'LIKELY_AGENT_PAYMENT');
+assert.equal(classifyOp({ type: 'path_payment_strict_receive', source_account: P1, to: P2, asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.2500000', source_asset_code: 'XLM', source_amount: '1.1' }).label, 'POSSIBLE_AGENT_PAYMENT'); // path payment is the wrong shape for x402/MPP charge
+assert.equal(classifyOp({ type: 'create_claimable_balance', asset: `USDC:${USDC_ISSUER}`, amount: '0.5000000' }).label, 'POSSIBLE_AGENT_PAYMENT');
 assert.equal(classifyOp({ type: 'create_claimable_balance', asset: 'USDC:GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', amount: '0.5000000' }).label, 'OTHER');
-// Treasury-size move is penalised out of LIKELY
-assert.notEqual(classifyOp({ type: 'payment', asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '50000' }).label, 'LIKELY_AGENT_PAYMENT');
+// Treasury-size move and self path conversion are counter-evidence
+assert.equal(classifyOp({ type: 'payment', source_account: P1, to: P2, asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '50000' }).evidenceTier, 'COUNTEREVIDENCE');
+const selfPath = classifyOp({ type: 'path_payment_strict_send', source_account: P1, to: P1,
+  asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.25',
+  source_asset_code: 'XLM', source_amount: '1.1' });
+assert.equal(selfPath.label, 'OTHER');
+assert.equal(selfPath.evidenceTier, 'COUNTEREVIDENCE');
+assert.ok(selfPath.counterevidence.length > 0);
+// Classic payment to a distinct party: possible, never candidate
+assert.equal(classifyOp({ type: 'payment', source_account: P1, to: P2,
+  asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.05' }).label, 'POSSIBLE_AGENT_PAYMENT');
+// Mint-only legs never make a payment pair
+assert.equal(classifyOp({ type: 'invoke_host_function', asset_balance_changes: [
+  { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.05', type: 'mint', to: P2 }] }).evidenceTier,
+  'COUNTEREVIDENCE');
 const agg = aggregate([sorobanUsdc, sorobanUsdc, spoof]);
-assert.equal(agg.likely, 2);
+assert.equal(agg.candidate, 2);
+assert.equal(agg.likely, 2); // back-compat alias
 assert.equal(agg.usdcVolume, 0.1);
 assert.equal(agg.medianLikelyUsdc, 0.05);
+
+// Envelope evidence grading on real transaction fixtures (offline):
+// Orbit's own facilitator settlement must grade VERIFIED_PROTOCOL_SHAPE,
+// a mainnet DEX swap invoke must grade COUNTEREVIDENCE.
+{
+  const fx = JSON.parse(fs.readFileSync(new URL('./fixtures-evidence.json', import.meta.url), 'utf8'));
+  const v = classifyEvidence(fx.verified.tx, { network: fx.verified.network, op: fx.verified.op });
+  assert.equal(v.tier, 'VERIFIED_PROTOCOL_SHAPE');
+  assert.equal(v.evidenceScore, 100);
+  assert.equal(v.function, 'transfer');
+  assert.equal(v.amountUsdc, 0.05);
+  assert.ok(v.payer && v.payee && v.payer !== v.payee);
+  assert.ok(v.sponsor && v.sponsor !== v.payer);
+  assert.ok(v.checks.every((c) => c.status === 'pass'));
+  assert.match(v.protocol, /x402 exact \/ MPP/);
+  const sw = classifyEvidence(fx.swap.tx, { network: fx.swap.network, op: fx.swap.op });
+  assert.equal(sw.tier, 'COUNTEREVIDENCE');
+  assert.notEqual(sw.function, 'transfer');
+  assert.ok(sw.counterevidence.length > 0);
+  const cp = classifyEvidence(fx.contractPayee.tx,
+    { network: fx.contractPayee.network, op: fx.contractPayee.op });
+  assert.equal(cp.tier, 'COUNTEREVIDENCE'); // payer-submitted transfer into a contract = deposit shape
+  assert.ok(cp.payee.startsWith('C'));
+  assert.ok(cp.counterevidence.some((x) => x.includes('contract party')));
+  // Malformed / truncated / oversized envelopes never throw, never verify
+  for (const bad of ['', 'not-base64!!!', fx.verified.tx.envelope_xdr.slice(0, 40),
+    'A'.repeat(400000)]) {
+    const e = classifyEvidence({ ...fx.verified.tx, envelope_xdr: bad },
+      { network: 'testnet', op: fx.verified.op });
+    assert.notEqual(e.tier, 'VERIFIED_PROTOCOL_SHAPE');
+  }
+  assert.throws(() => decodeEnvelope(''), /missing envelope/);
+  // Failed and multi-op transactions are counter-evidence
+  assert.equal(classifyEvidence({ ...fx.verified.tx, successful: false },
+    { network: 'testnet', op: fx.verified.op }).tier, 'COUNTEREVIDENCE');
+  assert.equal(classifyEvidence({ ...fx.verified.tx, operation_count: 3 },
+    { network: 'testnet', op: fx.verified.op }).tier, 'COUNTEREVIDENCE');
+  // v1 row migration: classic/path likely demoted, invoke stays candidate,
+  // self path conversion becomes counter-evidence
+  const base = { id: '1', pagingToken: '1', tx: 'a'.repeat(64), at: '2026-12-26T00:00:00Z',
+    source: P1, payee: P2, score: 8, label: 'LIKELY_AGENT_PAYMENT', amountUsdc: 0.1, reasons: [] };
+  assert.equal(migrateRow({ ...base, type: 'payment' }).label, 'POSSIBLE_AGENT_PAYMENT');
+  assert.equal(migrateRow({ ...base, type: 'invoke_host_function' }).label, 'CANDIDATE_AGENT_PAYMENT');
+  assert.equal(migrateRow({ ...base, type: 'path_payment_strict_send', payee: P1 }).evidenceTier,
+    'COUNTEREVIDENCE');
+  // Rate cost: evidence endpoint costs more than a cached read
+  assert.ok(requestCost('/api/evidence') > requestCost('/api/state'));
+}
 
 // x402 v2 terms
 const terms = paymentRequired({ resource: '/api/paid/weather', description: 'Weather nowcast', amountUsdc: 0.05, payTo: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL' });
@@ -247,10 +317,11 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   const PAYEE = 'GCAQSQVXUJZPDND4EUWQYRCJ64IGQ3REQK2CVSXHUQQ26GCTEMIGJDSC';
   const mkOp = (n, amount, to = PAYEE) => ({
     id: String(284289000000000000n + BigInt(n)), paging_token: String(284289000000000000n + BigInt(n)),
-    transaction_hash: n.toString(16).padStart(64, '0'), type: 'payment',
+    transaction_hash: n.toString(16).padStart(64, '0'), type: 'invoke_host_function',
     created_at: '2026-12-26T01:00:0' + n + 'Z', source_account: PAYER, to,
-    asset_code: 'USDC', asset_issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
-    amount: String(amount),
+    asset_balance_changes: [
+      { asset_code: 'USDC', asset_issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', amount: String(amount), from: PAYER },
+      { asset_code: 'USDC', asset_issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', amount: String(amount), to }],
   });
   // Payee extraction: classic `to`, Soroban balance-change leg, self excluded
   assert.equal(extractPayee(mkOp(1, 0.3)), PAYEE);
@@ -266,6 +337,9 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   ];
   const urls = [];
   const fetchFn = async (url) => {
+    if (String(url).includes('/transactions/')) {
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
     urls.push(url);
     const records = pages[urls.length - 1] || [];
     return { ok: true, json: async () => ({
@@ -277,6 +351,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   idx.load();
   const r1 = await idx.sync({ pages: 1 });
   assert.equal(r1.added, 3);
+  assert.equal(r1.stats.candidate, 3);
   assert.equal(r1.stats.likely, 3);
   assert.equal(r1.catalog.length, 1);
   assert.equal(r1.catalog[0].payee, PAYEE);
@@ -289,8 +364,9 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   assert.equal(r2.added, 2);
   assert.match(urls[1], /order=asc/);
   assert.ok(urls[1].includes('cursor=' + pages[0][0].paging_token));
-  assert.equal(r2.catalog[0].likely, 4); // 0.5 micropayment is likely too
-  assert.equal(r2.catalog[0].possible, 1);
+  assert.equal(r2.catalog[0].candidate, 5);
+  assert.equal(r2.catalog[0].likely, 5);
+  assert.equal(r2.catalog[0].possible, 0);
   assert.equal(r2.catalog[0].payments, 5);
   // Persistence across restart + file mode 600
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
@@ -301,7 +377,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   assert.equal(idx2.catalog()[0].payee, PAYEE);
   // Possible-only and self payees never mint catalog entries
   const rows = idx2.snapshot().recent;
-  assert.equal(buildCatalog(rows.map((r) => ({ ...r, label: 'POSSIBLE_AGENT_PAYMENT' }))).length, 0);
+  assert.equal(buildCatalog(rows.map((r) => ({ ...r, label: 'POSSIBLE_AGENT_PAYMENT', evidenceTier: 'POSSIBLE' }))).length, 0);
+  assert.equal(buildCatalog(rows.map((r) => ({ ...r, evidenceTier: 'COUNTEREVIDENCE' }))).length, 0);
   assert.equal(buildCatalog(rows.map((r) => ({ ...r, payee: r.source }))).length, 0);
   // Corrupt index quarantined, starts empty
   fs.writeFileSync(file, '{broken');
@@ -463,9 +540,9 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 // ---- History chart data, median precision, confidence, export ----
 {
   const A = 'G' + 'A'.repeat(55); const B = 'G' + 'B'.repeat(55);
-  const row = (id, at, amt, score = 8, label = 'LIKELY_AGENT_PAYMENT') => ({
+  const row = (id, at, amt, score = 8, label = 'CANDIDATE_AGENT_PAYMENT') => ({
     id: String(id), pagingToken: String(id), tx: 'a'.repeat(64), type: 'invoke_host_function',
-    at, source: A, payee: B, score, label, confidencePct: score * 10, amountUsdc: amt, reasons: [] });
+    at, source: A, payer: A, payee: B, score, label, evidenceTier: label === 'CANDIDATE_AGENT_PAYMENT' ? 'CANDIDATE' : label === 'POSSIBLE_AGENT_PAYMENT' ? 'POSSIBLE' : 'OTHER', confidencePct: score * 10, amountUsdc: amt, reasons: [] });
   const rows = [
     row(1, '2026-12-26T00:01:00Z', 0.0004),
     row(2, '2026-12-26T00:03:00Z', 0.0006),
@@ -482,7 +559,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.equal(buildHistory([]).buckets.length, 0);
   const cat = buildCatalog(rows);
   assert.equal(cat[0].medianUsdc, 0.0005);
-  assert.equal(cat[0].avgConfidencePct, 73); // (8+8+6)/3*10 rounded
+  assert.equal(cat[0].avgConfidencePct, 80); // candidate rows only; possible never enters catalog
   assert.equal(queryCatalog(cat, { q: 'bbb', sort: 'median' }).length, 1);
   assert.equal(queryCatalog(cat, { q: 'ZZZ' }).length, 0);
   assert.equal(queryCatalog(cat, { minLikely: 99 }).length, 0);
@@ -493,11 +570,15 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004' }] });
   assert.equal(c.confidencePct, c.score * 10);
   const agg2 = aggregate([
-    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004' }] },
-    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0006' }] },
+    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [
+      { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004', from: A },
+      { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0004', to: B }] },
+    { type: 'invoke_host_function', source_account: A, asset_balance_changes: [
+      { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0006', from: A },
+      { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.0006', to: B }] },
   ]);
   assert.equal(agg2.medianLikelyUsdc, 0.0005); // even-count median, 6dp
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('all tests passed (policy, classifier v2, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, server integration)');
+console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, server integration)');

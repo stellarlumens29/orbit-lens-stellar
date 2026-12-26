@@ -198,3 +198,60 @@ comparison, no push/submit without ACC.
   (Leash vault/dataset, Policy Pay passkey/CCTP), heuristic labels not
   certainty, testnet settlement only, retention caps, static Pages indexer
   persists per-browser.
+
+## Revision 26 Dec 2026 ~09:45 WIB — evidence-graded classifier (bukti kuat, bukan tebakan)
+- Finding that forced this: auditing the live index showed 783 of 1,347
+  old LIKELY rows had source = payee (path-payment DEX conversions), and
+  classic/path payments cannot settle x402 exact or MPP charge at all.
+  The old "likely" label was withdrawn everywhere (UI, README, DoraHacks
+  draft, catalog, history).
+- Classifier v3 (src/classify.js): Horizon rows are triage only.
+  CANDIDATE = Soroban invoke moving issuer-verified stablecoin between
+  distinct parties; POSSIBLE = classic/path/claimable (wrong shape);
+  COUNTEREVIDENCE/OTHER = self-transfer, path-to-self conversion,
+  spoofed stablecoin code, mint/burn-only, treasury > $1000.
+- Evidence grader (src/evidence.js): bounded pure-JS XDR parser
+  (256KB cap, recursion/vector caps) decoding the transaction envelope:
+  single op, known USDC SAC (mainnet CCW67TSZ…, testnet CBIELTK6…),
+  exact transfer(from,to,amount), distinct account parties, positive
+  amount, payer-signed Soroban auth entry binding contract/function/
+  parties/amount, short-lived expiry, signature present, third-party
+  sponsorship, Horizon balance legs matching. Tiers
+  VERIFIED_PROTOCOL_SHAPE / STRONG_SAC_TRANSFER / CANDIDATE / POSSIBLE /
+  COUNTEREVIDENCE with per-check pass/fail/unknown + counter-evidence
+  list. Payer-submitted transfer into a contract = deposit shape =
+  counter-evidence (this demoted all 56 first-pass "strong" rows).
+  On-chain shape cannot distinguish x402 exact from MPP sponsored
+  charge; labelled as such, never guessed.
+- Proof: Orbit facilitator tx 8bbe635e… grades VERIFIED 100/100;
+  mainnet swap/contract-payee fixtures grade COUNTEREVIDENCE (offline
+  tests, test/fixtures-evidence.json). API GET /api/evidence?tx=&network=
+  (hash/network validated, rate cost 3). Indexer enriches pending
+  candidates in bounded rounds (16/sync, 64/round, concurrency 4),
+  persists tier/checks/sponsor/function; catalog/history/stats count
+  candidate-or-better only; v1 rows migrated honestly. Static Pages
+  grades with the same code via generated bundle (npm run build:public).
+- Live measured 02:35 UTC: 233,154 ops indexed, 211 candidate envelopes
+  graded — 0 verified, 1 strong ($20.00, evidence 92/100, tx 768ebcc2…),
+  256 counter-evidence, 2,267 possible, 1 catalog payee. Honest mainnet
+  picture: agent-payment-shaped traffic is rare in the retained window.
+- Demo v10: demo/orbit-lens-demo-stellar-hacks-v10.mp4 86.5s 1920x1080
+  24fps 2076 frames (delta 0.041666-0.041667), real localhost capture,
+  evidence checks + counter-evidence on screen, indexer sync click,
+  guard allow settle, deny, approval settle, English VO, captions,
+  watermark, SFX, md5 a1017590b620b15e67e9fdba354dbdf5. Latest only.
+- Audit: npm test PASS (classifier v3, evidence fixtures, malformed/
+  truncated/oversized envelope, failed/multi-op counter-evidence,
+  migration, indexer/catalog/history/export, server integration).
+  Smoke: health/indexer/catalog/history/evidence verified+strong/
+  bad-hash 400/bad-network 400/scan/export CSV+JSON all correct.
+  Secret scan: only gitignored .keys/testnet.json (never committed).
+  npm audit endpoint blocked by registry policy (403) — CVE status
+  unverified, not claimed clean. Desktop/mobile screenshots checked;
+  badge overflow + scan volume-after-grading fixed before demo.
+- Honest score: package 95/100, judging estimate 89/100 (working 29/30,
+  innovation 22/25, market 20/25, code 18/20). Minus: competitors deeper
+  (Leash vault/dataset, Policy Pay passkey/CCTP), mainnet verified
+  traffic near zero in window (catalog = 1 strong payee), settlement
+  testnet-only, retention caps, static Pages indexer per-browser,
+  dependency CVE audit unverified. NOT submitted; submit waits ACC.

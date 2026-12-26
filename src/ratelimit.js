@@ -26,7 +26,8 @@ export function classifyRequest(method, pathname) {
 }
 
 export function requestCost(pathname) {
-  if (pathname === '/api/scan') return 10; // up to 5 upstream Horizon pages
+  if (pathname === '/api/scan') return 10; // up to 5 upstream Horizon pages + evidence grading
+  if (pathname === '/api/evidence') return 3; // tx + operations upstream fetches
   if (pathname === '/api/rpc/events') return 5; // Soroban RPC cursor walk
   if (pathname === '/api/horizon' || pathname === '/api/account') return 2;
   return 1;

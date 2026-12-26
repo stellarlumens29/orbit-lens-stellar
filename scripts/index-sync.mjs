@@ -16,7 +16,14 @@ const indexer = createIndexer({
   file: resolveIndexFile(process.env, root), network, horizon,
 });
 indexer.load();
-const r = await indexer.sync({ pages, direction });
+let r = await indexer.sync({ pages, direction });
+// Grade pending candidate envelopes in bounded rounds so the proof
+// snapshot carries verified/strong/counter-evidence counts, not triage.
+for (let round = 0; round < 6; round++) {
+  const e = await indexer.enrichEvidence({ limit: 64 });
+  if (!e.graded || e.pending === 0) break;
+}
+r = indexer.snapshot({ added: r.added });
 const proof = {
   source: 'free public Horizon indexer (persistent cursor, deduped)',
   network, horizon, direction, pages,
@@ -24,6 +31,13 @@ const proof = {
   addedThisSync: r.added,
   indexedTotal: r.stats.indexedTotal,
   retained: r.stats.retained,
+  verified: r.stats.verified,
+  strong: r.stats.strong,
+  candidate: r.stats.candidate,
+  counterevidence: r.stats.counterevidence,
+  evidenceGraded: r.stats.evidenceGraded,
+  evidencePending: r.stats.evidencePending,
+  avgEvidenceScore: r.stats.avgEvidenceScore,
   likely: r.stats.likely,
   possible: r.stats.possible,
   likelyVolumeUsdc: r.stats.likelyVolumeUsdc,
@@ -36,8 +50,12 @@ const proof = {
   history: r.history,
   catalogTop: r.catalog.slice(0, 10),
   note: 'Snapshot of the local persistent index at syncedAt. '
-    + 'The live server keeps syncing; catalog entries are payees of '
-    + 'likely/possible agent payments, heuristic-labelled, sampleTx verifiable.',
+    + 'Horizon rows are triage; candidate envelopes are decoded and graded '
+    + 'against the x402 exact / MPP charge protocol shape (verified / strong / '
+    + 'candidate / counter-evidence). Catalog entries are payees of '
+    + 'candidate-or-better SAC transfers only; classic/path payments never '
+    + 'mint entries. On-chain shape cannot distinguish x402 exact from MPP '
+    + 'sponsored charge. sampleTx verifiable.',
 };
 for (const dir of ['public', 'docs']) {
   fs.writeFileSync(path.join(root, dir, 'indexer-proof.json'),

@@ -316,3 +316,25 @@ footer .trademark{max-width:760px;margin:8px auto 0;font-size:12.5px;color:var(-
 .idxLinks{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:10px}
 @media (max-width:640px){.toolRow label{flex:1 1 140px}.chartWrap svg{min-width:480px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* evidence tiers */
+.sumChip.verified{border-color:rgba(94,234,160,.8);color:var(--green)}
+.sumChip.strong{border-color:rgba(143,211,255,.65);color:#8fd3ff}
+.sumChip.candidate{border-color:rgba(255,209,102,.55);color:var(--gold)}
+.sumChip.counter{border-color:rgba(255,107,107,.55);color:#ff8f8f}
+.scoreBadge.verified{background:rgba(94,234,160,.16);color:var(--green);border:1px solid rgba(94,234,160,.65)}
+.scoreBadge.strong{background:rgba(143,211,255,.13);color:#8fd3ff;border:1px solid rgba(143,211,255,.55)}
+.scoreBadge.candidate{background:rgba(255,209,102,.12);color:var(--gold);border:1px solid rgba(255,209,102,.5)}
+.scoreBadge.counter{background:rgba(255,107,107,.12);color:#ff8f8f;border:1px solid rgba(255,107,107,.5)}
+.verified .scoreBar i{background:var(--green)}.strong .scoreBar i{background:#8fd3ff}
+.candidate .scoreBar i{background:var(--gold)}.counter .scoreBar i{background:#ff8f8f}
+.check{display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--border)}
+.check.pass{color:var(--green);border-color:rgba(94,234,160,.45)}
+.check.fail{color:#ff8f8f;border-color:rgba(255,107,107,.5)}
+.check.unknown{color:var(--muted)}
+.counterReason{color:#ff8f8f;border-color:rgba(255,107,107,.45)}
+.protoLine{margin:4px 0;color:#8fd3ff;font-size:13px}
+html,body{overflow-x:clip}
+
+.scoreBadge{min-width:118px;text-align:center}
+.scoreBadge small{font-size:10px;letter-spacing:.04em;overflow-wrap:anywhere}

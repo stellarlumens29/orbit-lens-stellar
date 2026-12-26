@@ -32,13 +32,13 @@
     <div class="heroCopy">
       <p class="eyebrow">Stellar Hacks · Full Orbit · x402 + MPP</p>
       <h1>See agent payments on Stellar.<br><span>Then guard them.</span></h1>
-      <p class="lede">Public trackers don’t cover x402 and MPP agent payments on Stellar yet. Orbit Lens indexes live Horizon operations into a persistent cursor-based index, derives a live payee catalog from likely agent payments, scores every row with transparent reasons, and puts a policy firewall in front of every spend — allowlist, caps, human approval, and a receipt for every decision.</p>
+      <p class="lede">Public trackers don’t cover x402 and MPP agent payments on Stellar yet. Orbit Lens indexes live Horizon operations into a persistent cursor-based index, derives a live payee catalog from evidence-graded SAC transfers, decodes transaction envelopes to verify the x402/MPP protocol shape check by check, and puts a policy firewall in front of every spend — allowlist, caps, human approval, and a receipt for every decision.</p>
       <div class="heroCtas">
         <button class="btn primary" id="tour">▶ Run the 30-second judge tour</button>
         <a class="btn ghost" href="#guardSection">Try Orbit Guard ↓</a>
       </div>
       <ul class="heroTicks">
-        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Honest heuristic labels + signal-strength confidence</li><li>History chart + free CSV/JSON export</li>
+        <li>Live Horizon mainnet scan</li><li>Persistent indexer + live payee catalog</li><li>Real testnet settlement proof</li><li>Envelope evidence grading + counter-evidence</li><li>History chart + free CSV/JSON export</li>
       </ul>
     </div>
     <aside class="heroPanel" aria-label="Live status">
@@ -46,8 +46,8 @@
       <div class="kpis">
         <div class="kpi"><b id="ledgerInfo">—</b><span>testnet ledger</span></div>
         <div class="kpi"><b id="kpiScanned">500</b><span>mainnet ops / scan</span></div>
-        <div class="kpi"><b id="kpiLikely">—</b><span>likely agent payments</span></div>
-        <div class="kpi"><b id="kpiVolume">—</b><span>stablecoin volume seen</span></div>
+        <div class="kpi"><b id="kpiLikely">—</b><span>candidate-or-better payments</span></div>
+        <div class="kpi"><b id="kpiVolume">—</b><span>candidate-or-better volume</span></div>
       </div>
       <div class="budget">
         <div class="budgetRow"><span>Agent spent today</span><b><span id="spent">$0.00</span> <small>/ <span id="cap">$5.00</span> cap</small></b></div>
@@ -83,7 +83,7 @@
       <div><p class="step">Step 1 · Observe</p><h2>Live agent-payment scan <span class="dim">Horizon mainnet</span></h2></div>
       <button class="btn primary" id="scan">⟳ Scan latest 500 operations</button>
     </div>
-    <p class="hint">Horizon doesn’t tag x402 settlements, so Orbit Lens never claims certainty — every row shows its <b>score and reasons</b>: Soroban invoke shape, stablecoin balance change, micropayment size.</p>
+    <p class="hint">Horizon doesn’t tag x402 settlements, so Orbit Lens never guesses — rows are triaged, then candidate envelopes are decoded and graded check by check, with counter-evidence shown in red.</p>
     <div class="scanMeta" id="scanMeta" aria-live="polite">Auto-scanning on load…</div>
     <div id="scanOut" aria-live="polite"><div class="skeleton">Scanning Horizon mainnet…</div></div>
   </section>
@@ -95,12 +95,12 @@
       <span class="idxBtns"><button class="btn ghost" id="idxBackfill">Backfill older</button>
       <button class="btn primary" id="idxSync">⟳ Sync indexer</button></span>
     </div>
-    <p class="hint">Every operation is indexed once with a persisted <b>paging-token cursor</b> and deduped by operation id, so history survives restarts and syncs never re-scan or skip. The catalog below is <b>derived from the index</b>: payee accounts that received likely agent payments, with payment count, volume, median price hint and a sample transaction you can verify. Nothing here is hand-written.</p>
+    <p class="hint">Every operation is indexed once with a persisted <b>paging-token cursor</b> and deduped by operation id, so history survives restarts and syncs never re-scan or skip. The catalog below is <b>derived from the index</b>: payee accounts that received candidate-or-better SAC-transfer-shaped payments, with verified/strong/candidate counts, volume, median price hint and a sample transaction you can verify. Classic and path payments never mint a catalog entry, and candidates demoted by envelope counter-evidence are removed. Nothing here is hand-written.</p>
     <div class="scanMeta" id="idxMeta" aria-live="polite">Loading indexer…</div>
     <div id="idxStats"></div>
     <div id="historySection">
       <h3 class="idxH">History — indexed agent payments over time</h3>
-      <p class="hint">Bars are likely (green) + possible (amber) payments per bucket; the line is likely volume. Confidence is <b>signal strength (score/10)</b>, not a probability — Horizon has no x402 label, so Orbit Lens never claims certainty.</p>
+      <p class="hint">Bars are candidate-or-better (green) + possible classic/path (amber) payments per bucket; the line is candidate-or-better volume. Horizon rows are only triage: candidates are graded by decoding the transaction envelope — single operation, known SAC contract, exact <code>transfer(from,to,amount)</code>, payer-signed authorization, sponsorship, balance-leg match. On-chain data verifies the protocol <b>shape</b>; it cannot distinguish x402 exact from MPP sponsored charge, and Orbit Lens says so instead of guessing.</p>
       <div class="toolRow" role="group" aria-label="History controls">
         <label>Range <select id="histRange"><option value="0">All indexed</option><option value="60">Last 1h</option><option value="360">Last 6h</option><option value="1440">Last 24h</option></select></label>
         <button class="btn ghost small" id="expHistoryCsv" type="button">Export history CSV</button>
@@ -112,13 +112,13 @@
     <h3 class="idxH">Live catalog — payees discovered on-chain</h3>
     <div class="toolRow">
       <label class="growLabel">Search payee <input id="catQ" type="search" placeholder="G… partial address" autocomplete="off" spellcheck="false"></label>
-      <label>Sort <select id="catSort"><option value="likely">Most likely</option><option value="volume">Volume</option><option value="median">Median price</option><option value="payers">Unique payers</option><option value="confidence">Confidence</option><option value="recent">Recently seen</option></select></label>
-      <label>Min likely <input id="catMin" type="number" min="0" step="1" value="0" inputmode="numeric"></label>
+      <label>Sort <select id="catSort"><option value="likely">Strongest evidence</option><option value="evidence">Avg evidence score</option><option value="volume">Volume</option><option value="median">Median price</option><option value="payers">Unique payers</option><option value="confidence">Evidence score</option><option value="recent">Recently seen</option></select></label>
+      <label>Min payments <input id="catMin" type="number" min="0" step="1" value="0" inputmode="numeric"></label>
     </div>
     <div id="idxCatalog" class="idxGrid"><div class="skeleton">Indexing Horizon mainnet…</div></div>
     <h3 class="idxH">Recently indexed agent payments</h3>
     <div class="toolRow">
-      <label>Label <select id="recentLabel"><option value="">Likely + possible</option><option value="LIKELY_AGENT_PAYMENT">Likely only</option><option value="POSSIBLE_AGENT_PAYMENT">Possible only</option></select></label>
+      <label>Label <select id="recentLabel"><option value="">All tiers</option><option value="VERIFIED_PROTOCOL_SHAPE">Verified shape</option><option value="STRONG_SAC_TRANSFER">Strong SAC</option><option value="CANDIDATE">Candidate</option><option value="POSSIBLE_AGENT_PAYMENT">Possible classic/path</option><option value="COUNTEREVIDENCE">Counter-evidence</option></select></label>
       <label class="growLabel">Search <input id="recentQ" type="search" placeholder="payee, payer, tx or type" autocomplete="off" spellcheck="false"></label>
     </div>
     <div id="idxRecent"></div>
@@ -201,7 +201,7 @@
     <h2>Live vs simulated — honestly labelled</h2>
     <div class="honestGrid">
       <div><h3><span class="dot live"></span>Live</h3><p>Horizon mainnet scan, persistent indexer + derived payee catalog, testnet ledger + account lookup, and the anchored settlement proof above. With the local server + key, allowed payments settle for real on testnet.</p></div>
-      <div><h3><span class="dot heur"></span>Heuristic</h3><p>Agent-payment scoring. Horizon has no x402 label, so rows carry score + reasons, never a certainty claim.</p></div>
+      <div><h3><span class="dot heur"></span>Evidence-graded</h3><p>Horizon has no x402 label, so Orbit Lens decodes envelopes and grades protocol shape check by check, with counter-evidence shown. Shape is verified; the HTTP dialect (x402 vs MPP) is not claimed.</p></div>
       <div><h3><span class="dot static"></span>Static demo</h3><p>This hosted page runs scan + policy gate in your browser. Guard demo endpoints carry USDC list prices; the indexer and live catalog run in your browser against public Horizon and persist in local storage. The anchored settlement proof is native XLM; the facilitator proof is testnet USDC verified and settled by Orbit Lens itself.</p></div>
     </div>
   </section>
@@ -217,6 +217,7 @@
   <p class="trademark">“Stellar” is a trademark of the Stellar Development Foundation. All rights reserved. This is independent software, not affiliated with, sponsored or endorsed by the Stellar Development Foundation.</p>
 </footer>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="orbit-evidence.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

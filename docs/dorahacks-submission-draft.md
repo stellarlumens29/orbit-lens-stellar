@@ -15,20 +15,29 @@ hackathon Ideas page says so. Orbit Lens fills that gap from both sides.
 
 Observatory: a persistent indexer pages Horizon mainnet operations behind a
 saved cursor (free public Horizon, no API key), dedupes by operation id and
-scores likely agent payments with transparent, issuer-verified heuristics
-(Soroban invoke shape, stablecoin balance change, micropayment size). The
-live catalog is derived from that index — payees that actually received
-likely agent payments, with counts, volume, median price hint and a sample
-transaction anyone can verify; nothing is hand-written. A history chart
-(adaptive buckets, likely/possible bars, volume line, median and signal
-strength per bucket, data-table fallback), catalog search/sort/filter and
-free CSV/JSON export sit on top of the same index. Horizon does not
-label x402 settlements, so every row shows its score, signal-strength
-confidence (score/10 %, not a probability) and reasons instead of
-claiming certainty. Medians keep micro-USDC precision so sub-cent prices
-never render as $0.00. Measured 26 Dec 02:02 UTC: 180,725 operations
-indexed, 1,206 likely agent payments, 155 catalog payees, $1,051.08
-likely volume.
+triages candidate agent payments — only a Soroban invoke moving
+issuer-verified stablecoin between distinct parties qualifies. Candidates
+are then graded by decoding the transaction envelope: exactly one
+operation, known USDC SAC contract, exact transfer(from,to,amount),
+distinct account parties, payer-signed Soroban auth entry binding the call,
+short-lived expiry, signature, third-party sponsorship, and balance legs
+matching. Tiers run VERIFIED_PROTOCOL_SHAPE / STRONG_SAC_TRANSFER /
+CANDIDATE / POSSIBLE (classic/path — wrong shape for x402 exact or MPP
+charge) / COUNTEREVIDENCE (swaps, trades, deposits, self-conversions,
+contract-party deposit shapes). The catalog is derived from
+candidate-or-better evidence only; possible-only payees never mint an
+entry and counter-evidence is removed. A history chart (adaptive buckets,
+tier bars, volume line, median, data-table fallback), catalog
+search/sort/filter, free CSV/JSON export and a per-transaction evidence API
+(GET /api/evidence) sit on the same index. On-chain data verifies protocol
+shape; it cannot distinguish x402 exact from MPP sponsored charge, and
+Orbit Lens labels that honestly instead of guessing. Measured 26 Dec
+02:35 UTC: 233,154 operations indexed, 211 candidate envelopes graded —
+0 verified, 1 strong SAC transfer ($20.00, evidence 92/100), 256
+counter-evidence, 2,267 possible classic/path payments, 1 catalog payee.
+Agent-payment-shaped mainnet traffic is rare in this window; the product
+shows the evidence rather than inflating it. Orbit's own testnet
+facilitator settlement grades VERIFIED_PROTOCOL_SHAPE at 100/100.
 
 Orbit Guard: before an agent pays a 402 challenge, a policy firewall checks
 allowlist, per-call cap, daily cap and human-approval threshold. Every
@@ -46,8 +55,8 @@ through the facilitator (tx 631c28ae, ledger 6314071). Since then Orbit Lens
 also runs its own facilitator: it verified and settled a real 0.05 testnet
 USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
 6444574) and rejected a forged PAYMENT-SIGNATURE, reproducible with
-npm run x402-selftest. The classifier is issuer-verified (a spoofed "USDC"
-code from an unknown issuer scores near zero). Honest scope: indexer retention is two-tier (scored rows kept long-term,
+npm run x402-selftest. The classifier is issuer-verified and envelope-graded (a spoofed "USDC"
+code from an unknown issuer is counter-evidence). Honest scope: indexer retention is two-tier (scored rows kept long-term,
 unscored operations in a rolling window, backfill on demand) and settlement is testnet-only, labelled
 as such in the README.
 

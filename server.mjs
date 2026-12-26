@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluate, receiptHash, validatePolicyPatch } from './src/policy.js';
 import { verifyAndSettle, facilitatorReady } from './src/facilitator.js';
 import { classifyOp, aggregate } from './src/classify.js';
+import { classifyEvidence } from './src/evidence.js';
 import { loadKeys, settleReceipt, PROOF_FILE } from './src/settle.js';
 import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/stellar.js';
 import { rpcUsdcEvents } from './src/rpc.js';
@@ -232,6 +233,36 @@ async function handle(req, res) {
     }, 'application/json', { 'PAYMENT-RESPONSE': paymentResponse });
   }
 
+  // Evidence grading for one transaction: decode the envelope and grade
+  // it against the x402 exact / MPP charge protocol shapes. Hash and
+  // network are strictly validated; upstream is fixed public Horizon.
+  if (u.pathname === '/api/evidence') {
+    const hash = (u.searchParams.get('tx') || '').toLowerCase();
+    const network = u.searchParams.get('network') || 'mainnet';
+    if (!/^[0-9a-f]{64}$/.test(hash)) return send(res, 400, { error: 'tx must be a 64-hex transaction hash' });
+    if (!['mainnet', 'testnet'].includes(network)) return send(res, 400, { error: 'network must be mainnet or testnet' });
+    const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
+    try {
+      const [txRes, opRes] = await Promise.all([
+        fetch(`${horizon}/transactions/${hash}`, { signal: AbortSignal.timeout(15000) }),
+        fetch(`${horizon}/transactions/${hash}/operations?limit=200`, { signal: AbortSignal.timeout(15000) }),
+      ]);
+      if (!txRes.ok) return send(res, txRes.status === 404 ? 404 : 502, { error: 'transaction not found on ' + network });
+      const tx = await txRes.json();
+      const ops = opRes.ok ? (await opRes.json())?._embedded?.records || [] : [];
+      const { decoded, ...evidence } = classifyEvidence(tx, { network, op: ops[0] || null });
+      return send(res, 200, {
+        tx: hash, network, ledger: tx.ledger, at: tx.created_at,
+        explorer: network === 'testnet'
+          ? 'https://horizon-testnet.stellar.org/transactions/' + hash
+          : 'https://stellar.expert/explorer/public/tx/' + hash,
+        ...evidence,
+      });
+    } catch (e) {
+      return send(res, 502, { error: 'evidence fetch failed: ' + String(e.message || e).slice(0, 160) });
+    }
+  }
+
   // Persistent indexer: stats + derived catalog + recent scored rows.
   if (u.pathname === '/api/indexer') return send(res, 200, indexer.snapshot());
   if (u.pathname === '/api/history') {
@@ -379,7 +410,37 @@ async function handle(req, res) {
       }
       ops = ops.slice(0, limit);
       const rows = ops.map((op) => ({ id: op.id, type: op.type, at: op.created_at, source: op.source_account, tx: op.transaction_hash, ...classifyOp(op) }));
-      return send(res, 200, { live: true, network: net.includes('testnet') ? 'testnet' : 'mainnet', scannedAt: new Date().toISOString(), summary: aggregate(ops), rows });
+      const network = net.includes('testnet') ? 'testnet' : 'mainnet';
+      // Grade the strongest candidates' envelopes (bounded: 12 txs).
+      const candidates = rows.filter((r) => r.label === 'CANDIDATE_AGENT_PAYMENT')
+        .sort((a, b) => b.score - a.score).slice(0, 12);
+      await Promise.all(candidates.map(async (row) => {
+        try {
+          const txRes = await fetch(`${net}/transactions/${row.tx}`, { signal: AbortSignal.timeout(15000) });
+          if (!txRes.ok) return;
+          const tx = await txRes.json();
+          const op = ops.find((o) => String(o.id) === String(row.id)) || null;
+          const { decoded, ...e } = classifyEvidence(tx, { network, op });
+          Object.assign(row, {
+            evidenceTier: e.tier, evidenceScore: e.evidenceScore,
+            evidenceStatus: 'graded', protocol: e.protocol, function: e.function,
+            contract: e.contract, sponsor: e.sponsor, checks: e.checks,
+            counterevidence: e.counterevidence,
+            payer: e.payer || row.payer, payee: e.payee || row.payee,
+          });
+        } catch { row.evidenceStatus = 'error'; }
+      }));
+      const summary = aggregate(ops);
+      const catalogTiers = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE']);
+      summary.verified = rows.filter((r) => r.evidenceTier === 'VERIFIED_PROTOCOL_SHAPE').length;
+      summary.strong = rows.filter((r) => r.evidenceTier === 'STRONG_SAC_TRANSFER').length;
+      summary.counterevidence = rows.filter((r) => r.evidenceTier === 'COUNTEREVIDENCE').length;
+      summary.candidate = rows.filter((r) => r.evidenceTier === 'CANDIDATE').length;
+      summary.likely = rows.filter((r) => catalogTiers.has(r.evidenceTier)).length;
+      summary.usdcVolume = +rows.filter((r) => catalogTiers.has(r.evidenceTier))
+        .reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(6);
+      summary.candidateVolumeUsdc = summary.usdcVolume;
+      return send(res, 200, { live: true, network, scannedAt: new Date().toISOString(), summary, rows });
     } catch (e) { return send(res, 200, { live: false, error: String(e) }); }
   }
 

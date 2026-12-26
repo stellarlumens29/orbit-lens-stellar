@@ -8,7 +8,8 @@
     "usdc": "node scripts/usdc-testnet.mjs",
     "x402-pay": "node scripts/x402-pay-demo.mjs",
     "x402-selftest": "node scripts/x402-selftest.mjs",
-    "index:sync": "node scripts/index-sync.mjs"
+    "index:sync": "node scripts/index-sync.mjs",
+    "build:public": "node scripts/build-public.mjs"
   },
   "type": "module",
   "version": "1.0.0",

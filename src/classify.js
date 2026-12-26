@@ -1,13 +1,28 @@
-// Agent-payment classifier v2 for Stellar Horizon operations.
-// Honest by design: Horizon does not label x402/MPP settlements, so we score
-// independent signals and expose score + confidence + reasons, never certainty.
-// v2 hardening vs v1: a stablecoin *code* alone is spoofable (anyone can issue
-// "USDC"), so full weight needs a known issuer; a bare Soroban invoke or a
-// claimable-balance claim with no stablecoin movement no longer scores as a
-// payment; amount tiers distinguish micropayments from treasury moves.
+// Agent-payment triage classifier v3 for Stellar Horizon operations.
+//
+// v2 scored any issuer-verified stablecoin movement as "likely agent
+// payment". Auditing the live index showed why that was too weak: most
+// LIKELY rows were path payments back to the sender (DEX conversions)
+// and classic payments, neither of which can settle x402 exact or MPP
+// charge — both protocols settle as a Soroban SAC transfer(from,to,
+// amount) invocation. v3 therefore treats Horizon rows as triage only:
+//
+//   CANDIDATE_AGENT_PAYMENT  invokeHostFunction moving issuer-verified
+//                            stablecoin between distinct parties; worth
+//                            envelope evidence grading (src/evidence.js)
+//   POSSIBLE_AGENT_PAYMENT   classic/path/claimable stablecoin payment
+//                            to a distinct party (real payment, wrong
+//                            shape for x402/MPP charge)
+//   OTHER                    everything else, including counter-evidence
+//                            shapes: self-transfers, path conversions
+//                            back to sender, spoofed stablecoin codes,
+//                            mint/burn-only legs, treasury moves
+//
+// A CANDIDATE is not a verdict. The evidence grader decodes the
+// transaction envelope and either promotes it to
+// VERIFIED_PROTOCOL_SHAPE / STRONG_SAC_TRANSFER or demotes it to
+// COUNTEREVIDENCE (swap/trade/deposit functions and friends).
 export const KNOWN_STABLE_ISSUERS = {
-  // Circle USDC issuers: mainnet GA5ZSEJY..., testnet GBBD47IF...
-  // (verified against live Horizon mainnet balance changes, 26 Dec 2026).
   USDC: [
     'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
     'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
@@ -18,23 +33,55 @@ const code = (c) => (c || '').toUpperCase();
 const isStableCode = (c) => STABLE_CODES.includes(code(c));
 const isKnownStable = (c, issuer) =>
   (KNOWN_STABLE_ISSUERS[code(c)] || []).includes(issuer || '');
+const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 function assetParts(asset) {
-  // Horizon classic asset string: "CODE:ISSUER" or "native".
   const [c, issuer] = String(asset || '').split(':');
   return { code: c, issuer };
 }
 
+export function extractParties(op) {
+  const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
+  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
+  let payer = null; let payee = null; let amount = null;
+  for (const c of known) {
+    const amt = Math.abs(parseFloat(c.amount || '0'));
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    if (c.from && ACCOUNT_RE.test(c.from) && (!amount || amt > amount)) {
+      payer = c.from; amount = amt;
+    }
+  }
+  for (const c of known) {
+    const amt = Math.abs(parseFloat(c.amount || '0'));
+    if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
+      && amount !== null && Math.abs(amt - amount) < 1e-9) {
+      payee = c.to; break;
+    }
+  }
+  if (!payee) {
+    let best = null;
+    for (const c of known) {
+      const amt = Math.abs(parseFloat(c.amount || '0'));
+      if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
+        && Number.isFinite(amt) && (!best || amt > best.amt)) best = { to: c.to, amt };
+    }
+    if (best) payee = best.to;
+  }
+  if (op.type === 'payment' || op.type?.startsWith('path_payment')) {
+    payer = payer || (ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null);
+    payee = ACCOUNT_RE.test(op.to || '') ? op.to : payee;
+  }
+  return { payer, payee, amount };
+}
+
 export function classifyOp(op) {
   const reasons = [];
-  let score = 0;
-  const changes = op.asset_balance_changes || [];
+  const counterevidence = [];
+  const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
   const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
   const codeOnlyChanges = changes.filter(
     (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer),
   );
-
-  // Classic payment-bearing fields, per official operation shapes.
   const classicKnown = [];
   const classicCodeOnly = [];
   const pushClassic = (c, issuer, amount) => {
@@ -45,72 +92,95 @@ export function classifyOp(op) {
   if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
     pushClassic(op.asset_code, op.asset_issuer, op.amount);
     pushClassic(op.source_asset_code, op.source_asset_issuer, op.source_amount);
-    if (classicKnown.length) { score += 1; reasons.push('path payment into issuer-verified stablecoin'); }
   }
   if (op.type === 'create_claimable_balance') {
     const a = assetParts(op.asset);
     pushClassic(a.code, a.issuer, op.amount);
-    if (classicKnown.length) { score += 1; reasons.push('claimable balance in issuer-verified stablecoin'); }
   }
-
   const knownAmounts = [...knownChanges.map((c) => c.amount), ...classicKnown]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
+    .map((a) => Math.abs(parseFloat(a || '0'))).filter((a) => Number.isFinite(a) && a > 0);
   const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
-
-  if (knownAmounts.length) { score += 4; reasons.push('issuer-verified stablecoin moved'); }
-  else if (codeOnlyAmounts.length) {
-    score += 1; reasons.push('stablecoin code moved but issuer unverified (spoofable)');
-  }
-
-  // Soroban invoke only counts when value actually moved in a stablecoin;
-  // any contract call (vote, mint, swap leg) is not an agent payment.
-  if (op.type === 'invoke_host_function' && knownAmounts.length) {
-    score += 2; reasons.push('Soroban invoke settling issuer-verified stablecoin (SEP-41 shape)');
-  }
-  if (op.type === 'claim_claimable_balance' && knownAmounts.length) {
-    score += 1; reasons.push('claimable stablecoin balance claimed');
-  }
-  if (op.type === 'payment' && knownAmounts.length) {
-    score += 1; reasons.push('classic stablecoin payment');
-  }
-
+    .map((a) => Math.abs(parseFloat(a || '0'))).filter((a) => Number.isFinite(a) && a > 0);
   const amt = knownAmounts.length ? Math.max(...knownAmounts)
     : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
-  if (knownAmounts.length && amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
-  else if (knownAmounts.length && amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
-  else if (amt > 1000) { score -= 2; reasons.push('treasury-size move > $1000 (not agent-like)'); }
+  const { payer, payee } = extractParties(op);
+  const source = ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null;
+  const done = (label, score, evidenceTier) => ({
+    score, maxScore: 10, label, evidenceTier,
+    confidence: label === 'CANDIDATE_AGENT_PAYMENT' ? 'candidate'
+      : label === 'POSSIBLE_AGENT_PAYMENT' ? 'possible' : 'low',
+    confidencePct: score * 10, signalStrength: score * 10,
+    reasons, counterevidence, amountUsdc: amt || null, payer, payee,
+  });
 
-  score = Math.max(0, Math.min(10, score));
-  const label = score >= 7 ? 'LIKELY_AGENT_PAYMENT'
-    : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
-  const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
-    : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
-  // Signal strength, NOT a probability: Horizon has no x402 label, so this
-  // is score/10 expressed as a percent for scanning, labelled as such in UI.
-  const confidencePct = score * 10;
-  return { score, maxScore: 10, label, confidence, confidencePct,
-    signalStrength: confidencePct, reasons, amountUsdc: amt || null };
+  if (!knownAmounts.length) {
+    if (codeOnlyAmounts.length) {
+      counterevidence.push('stablecoin code moved but issuer unverified (spoofable)');
+    }
+    return done('OTHER', codeOnlyAmounts.length ? 1 : 0, 'OTHER');
+  }
+  reasons.push('issuer-verified stablecoin moved');
+  if (payer && payee && payer === payee) {
+    counterevidence.push('self-transfer / path conversion back to sender');
+    return done('OTHER', 1, 'COUNTEREVIDENCE');
+  }
+  if (op.type?.startsWith('path_payment') && op.to && op.to === source) {
+    counterevidence.push('path payment to self is a DEX conversion, not a payment');
+    return done('OTHER', 1, 'COUNTEREVIDENCE');
+  }
+  const mintBurnOnly = knownChanges.length > 0
+    && knownChanges.every((c) => c.type === 'mint' || c.type === 'burn');
+  if (mintBurnOnly) {
+    counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
+    return done('OTHER', 1, 'COUNTEREVIDENCE');
+  }
+  if (amt > 1000) {
+    counterevidence.push('treasury-size move > $1000 (not agent-like)');
+    return done('OTHER', 2, 'COUNTEREVIDENCE');
+  }
+  if (op.type === 'invoke_host_function') {
+    let score = 5;
+    reasons.push('Soroban invoke moving issuer-verified stablecoin — envelope evidence required');
+    if (payer && payee) { score += 2; reasons.push('distinct payer and payee in balance legs'); }
+    if (payer && source && payer !== source) {
+      score += 1; reasons.push('payer differs from tx source (sponsored-settlement hint)');
+    }
+    if (amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
+    else if (amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
+    score = Math.min(10, score);
+    return done(score >= 6 ? 'CANDIDATE_AGENT_PAYMENT' : 'POSSIBLE_AGENT_PAYMENT',
+      score, score >= 6 ? 'CANDIDATE' : 'POSSIBLE');
+  }
+  let score = 4;
+  if (op.type === 'payment') reasons.push('classic stablecoin payment (not a SAC transfer invocation)');
+  else if (op.type?.startsWith('path_payment')) reasons.push('path payment via DEX (not a SAC transfer invocation)');
+  else if (op.type === 'create_claimable_balance') reasons.push('claimable balance created (not a SAC transfer invocation)');
+  else if (op.type === 'claim_claimable_balance') reasons.push('claimable balance claimed');
+  else reasons.push(op.type + ' moving stablecoin');
+  if (payer && payee) score += 1;
+  if (amt <= 1) score += 1;
+  return done('POSSIBLE_AGENT_PAYMENT', Math.min(6, score), 'POSSIBLE');
 }
 
 export function aggregate(ops) {
-  const byType = {}, byLabel = {};
-  let likely = 0, possible = 0;
-  const likelyAmounts = [];
-  const payers = new Set(), payees = new Set();
+  const byType = {}; const byLabel = {}; const byTier = {};
+  let candidate = 0; let possible = 0;
+  const candidateAmounts = [];
+  const payers = new Set(); const payees = new Set();
   for (const op of ops) {
     byType[op.type] = (byType[op.type] || 0) + 1;
     const c = classifyOp(op);
     byLabel[c.label] = (byLabel[c.label] || 0) + 1;
-    if (c.label === 'LIKELY_AGENT_PAYMENT') {
-      likely++;
-      if (c.amountUsdc) likelyAmounts.push(c.amountUsdc);
-      if (op.source_account) payers.add(op.source_account);
-      if (op.to) payees.add(op.to);
+    byTier[c.evidenceTier] = (byTier[c.evidenceTier] || 0) + 1;
+    if (c.label === 'CANDIDATE_AGENT_PAYMENT') {
+      candidate++;
+      if (c.amountUsdc) candidateAmounts.push(c.amountUsdc);
+      if (c.payer) payers.add(c.payer);
+      if (c.payee) payees.add(c.payee);
     }
     if (c.label === 'POSSIBLE_AGENT_PAYMENT') possible++;
   }
-  const sorted = [...likelyAmounts].sort((a, b) => a - b);
+  const sorted = [...candidateAmounts].sort((a, b) => a - b);
   const quantile = (q) => {
     if (!sorted.length) return null;
     const pos = (sorted.length - 1) * q;
@@ -118,13 +188,13 @@ export function aggregate(ops) {
     return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
   };
   const median = quantile(0.5);
+  const volume = +candidateAmounts.reduce((a, b) => a + b, 0).toFixed(6);
   return {
-    total: ops.length, byType, byLabel, likely, possible,
-    // Volume counts LIKELY rows only, once per operation (max leg), so a
-    // two-sided balance change is never double-counted.
-    usdcVolume: +likelyAmounts.reduce((a, b) => a + b, 0).toFixed(4),
-    // 6dp = micro-USDC precision: a $0.0004 median must never render $0.00.
+    total: ops.length, byType, byLabel, byTier,
+    candidate, possible, likely: candidate,
+    usdcVolume: volume, candidateVolumeUsdc: volume,
     medianLikelyUsdc: median === null ? null : +median.toFixed(6),
+    medianCandidateUsdc: median === null ? null : +median.toFixed(6),
     p25LikelyUsdc: sorted.length ? +quantile(0.25).toFixed(6) : null,
     p75LikelyUsdc: sorted.length ? +quantile(0.75).toFixed(6) : null,
     p95LikelyUsdc: sorted.length ? +quantile(0.95).toFixed(6) : null,

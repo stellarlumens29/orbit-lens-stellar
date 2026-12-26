@@ -18,9 +18,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { classifyOp } from './classify.js';
+import { classifyOp, extractParties } from './classify.js';
+import { classifyEvidence } from './evidence.js';
 
-export const INDEX_VERSION = 1;
+export const INDEX_VERSION = 2;
 export const INDEX_ROW_CAP = 10000; // rolling window of unscored operations
 export const INDEX_SCORED_CAP = 10000; // likely/possible rows kept long-term
 export const PAGE_SIZE = 200;
@@ -33,7 +34,9 @@ const HORIZONS = {
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 const TX_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^\d{1,25}$/;
-const LABELS = new Set(['LIKELY_AGENT_PAYMENT', 'POSSIBLE_AGENT_PAYMENT', 'OTHER']);
+const LABELS = new Set(['CANDIDATE_AGENT_PAYMENT', 'POSSIBLE_AGENT_PAYMENT', 'OTHER']);
+const TIERS = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE', 'POSSIBLE', 'COUNTEREVIDENCE', 'OTHER']);
+export const CATALOG_TIERS = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE']);
 
 export function resolveIndexFile(env, root) {
   const raw = typeof env?.ORBIT_INDEX_FILE === 'string' ? env.ORBIT_INDEX_FILE.trim() : '';
@@ -60,6 +63,8 @@ const tokenCmp = (a, b) => {
 // issuer-verified stablecoin credit leg that is not the source itself, so
 // swap round-trips do not mint a fake catalog entry for the payer.
 export function extractPayee(op) {
+  const parties = extractParties(op);
+  if (parties.payee) return parties.payee;
   if (op.to && ACCOUNT_RE.test(op.to)) return op.to;
   const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
   let best = null;
@@ -80,13 +85,23 @@ export function opToRow(op) {
     type: String(op.type || 'unknown').slice(0, 48),
     at: String(op.created_at || ''),
     source: ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null,
-    payee: extractPayee(op),
+    payer: c.payer,
+    payee: c.payee || extractPayee(op),
     score: c.score,
     label: c.label,
+    evidenceTier: c.evidenceTier,
+    evidenceScore: null,
+    evidenceStatus: c.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable',
+    protocol: null,
+    function: null,
+    contract: null,
+    sponsor: null,
     confidence: c.confidence,
     confidencePct: c.confidencePct,
     amountUsdc: c.amountUsdc,
     reasons: c.reasons.slice(0, 6),
+    counterevidence: c.counterevidence.slice(0, 6),
+    checks: [],
   };
 }
 
@@ -98,6 +113,17 @@ function validRow(r) {
     && typeof r.at === 'string' && !Number.isNaN(Date.parse(r.at))
     && (r.source === null || ACCOUNT_RE.test(r.source || ''))
     && (r.payee === null || ACCOUNT_RE.test(r.payee || ''))
+    && (r.payer === undefined || r.payer === null || ACCOUNT_RE.test(r.payer || ''))
+    && (r.evidenceTier === undefined || TIERS.has(r.evidenceTier))
+    && (r.evidenceScore === undefined || r.evidenceScore === null
+      || (Number.isFinite(r.evidenceScore) && r.evidenceScore >= 0 && r.evidenceScore <= 100))
+    && (r.counterevidence === undefined
+      || (Array.isArray(r.counterevidence) && r.counterevidence.every((x) => typeof x === 'string' && x.length <= 200)))
+    && (r.checks === undefined || (Array.isArray(r.checks) && r.checks.length <= 16
+      && r.checks.every((c) => c && typeof c.id === 'string' && c.id.length <= 40
+        && ['pass', 'fail', 'unknown'].includes(c.status)
+        && typeof c.label === 'string' && c.label.length <= 120
+        && typeof c.detail === 'string' && c.detail.length <= 240)))
     && Number.isFinite(r.score) && r.score >= 0 && r.score <= 10
     && LABELS.has(r.label)
     && (r.confidencePct === undefined || (Number.isFinite(r.confidencePct) && r.confidencePct >= 0 && r.confidencePct <= 100))
@@ -113,52 +139,60 @@ const median = (xs) => {
 };
 
 // The catalog is derived, never hand-written: one entry per payee that
-// received at least one LIKELY agent payment in the indexed window
-// (possible payments to the same payee are counted on its entry, but a
-// possible-only payee — often a swap leg — never mints a catalog entry).
-// Self-payments are excluded; amounts are the classifier's max stablecoin
-// leg per operation, so volume is never double-counted across legs.
+// received at least one candidate-or-better SAC-transfer-shaped payment.
+// Classic/path possible payments never mint an entry, and a candidate
+// demoted by envelope evidence to COUNTEREVIDENCE is removed from the
+// catalog entirely. Volume/median count catalog-tier rows only.
+export function tierOf(r) {
+  if (r.evidenceTier) return r.evidenceTier;
+  if (r.label === 'CANDIDATE_AGENT_PAYMENT' || r.label === 'LIKELY_AGENT_PAYMENT') return 'CANDIDATE';
+  if (r.label === 'POSSIBLE_AGENT_PAYMENT') return 'POSSIBLE';
+  return 'OTHER';
+}
 export function buildCatalog(rows) {
   const byPayee = new Map();
   for (const r of rows) {
-    if (r.label === 'OTHER' || !r.payee || r.payee === r.source) continue;
+    const tier = tierOf(r);
+    if (!CATALOG_TIERS.has(tier) || !r.payee || r.payee === r.payer || r.payee === r.source) continue;
     let e = byPayee.get(r.payee);
     if (!e) {
-      e = {
-        payee: r.payee, payments: 0, likely: 0, possible: 0,
-        volumeMicro: 0, amounts: [], payers: new Set(),
-        scoreSum: 0, firstSeen: r.at, lastSeen: r.at, sampleTx: r.tx,
-      };
+      e = { payee: r.payee, payments: 0, verified: 0, strong: 0, candidate: 0,
+        volumeMicro: 0, amounts: [], payers: new Set(), sponsors: new Set(),
+        evidenceSum: 0, evidenceCount: 0, scoreSum: 0,
+        firstSeen: r.at, lastSeen: r.at, sampleTx: r.tx, bestTier: tier };
       byPayee.set(r.payee, e);
     }
     e.payments++;
-    if (r.label === 'LIKELY_AGENT_PAYMENT') e.likely++; else e.possible++;
-    // Median/volume are likely-only: a possible swap leg must not skew the price hint.
-    if (r.amountUsdc && r.label === 'LIKELY_AGENT_PAYMENT') { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
-    if (r.source) e.payers.add(r.source);
+    if (tier === 'VERIFIED_PROTOCOL_SHAPE') e.verified++;
+    else if (tier === 'STRONG_SAC_TRANSFER') e.strong++;
+    else e.candidate++;
+    if (r.amountUsdc) { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
+    if (r.payer || r.source) e.payers.add(r.payer || r.source);
+    if (r.sponsor) e.sponsors.add(r.sponsor);
+    if (Number.isFinite(r.evidenceScore)) { e.evidenceSum += r.evidenceScore; e.evidenceCount++; }
     e.scoreSum += r.score;
+    const rank = { VERIFIED_PROTOCOL_SHAPE: 3, STRONG_SAC_TRANSFER: 2, CANDIDATE: 1 };
+    if (rank[tier] > rank[e.bestTier]) e.bestTier = tier;
     if (r.at < e.firstSeen) e.firstSeen = r.at;
     if (r.at > e.lastSeen) { e.lastSeen = r.at; e.sampleTx = r.tx; }
   }
-  return [...byPayee.values()]
-    .filter((e) => e.likely > 0)
-    .map((e) => ({
-      payee: e.payee,
-      payments: e.payments,
-      likely: e.likely,
-      possible: e.possible,
+  return [...byPayee.values()].map((e) => ({
+      payee: e.payee, payments: e.payments,
+      verified: e.verified, strong: e.strong, candidate: e.candidate,
+      likely: e.payments, possible: 0, bestTier: e.bestTier,
       volumeUsdc: +(e.volumeMicro / 1e6).toFixed(6),
       medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(6) : null,
       minUsdc: e.amounts.length ? +Math.min(...e.amounts).toFixed(6) : null,
       maxUsdc: e.amounts.length ? +Math.max(...e.amounts).toFixed(6) : null,
-      avgConfidencePct: Math.round((e.scoreSum / e.payments) * 10),
-      uniquePayers: e.payers.size,
+      avgEvidenceScore: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount) : null,
+      avgConfidencePct: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount)
+        : Math.round((e.scoreSum / e.payments) * 10),
+      uniquePayers: e.payers.size, uniqueSponsors: e.sponsors.size,
       avgScore: +(e.scoreSum / e.payments).toFixed(1),
-      firstSeen: e.firstSeen,
-      lastSeen: e.lastSeen,
-      sampleTx: e.sampleTx,
+      firstSeen: e.firstSeen, lastSeen: e.lastSeen, sampleTx: e.sampleTx,
     }))
-    .sort((a, b) => b.likely - a.likely || b.payments - a.payments || b.volumeUsdc - a.volumeUsdc);
+    .sort((a, b) => b.verified - a.verified || b.strong - a.strong
+      || b.candidate - a.candidate || b.volumeUsdc - a.volumeUsdc);
 }
 
 
@@ -183,7 +217,7 @@ export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } =
   const firstStart = end - (count - 1) * sizeMs;
   const buckets = Array.from({ length: count }, (_, i) => ({
     start: new Date(firstStart + i * sizeMs).toISOString(),
-    ops: 0, likely: 0, possible: 0, volumeMicro: 0, amounts: [],
+    ops: 0, verified: 0, strong: 0, candidate: 0, likely: 0, possible: 0, counterevidence: 0, volumeMicro: 0, amounts: [],
     payers: new Set(), payees: new Set(), scoreSum: 0, scored: 0,
   }));
   const idx = (t) => Math.floor((t - firstStart) / sizeMs);
@@ -195,10 +229,15 @@ export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } =
     const i = idx(Date.parse(r.at));
     if (i < 0 || i >= count) continue;
     const b = buckets[i];
-    if (r.label === 'LIKELY_AGENT_PAYMENT') {
+    const tier = tierOf(r);
+    if (CATALOG_TIERS.has(tier)) {
       b.likely++;
+      if (tier === 'VERIFIED_PROTOCOL_SHAPE') b.verified++;
+      else if (tier === 'STRONG_SAC_TRANSFER') b.strong++;
+      else b.candidate++;
       if (r.amountUsdc) { b.volumeMicro += Math.round(r.amountUsdc * 1e6); b.amounts.push(r.amountUsdc); }
-    } else b.possible++;
+    } else if (tier === 'COUNTEREVIDENCE') b.counterevidence++;
+    else b.possible++;
     if (r.source) b.payers.add(r.source);
     if (r.payee) b.payees.add(r.payee);
     b.scoreSum += r.score; b.scored++;
@@ -206,7 +245,7 @@ export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } =
   return {
     bucketMinutes: bm,
     buckets: buckets.map((b) => ({
-      start: b.start, ops: b.ops, likely: b.likely, possible: b.possible,
+      start: b.start, ops: b.ops, verified: b.verified, strong: b.strong, candidate: b.candidate, likely: b.likely, possible: b.possible, counterevidence: b.counterevidence,
       volumeUsdc: +(b.volumeMicro / 1e6).toFixed(6),
       medianUsdc: b.amounts.length ? +median(b.amounts).toFixed(6) : null,
       uniquePayers: b.payers.size, uniquePayees: b.payees.size,
@@ -219,7 +258,8 @@ export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } =
 export function queryCatalog(catalog, { q = '', sort = 'likely', minLikely = 0, limit = 50 } = {}) {
   const needle = String(q || '').trim().toUpperCase();
   const sorts = {
-    likely: (a, b) => b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+    likely: (a, b) => (b.verified||0) - (a.verified||0) || (b.strong||0) - (a.strong||0) || b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+    evidence: (a, b) => (b.avgEvidenceScore||0) - (a.avgEvidenceScore||0) || b.likely - a.likely,
     volume: (a, b) => b.volumeUsdc - a.volumeUsdc,
     median: (a, b) => (b.medianUsdc || 0) - (a.medianUsdc || 0),
     recent: (a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)),
@@ -254,6 +294,33 @@ export function pruneRows(rows) {
   return sorted.filter((r) => (r.label === 'OTHER'
     ? ++other <= INDEX_ROW_CAP
     : ++scored <= INDEX_SCORED_CAP));
+}
+
+// v1 rows used LIKELY for classic/path payments. Migrate honestly:
+// only invoke rows stay candidates; classic/path become possible;
+// self path conversions become counter-evidence OTHER.
+export function migrateRow(r) {
+  if (!r || typeof r !== 'object') return r;
+  const out = { ...r };
+  if (out.label === 'LIKELY_AGENT_PAYMENT') {
+    if (out.type === 'invoke_host_function') {
+      out.label = 'CANDIDATE_AGENT_PAYMENT'; out.evidenceTier = out.evidenceTier || 'CANDIDATE';
+      out.evidenceStatus = out.evidenceStatus || 'pending';
+    } else if (String(out.type || '').startsWith('path_payment') && out.payee && out.payee === out.source) {
+      out.label = 'OTHER'; out.evidenceTier = 'COUNTEREVIDENCE';
+      out.counterevidence = ['path payment to self is a DEX conversion, not a payment'];
+    } else {
+      out.label = 'POSSIBLE_AGENT_PAYMENT'; out.evidenceTier = out.evidenceTier || 'POSSIBLE';
+    }
+  }
+  out.payer = out.payer || null;
+  out.evidenceTier = out.evidenceTier || tierOf(out);
+  out.evidenceScore = out.evidenceScore ?? null;
+  out.evidenceStatus = out.evidenceStatus
+    || (out.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable');
+  out.counterevidence = Array.isArray(out.counterevidence) ? out.counterevidence : [];
+  out.checks = Array.isArray(out.checks) ? out.checks : [];
+  return out;
 }
 
 function defaults(network, horizon) {
@@ -292,7 +359,7 @@ export function createIndexer({
       if (Array.isArray(parsed.rows)) {
         const seen = new Set();
         d.rows = pruneRows(parsed.rows
-          .filter((r) => validRow(r) && !seen.has(r.id) && seen.add(r.id)));
+          .map(migrateRow).filter((r) => validRow(r) && !seen.has(r.id) && seen.add(r.id)));
       }
       if (d.rows.length) {
         d.cursor = d.cursor && tokenCmp(d.cursor, d.rows[0].pagingToken) > 0
@@ -381,6 +448,64 @@ export function createIndexer({
     };
   }
 
+  // Envelope evidence grading for pending candidates. Bounded per call
+  // (default 16 tx fetches, concurrency 4) so auto-sync never hammers
+  // Horizon; results persist on the row, demoted counter-evidence rows
+  // leave the catalog/history candidate counts immediately.
+  async function enrichEvidence({ limit = 16 } = {}) {
+    const n = Math.min(64, Math.max(0, Math.floor(limit) || 0));
+    const pending = data.rows.filter((r) => r.label === 'CANDIDATE_AGENT_PAYMENT'
+      && r.evidenceStatus === 'pending').slice(0, n);
+    let graded = 0;
+    const byTx = new Map();
+    for (const r of pending) {
+      if (!byTx.has(r.tx)) byTx.set(r.tx, []);
+      byTx.get(r.tx).push(r);
+    }
+    const txs = [...byTx.keys()];
+    let cursor = 0;
+    async function worker() {
+      while (cursor < txs.length) {
+        const hash = txs[cursor++];
+        try {
+          const [txRes, opRes] = await Promise.all([
+            fetchFn(`${horizon}/transactions/${hash}`, { signal: AbortSignal.timeout(15000) }),
+            fetchFn(`${horizon}/transactions/${hash}/operations?limit=200`, { signal: AbortSignal.timeout(15000) }),
+          ]);
+          if (!txRes.ok) throw new Error('horizon tx ' + txRes.status);
+          const tx = await txRes.json();
+          const ops = opRes.ok ? (await opRes.json())?._embedded?.records || [] : [];
+          for (const row of byTx.get(hash)) {
+            const op = ops.find((o) => String(o.id) === row.id) || ops[0] || null;
+            const e = classifyEvidence(tx, { network, op });
+            row.evidenceTier = e.tier;
+            row.evidenceScore = e.evidenceScore;
+            row.evidenceStatus = 'graded';
+            row.protocol = e.protocol;
+            row.function = e.function;
+            row.contract = e.contract;
+            row.sponsor = e.sponsor;
+            if (e.payer) row.payer = e.payer;
+            if (e.payee) row.payee = e.payee;
+            if (e.amountUsdc !== null) row.amountUsdc = e.amountUsdc;
+            row.checks = e.checks;
+            row.counterevidence = e.counterevidence;
+            row.reasons = e.checks.filter((c) => c.status === 'pass').map((c) => c.label).slice(0, 6);
+            graded++;
+          }
+        } catch (err) {
+          for (const row of byTx.get(hash)) {
+            row.evidenceStatus = 'error';
+            row.counterevidence = ['evidence fetch failed: ' + String(err.message || err).slice(0, 120)];
+          }
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, txs.length) }, worker));
+    if (graded || pending.length) save();
+    return { graded, pending: data.rows.filter((r) => r.evidenceStatus === 'pending').length };
+  }
+
   // direction 'forward': resume from the persisted cursor (asc), so a
   // restart never re-scans or skips. First ever sync has no cursor and
   // seeds from the newest operations (desc). direction 'backfill' pages
@@ -413,8 +538,10 @@ export function createIndexer({
     data.lastSyncAt = now().toISOString();
     data.lastSyncAdded = added;
     data.lastSyncError = null;
+    let evidence = null;
+    try { evidence = await enrichEvidence({ limit: 16 }); } catch { /* triage still valid */ }
     save();
-    return snapshot({ added, fetched, direction });
+    return snapshot({ added, fetched, direction, evidence });
   }
 
   function sync(opts) {
@@ -432,7 +559,12 @@ export function createIndexer({
 
   function stats() {
     const rows = data.rows;
-    const likely = rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT');
+    const catalogRows = rows.filter((r) => CATALOG_TIERS.has(tierOf(r)));
+    const verified = rows.filter((r) => tierOf(r) === 'VERIFIED_PROTOCOL_SHAPE');
+    const strong = rows.filter((r) => tierOf(r) === 'STRONG_SAC_TRANSFER');
+    const candidate = rows.filter((r) => tierOf(r) === 'CANDIDATE');
+    const counter = rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE');
+    const likely = catalogRows;
     const possible = rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT');
     const byType = {};
     for (const r of rows) byType[r.type] = (byType[r.type] || 0) + 1;
@@ -446,17 +578,23 @@ export function createIndexer({
       p95LikelyUsdc: q(0.95), minLikelyUsdc: amounts.length ? +amounts[0].toFixed(6) : null,
       maxLikelyUsdc: amounts.length ? +amounts[amounts.length - 1].toFixed(6) : null,
       uniquePayees: new Set(likely.map((r) => r.payee).filter(Boolean)).size,
-      avgConfidencePct: (likely.length + possible.length)
-        ? Math.round(([...likely, ...possible].reduce((a, r) => a + r.score, 0) / (likely.length + possible.length)) * 10) : null,
+      avgConfidencePct: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore));
+        return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
+      avgEvidenceScore: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore));
+        return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
+      evidenceGraded: rows.filter((r) => r.evidenceStatus === 'graded').length,
+      evidencePending: rows.filter((r) => r.evidenceStatus === 'pending').length,
       scoreDistribution: scoreDist,
       indexedTotal: data.seenTotal,
       retained: rows.length,
       rowCap: INDEX_ROW_CAP, scoredCap: INDEX_SCORED_CAP,
       scoredRetained: likely.length + possible.length,
+      verified: verified.length, strong: strong.length, candidate: candidate.length,
+      counterevidence: counter.length,
       likely: likely.length,
       possible: possible.length,
       likelyVolumeUsdc: +likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,
-      uniquePayers: new Set(likely.map((r) => r.source).filter(Boolean)).size,
+      uniquePayers: new Set(likely.map((r) => r.payer || r.source).filter(Boolean)).size,
       cursor: data.cursor,
       backfillCursor: data.backfillCursor,
       newestAt: rows[0]?.at || null,
@@ -476,14 +614,16 @@ export function createIndexer({
       stats: { ...stats(), catalogSize: catalog.length },
       catalog: catalog.slice(0, 50),
       history: buildHistory(data.rows),
-      recent: data.rows.filter((r) => r.label !== 'OTHER').slice(0, 50),
+      recent: data.rows.filter((r) => r.label !== 'OTHER')
+        .sort((a, b) => (b.evidenceScore ?? -1) - (a.evidenceScore ?? -1)
+          || tokenCmp(b.pagingToken, a.pagingToken)).slice(0, 50),
     };
   }
 
   return {
     file, network, horizon,
     get data() { return data; },
-    load, save, ingest, sync, stats, snapshot,
+    load, save, ingest, sync, stats, snapshot, enrichEvidence,
     catalog: () => buildCatalog(data.rows),
     history: (opts) => buildHistory(data.rows, opts),
   };

@@ -4,7 +4,8 @@ Built for **Stellar Hacks: Full Orbit** by [@stellarlumens29](https://github.com
 
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
 hackathon's own Ideas page says so. Orbit Lens indexes live Stellar operations
-from Horizon, scores likely agent payments with transparent heuristics, and
+from Horizon, triages candidate agent payments and then decodes their
+transaction envelopes to grade the x402/MPP protocol shape check by check, and
 pairs the observatory with **Orbit Guard**, a policy firewall for agent
 spending (allowlist, per-call cap, daily cap, human approval threshold,
 receipts for every decision). Allowed payments **settle for real on Stellar
@@ -74,13 +75,27 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   (ledger 6444574) — [`public/facilitator-proof.json`](public/facilitator-proof.json),
   reproduce with `npm run x402-selftest`. `npm run x402-pay` also pays
   Stellar's official demo endpoint for real (proof above).
-- **Heuristic, issuer-verified:** Horizon does not label x402/MPP settlements.
-  Orbit Lens scores independent signals out of 10 and shows score, signal-strength confidence (score/10 %, not a probability)
-  and reasons per row. A stablecoin *code* alone earns almost nothing — anyone
-  can issue a token called "USDC" — full weight needs a known Circle issuer
-  (mainnet `GA5ZSEJY…`, testnet `GBBD47IF…`), a bare Soroban invoke or
-  claimable-balance claim with no stablecoin movement scores zero, and
-  treasury-size moves are penalised. It never claims certainty.
+- **Evidence-graded, not guessed:** Horizon does not label x402/MPP
+  settlements, and a stablecoin movement alone proves little — auditing our
+  own index showed most early "likely" rows were path-payment DEX
+  conversions back to the sender. So Horizon rows are only **triage**:
+  only a Soroban invoke moving issuer-verified stablecoin between distinct
+  parties becomes a **candidate**. Candidates are then graded by decoding
+  the transaction envelope (bounded pure-JS XDR parser, `src/evidence.js`):
+  exactly one operation, known USDC SAC contract, exact
+  `transfer(from,to,amount)`, distinct account parties, positive amount,
+  payer-signed Soroban auth entry binding contract/function/parties/amount
+  with short-lived expiry and a signature, third-party sponsorship, and
+  Horizon balance legs matching the call. Tiers: **VERIFIED_PROTOCOL_SHAPE**
+  (all hard checks + signed auth + sponsored), **STRONG_SAC_TRANSFER**,
+  **CANDIDATE**, **POSSIBLE** (classic/path/claimable — real payments, wrong
+  shape for x402 exact / MPP charge), **COUNTEREVIDENCE** (swap/trade/
+  deposit functions, self-transfers, multi-op bundles, contract-party
+  deposit shapes, spoofed stablecoin codes, treasury moves). On-chain data
+  verifies the protocol *shape*; it cannot distinguish x402 exact from MPP
+  sponsored charge, and the UI says so. Orbit's own facilitator settlement
+  (tx `8bbe635e…`) grades VERIFIED at 100/100; grade any transaction via
+  `GET /api/evidence?tx=<hash>&network=mainnet|testnet`.
 - **Demo pricing:** Orbit Guard demo-endpoint list prices are denominated in USDC (what an x402
   seller would charge); Orbit Guard's anchored receipt settlement is native
   XLM (0.05 XLM per allowed call), while the x402 proof above settled real
@@ -90,32 +105,38 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
 - **Persistent indexer + live catalog (free public Horizon, no API key):**
   the server pages Horizon operations behind a persisted paging-token cursor
   (`.orbit-index.json`, atomic writes, corrupt file quarantined), dedupes by
-  operation id, scores every operation with the same issuer-verified
-  heuristic, auto-syncs (10 pages every 15s, keeping pace with mainnet; `ORBIT_INDEXER=off`
+  operation id, triages every operation and envelope-grades candidates, auto-syncs (10 pages every 15s, keeping pace with mainnet; `ORBIT_INDEXER=off`
   disables, `ORBIT_INDEX_NETWORK=testnet` switches network) and derives the
-  catalog from the index: payees with at least one likely agent payment,
+  catalog from the index: payees with at least one candidate-or-better
+  evidence-graded SAC transfer,
   payment counts, volume, median price hint, unique payers, avg score and a
   verifiable sample tx (`GET /api/indexer`, `GET /api/catalog`,
   `POST /api/indexer/sync` for forward/backfill). Possible-only payees never
-  mint a catalog entry and self-payments are excluded. Measured 26 Dec 2026
-  02:02 UTC: 180,725 mainnet operations indexed, 1,206 likely agent
-  payments, 155 catalog payees, $1,051.08 likely volume —
+  mint a catalog entry, counter-evidence rows are removed, and
+  self-payments are excluded. Measured 26 Dec 2026 02:35 UTC: 233,154
+  mainnet operations indexed; 211 candidate envelopes graded — 0 verified,
+  1 strong SAC transfer ($20.00, evidence 92/100), 256 counter-evidence
+  (swaps, trades, deposits, self-conversions), 2,267 possible classic/path
+  payments, 1 catalog payee. Agent-payment-shaped mainnet traffic is rare
+  in the retained window, and Orbit Lens shows the evidence instead of
+  inflating it —
   [`public/indexer-proof.json`](public/indexer-proof.json) (reproduce/refresh
   with `npm run index:sync`). Honest
-  limit: retention is two-tier — scored rows (likely/possible) are kept
+  limit: retention is two-tier — scored rows (candidate/possible) are kept
   long-term (cap 10,000) while unscored operations roll in a 10,000-row
   recent window, because mainnet volume is mostly DEX offers; backfill
-  walks older history on demand. Catalog median/volume are likely-only so
+  walks older history on demand. Catalog median/volume are candidate-or-better only so
   a possible swap leg cannot skew the price hint. The static Pages demo runs the same indexer
   in the browser against public Horizon and persists it in local storage.
-- **History + confidence + export (all free):** the index derives a
+- **History + evidence + export (all free):** the index derives a
   time-series history (adaptive 5m/1h/1d buckets, empty buckets shown as
-  zeros, likely/possible bars + volume line + median + signal strength per
-  bucket, accessible data table), catalog search/sort/min-likely filters,
-  recent-payment label/search filters, and CSV/JSON export
+  zeros, candidate-or-better/possible bars + volume line + median + tier
+  breakdown per bucket, accessible data table), catalog search/sort/min
+  filters, recent-payment tier/search filters, and CSV/JSON export
   (`GET /api/history`, `GET /api/export?type=catalog|history|recent&format=csv|json`,
-  `GET /api/health`, `GET /api/catalog?q=&sort=&minLikely=`). Confidence is
-  shown as **signal strength (score/10 %)**, explicitly not a probability.
+  `GET /api/health`, `GET /api/catalog?q=&sort=&minLikely=`,
+  `GET /api/evidence?tx=&network=`). Evidence score is a weighted check
+  score out of 100, explicitly not a probability.
   Medians keep micro-USDC precision (6dp) and the UI formats sub-cent
   amounts adaptively, so a real $0.0004 median never renders as $0.00.
 - **Not yet:** facilitator allowlist learned from observed settlements,
@@ -164,7 +185,9 @@ defeating it. Token mode is for API clients / non-loopback exposure.
 
 - `server.mjs` — Node server + JSON API (`/api/state`, `/api/scan`,
   `/api/agent/run`, `/api/approve`, `/api/paid/:id`, `/api/proof`)
-- `src/classify.js` — agent-payment heuristic classifier (official operation
+- `src/classify.js` — agent-payment triage classifier v3 + `src/evidence.js`
+  envelope evidence grader (bounded XDR parser; static bundle generated by
+  `npm run build:public` so Pages grades identically) (official operation
   shapes: payment, path payment, claimable balance, Soroban invoke)
 - `src/stellar.js` — official constants, docs links, x402 v2 terms builder
 - `src/rpc.js` — Soroban RPC getLatestLedger/getEvents + SDK XDR decoding

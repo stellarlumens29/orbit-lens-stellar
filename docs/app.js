@@ -43,83 +43,58 @@ async function receiptHash(r) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
-const KNOWN_STABLE_ISSUERS = {
-  USDC: [
-    'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
-    'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
-  ],
+// Classifier + envelope evidence grader: generated bundle from
+// src/classify.js + src/evidence.js (scripts/build-public.mjs), so the
+// static build grades with the exact same code as the server.
+const { classifyOp, classifyEvidence } = window.OrbitEvidence;
+const TIER_LABEL = {
+  VERIFIED_PROTOCOL_SHAPE: 'VERIFIED SHAPE', STRONG_SAC_TRANSFER: 'STRONG SAC',
+  CANDIDATE: 'CANDIDATE', POSSIBLE: 'POSSIBLE',
+  COUNTEREVIDENCE: 'COUNTEREVIDENCE', OTHER: 'OTHER',
 };
-const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
-const code = (c) => (c || '').toUpperCase();
-const isStableCode = (c) => STABLE_CODES.includes(code(c));
-const isKnownStable = (c, issuer) =>
-  (KNOWN_STABLE_ISSUERS[code(c)] || []).includes(issuer || '');
-
-function assetParts(asset) {
-  const [c, issuer] = String(asset || '').split(':');
-  return { code: c, issuer };
+const tierOf = (r) => r.evidenceTier || (r.label === 'CANDIDATE_AGENT_PAYMENT' ? 'CANDIDATE'
+  : r.label === 'POSSIBLE_AGENT_PAYMENT' ? 'POSSIBLE' : 'OTHER');
+const tierClass = (t) => t === 'VERIFIED_PROTOCOL_SHAPE' ? 'verified'
+  : t === 'STRONG_SAC_TRANSFER' ? 'strong' : t === 'CANDIDATE' ? 'candidate'
+  : t === 'COUNTEREVIDENCE' ? 'counter' : 'possible';
+const CATALOG_TIERS = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE']);
+function evidenceBadge(r) {
+  const t = tierOf(r);
+  const main = Number.isFinite(r.evidenceScore) ? r.evidenceScore + '/100' : r.score + '/10';
+  const sub = TIER_LABEL[t] + (Number.isFinite(r.evidenceScore) ? ' evidence' : ' triage');
+  const pct = Number.isFinite(r.evidenceScore) ? r.evidenceScore : r.score * 10;
+  return `<span class="scoreBadge ${tierClass(t)}"><b>${main}</b><small>${sub}</small>`
+    + `<span class="scoreBar"><i style="width:${pct}%"></i></span></span>`;
 }
-
-function classifyOp(op) {
-  const reasons = [];
-  let score = 0;
-  const changes = op.asset_balance_changes || [];
-  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
-  const codeOnlyChanges = changes.filter(
-    (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer),
-  );
-
-  const classicKnown = [];
-  const classicCodeOnly = [];
-  const pushClassic = (c, issuer, amount) => {
-    if (isKnownStable(c, issuer)) classicKnown.push(amount);
-    else if (isStableCode(c)) classicCodeOnly.push(amount);
-  };
-  if (op.type === 'payment') pushClassic(op.asset_code, op.asset_issuer, op.amount);
-  if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
-    pushClassic(op.asset_code, op.asset_issuer, op.amount);
-    pushClassic(op.source_asset_code, op.source_asset_issuer, op.source_amount);
-    if (classicKnown.length) { score += 1; reasons.push('path payment into issuer-verified stablecoin'); }
-  }
-  if (op.type === 'create_claimable_balance') {
-    const a = assetParts(op.asset);
-    pushClassic(a.code, a.issuer, op.amount);
-    if (classicKnown.length) { score += 1; reasons.push('claimable balance in issuer-verified stablecoin'); }
-  }
-
-  const knownAmounts = [...knownChanges.map((c) => c.amount), ...classicKnown]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
-  const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter(Boolean);
-
-  if (knownAmounts.length) { score += 4; reasons.push('issuer-verified stablecoin moved'); }
-  else if (codeOnlyAmounts.length) {
-    score += 1; reasons.push('stablecoin code moved but issuer unverified (spoofable)');
-  }
-
-  if (op.type === 'invoke_host_function' && knownAmounts.length) {
-    score += 2; reasons.push('Soroban invoke settling issuer-verified stablecoin (SEP-41 shape)');
-  }
-  if (op.type === 'claim_claimable_balance' && knownAmounts.length) {
-    score += 1; reasons.push('claimable stablecoin balance claimed');
-  }
-  if (op.type === 'payment' && knownAmounts.length) {
-    score += 1; reasons.push('classic stablecoin payment');
-  }
-
-  const amt = knownAmounts.length ? Math.max(...knownAmounts)
-    : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
-  if (knownAmounts.length && amt > 0 && amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
-  else if (knownAmounts.length && amt > 1 && amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
-  else if (amt > 1000) { score -= 2; reasons.push('treasury-size move > $1000 (not agent-like)'); }
-
-  score = Math.max(0, Math.min(10, score));
-  const label = score >= 7 ? 'LIKELY_AGENT_PAYMENT'
-    : score >= 5 ? 'POSSIBLE_AGENT_PAYMENT' : 'OTHER';
-  const confidence = label === 'LIKELY_AGENT_PAYMENT' ? 'high'
-    : label === 'POSSIBLE_AGENT_PAYMENT' ? 'medium' : 'low';
-  const confidencePct = score * 10; // signal strength, not probability
-  return { score, maxScore: 10, label, confidence, confidencePct, signalStrength: confidencePct, reasons, amountUsdc: amt || null };
+function evidenceDetail(r) {
+  const checks = (r.checks || []).map((c) =>
+    `<span class="check ${c.status}" title="${esc(c.detail)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '✕' : '?'} ${esc(c.label)}</span>`).join('');
+  const counter = (r.counterevidence || []).map((x) =>
+    `<span class="reason counterReason">✕ ${esc(x)}</span>`).join('');
+  const reasons = (r.reasons || []).map((x) => `<span class="reason">${esc(x)}</span>`).join('');
+  const proto = r.protocol ? `<div class="protoLine">${esc(r.protocol)}${r.function ? ' · function <code>' + esc(r.function) + '</code>' : ''}${r.sponsor ? ' · sponsor <code>' + esc(r.sponsor.slice(0, 10)) + '…</code>' : ''}</div>` : '';
+  return proto + `<div class="reasons">${checks || reasons}${counter}</div>`;
+}
+async function gradeCandidates(rows, ops, horizon, network, limit = 12) {
+  const byId = new Map(ops.map((op) => [String(op.id), op]));
+  const candidates = rows.filter((r) => r.label === 'CANDIDATE_AGENT_PAYMENT'
+    && r.evidenceStatus !== 'graded')
+    .sort((a, b) => b.score - a.score).slice(0, limit);
+  await Promise.all(candidates.map(async (row) => {
+    try {
+      const txRes = await fetch(`${horizon}/transactions/${row.tx}`);
+      if (!txRes.ok) return;
+      const tx = await txRes.json();
+      const e = classifyEvidence(tx, { network, op: byId.get(String(row.id)) || null });
+      Object.assign(row, { evidenceTier: e.tier, evidenceScore: e.evidenceScore,
+        evidenceStatus: 'graded', protocol: e.protocol, function: e.function,
+        contract: e.contract, sponsor: e.sponsor, checks: e.checks,
+        counterevidence: e.counterevidence,
+        payer: e.payer || row.payer, payee: e.payee || row.payee,
+        amountUsdc: e.amountUsdc ?? row.amountUsdc });
+    } catch { row.evidenceStatus = 'error'; }
+  }));
+  return rows;
 }
 
 // --- presentation helpers ---
@@ -375,36 +350,43 @@ async function scan() {
         url = j._links.next?.href;
       }
       ops = ops.slice(0, 500);
-      rows = ops.map((op) => ({ at: op.created_at, type: op.type, tx: op.transaction_hash, ...classifyOp(op) }));
-      summary = { total: ops.length, likely: rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT').length, possible: rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length, usdcVolume: +rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT').reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(4) };
+      rows = ops.map((op) => ({ id: op.id, at: op.created_at, type: op.type, tx: op.transaction_hash, source: op.source_account, ...classifyOp(op) }));
+      await gradeCandidates(rows, ops, 'https://horizon.stellar.org', 'mainnet', 12);
+      summary = { total: ops.length,
+        verified: rows.filter((r) => tierOf(r) === 'VERIFIED_PROTOCOL_SHAPE').length,
+        strong: rows.filter((r) => tierOf(r) === 'STRONG_SAC_TRANSFER').length,
+        candidate: rows.filter((r) => tierOf(r) === 'CANDIDATE').length,
+        counterevidence: rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE').length,
+        likely: rows.filter((r) => CATALOG_TIERS.has(tierOf(r))).length,
+        possible: rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length,
+        usdcVolume: +rows.filter((r) => CATALOG_TIERS.has(tierOf(r))).reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(6) };
     }
     const possible = summary.possible ?? rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length;
     $('kpiScanned').textContent = summary.total;
     $('kpiLikely').textContent = summary.likely;
     $('kpiVolume').textContent = money(summary.usdcVolume);
-    $('scanMeta').textContent = `${network} · scanned ${fmtTime(scannedAt)} · ${summary.total} operations · heuristic score /10, issuer-verified, reasons on every row`;
-    const shown = rows.filter((r) => r.label !== 'OTHER').sort((a, b) => b.score - a.score).slice(0, 20);
+    $('scanMeta').textContent = `${network} · scanned ${fmtTime(scannedAt)} · ${summary.total} operations · triage then envelope evidence grading, checks + counter-evidence on every row`;
+    const shown = rows.filter((r) => r.label !== 'OTHER').sort((a, b) => (b.evidenceScore ?? b.score * 10) - (a.evidenceScore ?? a.score * 10)).slice(0, 20);
     $('scanOut').innerHTML = `
       <div class="scanSummary">
-        <span class="sumChip likely"><b>${summary.likely}</b> likely agent payments</span>
-        <span class="sumChip possible"><b>${possible}</b> possible</span>
+        <span class="sumChip verified"><b>${summary.verified ?? 0}</b> verified protocol shape</span>
+        <span class="sumChip strong"><b>${summary.strong ?? 0}</b> strong SAC transfers</span>
+        <span class="sumChip candidate"><b>${summary.candidate ?? summary.likely}</b> candidates awaiting evidence</span>
+        <span class="sumChip possible"><b>${possible}</b> possible (classic/path)</span>
+        <span class="sumChip counter"><b>${summary.counterevidence ?? 0}</b> counter-evidence</span>
         <span class="sumChip"><b>${summary.total}</b> operations scanned</span>
-        <span class="sumChip"><b>${money(summary.usdcVolume)}</b> stablecoin volume in window</span>
+        <span class="sumChip"><b>${money(summary.usdcVolume)}</b> candidate-or-better volume in window</span>
       </div>` + (shown.length
-      ? shown.map((r) => {
-          const cls = r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible';
-          return `<div class="scanRow">
-            <div class="scoreBadge ${cls}"><b>${r.score}/10</b><small>${cls.toUpperCase()} · ${r.confidencePct ?? r.score * 10}% signal</small>
-              <div class="scoreBar"><i style="width:${(r.score / 10) * 100}%"></i></div></div>
+      ? shown.map((r) => `<div class="scanRow">
+            ${evidenceBadge(r)}
             <div class="scanMain">
-              <div class="scanTitle">${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}</div>
-              <div class="reasons">${r.reasons.map((x) => `<span class="reason">${esc(x)}</span>`).join('') || '<span class="reason">no strong signals</span>'}</div>
+              <div class="scanTitle">${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}</div>
+              ${evidenceDetail(r)}
             </div>
             <div class="scanSide">${esc(fmtTime(r.at))}<br><code>${esc(shortTx(r.tx))}</code><br>
               <a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">mainnet explorer ↗</a></div>
-          </div>`;
-        }).join('')
-      : '<div class="empty">No likely agent payments in this 500-operation window — that itself is the honest answer. Scan again in a minute; mainnet never sleeps.</div>');
+          </div>`).join('')
+      : '<div class="empty">No candidate agent payments in this 500-operation window — that itself is the honest answer. Scan again in a minute; mainnet never sleeps.</div>');
   } catch (e) {
     $('scanMeta').textContent = 'Scan failed — Horizon may be rate-limiting. Try again shortly.';
     $('scanOut').innerHTML = `<div class="errorBox"><strong>Scan failed.</strong> ${esc(e.message || e)}</div>`;
@@ -441,7 +423,7 @@ $('tour').onclick = async () => {
 // Static mode runs the same indexer in the browser against free public
 // Horizon and persists cursor + rows in localStorage, so the hosted page
 // also accumulates real history instead of forgetting every scan.
-const IDX_KEY = 'orbit-index-v1';
+const IDX_KEY = 'orbit-index-v2';
 const IDX_CAP = 3000;
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 function extractPayee(op) {
@@ -460,38 +442,76 @@ function opToRow(op) {
     tx: String(op.transaction_hash || ''), type: String(op.type || 'unknown'),
     at: String(op.created_at || ''),
     source: ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null,
-    payee: extractPayee(op), score: c.score, label: c.label, confidence: c.confidence, confidencePct: c.confidencePct,
-    amountUsdc: c.amountUsdc, reasons: c.reasons };
+    payer: c.payer, payee: c.payee || extractPayee(op),
+    score: c.score, label: c.label, evidenceTier: c.evidenceTier,
+    evidenceScore: null,
+    evidenceStatus: c.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable',
+    protocol: null, function: null, contract: null, sponsor: null,
+    confidence: c.confidence, confidencePct: c.confidencePct,
+    amountUsdc: c.amountUsdc, reasons: c.reasons,
+    counterevidence: c.counterevidence, checks: [] };
+}
+function migrateLocalRow(r) {
+  if (r.label === 'LIKELY_AGENT_PAYMENT') {
+    if (r.type === 'invoke_host_function') {
+      r.label = 'CANDIDATE_AGENT_PAYMENT'; r.evidenceTier = r.evidenceTier || 'CANDIDATE';
+      r.evidenceStatus = r.evidenceStatus || 'pending';
+    } else if (String(r.type || '').startsWith('path_payment') && r.payee && r.payee === r.source) {
+      r.label = 'OTHER'; r.evidenceTier = 'COUNTEREVIDENCE';
+      r.counterevidence = ['path payment to self is a DEX conversion, not a payment'];
+    } else { r.label = 'POSSIBLE_AGENT_PAYMENT'; r.evidenceTier = r.evidenceTier || 'POSSIBLE'; }
+  }
+  r.payer = r.payer || null;
+  r.evidenceTier = r.evidenceTier || tierOf(r);
+  r.evidenceScore = r.evidenceScore ?? null;
+  r.evidenceStatus = r.evidenceStatus
+    || (r.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable');
+  r.counterevidence = Array.isArray(r.counterevidence) ? r.counterevidence : [];
+  r.checks = Array.isArray(r.checks) ? r.checks : [];
+  return r;
 }
 function buildCatalog(rows) {
   const byPayee = new Map();
   for (const r of rows) {
-    if (r.label === 'OTHER' || !r.payee || r.payee === r.source) continue;
+    const tier = tierOf(r);
+    if (!CATALOG_TIERS.has(tier) || !r.payee || r.payee === r.payer || r.payee === r.source) continue;
     let e = byPayee.get(r.payee);
-    if (!e) { e = { payee: r.payee, payments: 0, likely: 0, possible: 0, volumeMicro: 0,
-      amounts: [], payers: new Set(), scoreSum: 0, firstSeen: r.at, lastSeen: r.at, sampleTx: r.tx };
+    if (!e) { e = { payee: r.payee, payments: 0, verified: 0, strong: 0, candidate: 0,
+      volumeMicro: 0, amounts: [], payers: new Set(), sponsors: new Set(),
+      evidenceSum: 0, evidenceCount: 0, scoreSum: 0,
+      firstSeen: r.at, lastSeen: r.at, sampleTx: r.tx, bestTier: tier };
       byPayee.set(r.payee, e); }
     e.payments++;
-    if (r.label === 'LIKELY_AGENT_PAYMENT') e.likely++; else e.possible++;
-    // Median/volume are likely-only: a possible swap leg must not skew the price hint.
-    if (r.amountUsdc && r.label === 'LIKELY_AGENT_PAYMENT') { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
-    if (r.source) e.payers.add(r.source);
+    if (tier === 'VERIFIED_PROTOCOL_SHAPE') e.verified++;
+    else if (tier === 'STRONG_SAC_TRANSFER') e.strong++;
+    else e.candidate++;
+    if (r.amountUsdc) { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
+    if (r.payer || r.source) e.payers.add(r.payer || r.source);
+    if (r.sponsor) e.sponsors.add(r.sponsor);
+    if (Number.isFinite(r.evidenceScore)) { e.evidenceSum += r.evidenceScore; e.evidenceCount++; }
     e.scoreSum += r.score;
+    const rank = { VERIFIED_PROTOCOL_SHAPE: 3, STRONG_SAC_TRANSFER: 2, CANDIDATE: 1 };
+    if (rank[tier] > rank[e.bestTier]) e.bestTier = tier;
     if (r.at < e.firstSeen) e.firstSeen = r.at;
     if (r.at > e.lastSeen) { e.lastSeen = r.at; e.sampleTx = r.tx; }
   }
   const median = (xs) => { const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2);
     return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
-  return [...byPayee.values()].filter((e) => e.likely > 0).map((e) => ({
-    payee: e.payee, payments: e.payments, likely: e.likely, possible: e.possible,
+  return [...byPayee.values()].map((e) => ({
+    payee: e.payee, payments: e.payments, verified: e.verified, strong: e.strong,
+    candidate: e.candidate, likely: e.payments, possible: 0, bestTier: e.bestTier,
     volumeUsdc: +(e.volumeMicro / 1e6).toFixed(6),
     medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(6) : null,
     minUsdc: e.amounts.length ? +Math.min(...e.amounts).toFixed(6) : null,
     maxUsdc: e.amounts.length ? +Math.max(...e.amounts).toFixed(6) : null,
-    avgConfidencePct: Math.round((e.scoreSum / e.payments) * 10),
-    uniquePayers: e.payers.size, avgScore: +(e.scoreSum / e.payments).toFixed(1),
+    avgEvidenceScore: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount) : null,
+    avgConfidencePct: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount)
+      : Math.round((e.scoreSum / e.payments) * 10),
+    uniquePayers: e.payers.size, uniqueSponsors: e.sponsors.size,
+    avgScore: +(e.scoreSum / e.payments).toFixed(1),
     firstSeen: e.firstSeen, lastSeen: e.lastSeen, sampleTx: e.sampleTx,
-  })).sort((a, b) => b.likely - a.likely || b.payments - a.payments || b.volumeUsdc - a.volumeUsdc);
+  })).sort((a, b) => b.verified - a.verified || b.strong - a.strong
+    || b.candidate - a.candidate || b.volumeUsdc - a.volumeUsdc);
 }
 
 function buildHistory(rows) {
@@ -506,20 +526,26 @@ function buildHistory(rows) {
   const count = Math.min(96, Math.floor((end - start) / sizeMs) + 1);
   const first = end - (count - 1) * sizeMs;
   const buckets = Array.from({ length: count }, (_, i) => ({ start: new Date(first + i * sizeMs).toISOString(),
-    ops: 0, likely: 0, possible: 0, volumeMicro: 0, amounts: [], payers: new Set(), payees: new Set(), scoreSum: 0, scored: 0 }));
+    ops: 0, verified: 0, strong: 0, candidate: 0, likely: 0, possible: 0, counterevidence: 0, volumeMicro: 0, amounts: [], payers: new Set(), payees: new Set(), scoreSum: 0, scored: 0 }));
   const medianOf = (xs) => { const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
   for (const r of all) {
     const i = Math.floor((Date.parse(r.at) - first) / sizeMs);
     if (i < 0 || i >= count) continue;
     const b = buckets[i]; b.ops++;
     if (r.label === 'OTHER') continue;
-    if (r.label === 'LIKELY_AGENT_PAYMENT') { b.likely++; if (r.amountUsdc) { b.volumeMicro += Math.round(r.amountUsdc * 1e6); b.amounts.push(r.amountUsdc); } }
+    const tier = tierOf(r);
+    if (CATALOG_TIERS.has(tier)) { b.likely++;
+      if (tier === 'VERIFIED_PROTOCOL_SHAPE') b.verified++;
+      else if (tier === 'STRONG_SAC_TRANSFER') b.strong++;
+      else b.candidate++;
+      if (r.amountUsdc) { b.volumeMicro += Math.round(r.amountUsdc * 1e6); b.amounts.push(r.amountUsdc); } }
+    else if (tier === 'COUNTEREVIDENCE') b.counterevidence++;
     else b.possible++;
     if (r.source) b.payers.add(r.source);
     if (r.payee) b.payees.add(r.payee);
     b.scoreSum += r.score; b.scored++;
   }
-  return { bucketMinutes: bm, buckets: buckets.map((b) => ({ start: b.start, ops: b.ops, likely: b.likely,
+  return { bucketMinutes: bm, buckets: buckets.map((b) => ({ start: b.start, ops: b.ops, verified: b.verified, strong: b.strong, candidate: b.candidate, likely: b.likely, counterevidence: b.counterevidence,
     possible: b.possible, volumeUsdc: +(b.volumeMicro / 1e6).toFixed(6),
     medianUsdc: b.amounts.length ? +medianOf(b.amounts).toFixed(6) : null,
     uniquePayers: b.payers.size, uniquePayees: b.payees.size,
@@ -542,17 +568,24 @@ function csvOf(rows) {
 
 function idxLoadLocal() {
   try {
-    const j = JSON.parse(localStorage.getItem(IDX_KEY) || 'null');
-    if (j && Array.isArray(j.rows)) return j;
+    const j = JSON.parse(localStorage.getItem(IDX_KEY)
+      || localStorage.getItem('orbit-index-v1') || 'null');
+    if (j && Array.isArray(j.rows)) { j.rows = j.rows.map(migrateLocalRow); return j; }
   } catch { /* corrupted local index starts fresh */ }
   return { cursor: null, backfillCursor: null, seenTotal: 0, lastSyncAt: null, rows: [] };
 }
 function idxSnapshotLocal(d) {
   const catalog = buildCatalog(d.rows);
-  const likely = d.rows.filter((r) => r.label === 'LIKELY_AGENT_PAYMENT');
+  const likely = d.rows.filter((r) => CATALOG_TIERS.has(tierOf(r)));
   return {
     stats: { network: 'mainnet', horizon: 'https://horizon.stellar.org',
       indexedTotal: d.seenTotal, retained: d.rows.length, likely: likely.length,
+      verified: d.rows.filter((r) => tierOf(r) === 'VERIFIED_PROTOCOL_SHAPE').length,
+      strong: d.rows.filter((r) => tierOf(r) === 'STRONG_SAC_TRANSFER').length,
+      candidate: d.rows.filter((r) => tierOf(r) === 'CANDIDATE').length,
+      counterevidence: d.rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE').length,
+      evidenceGraded: d.rows.filter((r) => r.evidenceStatus === 'graded').length,
+      evidencePending: d.rows.filter((r) => r.evidenceStatus === 'pending').length,
       possible: d.rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length,
       likelyVolumeUsdc: likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,
       catalogSize: catalog.length, cursor: d.cursor,
@@ -560,14 +593,16 @@ function idxSnapshotLocal(d) {
         if (!a.length) return null; const m = Math.floor(a.length / 2);
         return +((a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2)).toFixed(6); })(),
       uniquePayees: new Set(likely.map((r) => r.payee).filter(Boolean)).size,
-      avgConfidencePct: d.rows.filter((r) => r.label !== 'OTHER').length
-        ? Math.round(d.rows.filter((r) => r.label !== 'OTHER').reduce((a, r) => a + r.score, 0)
-          / d.rows.filter((r) => r.label !== 'OTHER').length * 10) : null,
+      avgConfidencePct: (() => { const g = d.rows.filter((r) => Number.isFinite(r.evidenceScore));
+        return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
+      avgEvidenceScore: (() => { const g = d.rows.filter((r) => Number.isFinite(r.evidenceScore));
+        return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
       newestAt: d.rows[0]?.at || null, oldestAt: d.rows[d.rows.length - 1]?.at || null,
       lastSyncAt: d.lastSyncAt, persistent: true },
     catalog: catalog.slice(0, 50),
     history: buildHistory(d.rows),
-    recent: d.rows.filter((r) => r.label !== 'OTHER').slice(0, 50),
+    recent: d.rows.filter((r) => r.label !== 'OTHER')
+      .sort((a, b) => (b.evidenceScore ?? -1) - (a.evidenceScore ?? -1)).slice(0, 50),
   };
 }
 async function idxSyncLocal(direction) {
@@ -604,6 +639,9 @@ async function idxSyncLocal(direction) {
     d.cursor = d.rows[0].pagingToken;
     d.backfillCursor = d.rows[d.rows.length - 1].pagingToken;
   }
+  const pendingRows = d.rows.filter((r) => r.evidenceStatus === 'pending').slice(0, 12);
+  await gradeCandidates(pendingRows, pendingRows.map((r) => ({ id: r.id })),
+    'https://horizon.stellar.org', 'mainnet', 12);
   d.lastSyncAt = new Date().toISOString();
   try { localStorage.setItem(IDX_KEY, JSON.stringify(d)); } catch { /* quota: keep in-memory */ }
   return { ...idxSnapshotLocal(d), added };
@@ -629,7 +667,7 @@ function renderHistory(snap) {
   buckets.forEach((b, i) => {
     const x = padL + i * bw;
     const lh = (b.likely / maxCount) * ih, ph = (b.possible / maxCount) * ih;
-    const tip = `${fmtTime(b.start)} · ${b.likely} likely · ${b.possible} possible · ${money(b.volumeUsdc)} volume · median ${b.medianUsdc != null ? money(b.medianUsdc) : '—'} · ${b.avgConfidencePct ?? '—'}% signal`;
+    const tip = `${fmtTime(b.start)} · ${b.verified||0} verified · ${b.strong||0} strong · ${b.candidate??b.likely} candidate · ${b.possible} possible · ${b.counterevidence||0} counter-evidence · ${money(b.volumeUsdc)} volume · median ${b.medianUsdc != null ? money(b.medianUsdc) : '—'}`;
     bars += `<g><title>${esc(tip)}</title>`
       + `<rect x="${x.toFixed(1)}" y="${(padT + ih - lh).toFixed(1)}" width="${Math.max(1, bw - 1.5).toFixed(1)}" height="${lh.toFixed(1)}" rx="2" fill="#5eeaa0" opacity="0.92"/>`
       + `<rect x="${x.toFixed(1)}" y="${(padT + ih - lh - ph).toFixed(1)}" width="${Math.max(1, bw - 1.5).toFixed(1)}" height="${ph.toFixed(1)}" rx="2" fill="#ffd166" opacity="0.9"/></g>`;
@@ -647,20 +685,20 @@ function renderHistory(snap) {
   const totV = buckets.reduce((a, b) => a + (b.volumeUsdc || 0), 0);
   el.innerHTML = `
     <div class="scanSummary">
-      <span class="sumChip likely"><b>${totL}</b> likely in view</span>
+      <span class="sumChip candidate"><b>${totL}</b> candidate-or-better in view</span>
       <span class="sumChip possible"><b>${totP}</b> possible</span>
-      <span class="sumChip"><b>${money(totV)}</b> likely volume</span>
+      <span class="sumChip"><b>${money(totV)}</b> candidate-or-better volume</span>
       <span class="sumChip"><b>${snap.history.bucketMinutes}m</b> buckets · ${buckets.length} shown</span>
     </div>
-    <div class="chartWrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="History chart: ${totL} likely and ${totP} possible agent payments, ${money(totV)} likely volume, from ${esc(fmtTime(first.start))} to ${esc(fmtTime(last.start))}">
+    <div class="chartWrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="History chart: ${totL} candidate-or-better and ${totP} possible agent payments, ${money(totV)} candidate-or-better volume, from ${esc(fmtTime(first.start))} to ${esc(fmtTime(last.start))}">
       ${grid}${bars}
       <polyline points="${pts.trim()}" fill="none" stroke="#8fd3ff" stroke-width="2.5" stroke-linejoin="round"/>
       <text x="${padL}" y="${H - 10}" fill="#7d8db1" font-size="12">${esc(fmtTime(first.start))}</text>
       <text x="${W - padR}" y="${H - 10}" text-anchor="end" fill="#7d8db1" font-size="12">${esc(fmtTime(last.start))}</text>
     </svg></div>
-    <p class="hint chartLegend"><span class="legendDot likely"></span> likely &nbsp;<span class="legendDot possible"></span> possible &nbsp;<span class="legendLine"></span> likely volume (right axis) · hover a bar for median + signal strength</p>
+    <p class="hint chartLegend"><span class="legendDot likely"></span> candidate-or-better &nbsp;<span class="legendDot possible"></span> possible (classic/path) &nbsp;<span class="legendLine"></span> candidate-or-better volume (right axis) · hover a bar for tier breakdown + median</p>
     <details class="histTable"><summary>History data table</summary>
-      <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Likely</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Signal</th></tr></thead>
+      <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Candidate+</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Signal</th></tr></thead>
       <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${b.ops}</td><td>${b.likely}</td><td>${b.possible}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${b.uniquePayers}</td><td>${b.uniquePayees}</td><td>${b.avgConfidencePct ?? '—'}%</td></tr>`).join('')}</tbody></table></div>
     </details>`;
 }
@@ -668,7 +706,8 @@ function filteredCatalog(snap) {
   const q = ($('catQ')?.value || '').trim().toUpperCase();
   const sort = $('catSort')?.value || 'likely';
   const min = Math.max(0, Number($('catMin')?.value) || 0);
-  const sorts = { likely: (a, b) => b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+  const sorts = { likely: (a, b) => (b.verified||0) - (a.verified||0) || (b.strong||0) - (a.strong||0) || b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
+    evidence: (a, b) => (b.avgEvidenceScore||0) - (a.avgEvidenceScore||0) || b.likely - a.likely,
     volume: (a, b) => b.volumeUsdc - a.volumeUsdc,
     median: (a, b) => (b.medianUsdc || 0) - (a.medianUsdc || 0),
     payers: (a, b) => b.uniquePayers - a.uniquePayers || b.likely - a.likely,
@@ -687,13 +726,16 @@ function renderIndexer(snap) {
   const lo = $('loopObserve'); if (lo) lo.textContent = Number(st.indexedTotal).toLocaleString() + ' ops indexed · ' + st.catalogSize + ' catalog payees';
   $('idxStats').innerHTML = `<div class="scanSummary">
     <span class="sumChip"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations indexed</span>
-    <span class="sumChip likely"><b>${st.likely}</b> likely agent payments</span>
+    <span class="sumChip verified"><b>${st.verified ?? 0}</b> verified protocol shape</span>
+    <span class="sumChip strong"><b>${st.strong ?? 0}</b> strong SAC transfers</span>
+    <span class="sumChip candidate"><b>${st.candidate ?? st.likely}</b> candidates</span>
+    <span class="sumChip counter"><b>${st.counterevidence ?? 0}</b> counter-evidence</span>
     <span class="sumChip possible"><b>${st.possible}</b> possible</span>
     <span class="sumChip"><b>${st.catalogSize}</b> catalog payees</span>
-    <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> likely volume indexed</span>
-    ${st.medianLikelyUsdc != null ? `<span class="sumChip"><b>${money(st.medianLikelyUsdc)}</b> median likely payment</span>` : ''}
-    ${st.p95LikelyUsdc != null ? `<span class="sumChip"><b>${money(st.p95LikelyUsdc)}</b> p95 likely</span>` : ''}
-    ${st.avgConfidencePct != null ? `<span class="sumChip"><b>${st.avgConfidencePct}%</b> avg signal strength</span>` : ''}
+    <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> candidate-or-better volume</span>
+    ${st.medianLikelyUsdc != null ? `<span class="sumChip"><b>${money(st.medianLikelyUsdc)}</b> median candidate+ payment</span>` : ''}
+    ${st.p95LikelyUsdc != null ? `<span class="sumChip"><b>${money(st.p95LikelyUsdc)}</b> p95 candidate+</span>` : ''}
+    ${st.avgConfidencePct != null ? `<span class="sumChip"><b>${st.avgConfidencePct}/100</b> avg evidence score · ${st.evidenceGraded ?? 0} graded · ${st.evidencePending ?? 0} pending</span>` : ''}
     ${st.uniquePayees != null ? `<span class="sumChip"><b>${st.uniquePayees}</b> unique payees</span>` : ''}
   </div>`;
   renderHistory(snap);
@@ -702,9 +744,9 @@ function renderIndexer(snap) {
     <div class="idxCard">
       <span class="idxPayee">${esc(c.payee)}</span>
       <div class="idxPrice">${c.medianUsdc != null ? money(c.medianUsdc) : '—'} <small>median payment</small></div>
-      <div class="confBar" role="img" aria-label="Average signal strength ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)} percent"><i style="width:${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}%"></i></div>
-      <div class="idxMeta"><b>${c.likely}</b> likely · ${c.payments} payments · ${money(c.volumeUsdc)} likely volume<br>
-      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'} · avg score ${c.avgScore}/10 · ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}% signal<br>
+      <div class="confBar" role="img" aria-label="Average evidence score ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)} of 100"><i style="width:${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}%"></i></div>
+      <div class="idxMeta"><b>${c.verified ?? 0}</b> verified · <b>${c.strong ?? 0}</b> strong · <b>${c.candidate ?? c.likely}</b> candidate · ${money(c.volumeUsdc)} volume<br>
+      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'}${c.uniqueSponsors ? ' · ' + c.uniqueSponsors + ' sponsor' + (c.uniqueSponsors === 1 ? '' : 's') : ''} · best tier ${esc(TIER_LABEL[c.bestTier] || 'CANDIDATE')} · avg evidence ${c.avgEvidenceScore ?? 'pending'}${c.avgEvidenceScore != null ? '/100' : ''}<br>
       ${c.minUsdc != null ? `range ${money(c.minUsdc)} – ${money(c.maxUsdc)}<br>` : ''}
       first ${esc(fmtTime(c.firstSeen))} · last ${esc(fmtTime(c.lastSeen))}</div>
       <span class="idxLinks">
@@ -713,17 +755,17 @@ function renderIndexer(snap) {
         <button class="copyBtn" type="button" onclick="copyText('${esc(c.payee)}','Payee')">Copy payee</button>
       </span>
     </div>`).join('')
-    : '<div class="empty">No catalog payees match — clear the search, lower min-likely, sync again or backfill older history.</div>';
+    : '<div class="empty">No catalog payees match — clear the search, lower min payments, sync again or backfill older history.</div>';
   const labelF = $('recentLabel')?.value || '';
   const rq = ($('recentQ')?.value || '').trim().toLowerCase();
-  const recent = (snap.recent || []).filter((r) => (!labelF || r.label === labelF)
-    && (!rq || [r.payee, r.source, r.tx, r.type].some((x) => String(x || '').toLowerCase().includes(rq))));
+  const recent = (snap.recent || []).filter((r) => (!labelF || r.label === labelF || tierOf(r) === labelF)
+    && (!rq || [r.payee, r.payer, r.source, r.sponsor, r.tx, r.type, r.function].some((x) => String(x || '').toLowerCase().includes(rq))));
   $('idxRecent').innerHTML = recent.length ? recent.slice(0, 10).map((r) => `
     <div class="idxRecentRow">
-      <span class="scoreBadge ${r.label === 'LIKELY_AGENT_PAYMENT' ? 'likely' : 'possible'}"><b>${r.score}/10</b><small>${r.confidencePct ?? r.score * 10}% signal</small></span>
+      ${evidenceBadge(r)}
       <span class="grow"><b>${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ' · ' + money(r.amountUsdc) : ''}</b>
       ${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}
-      <br>${esc((r.reasons || []).join(' · '))}</span>
+      ${evidenceDetail(r)}</span>
       <span>${esc(fmtTime(r.at))}<br><a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.tx))} ↗</a></span>
     </div>`).join('')
     : '<div class="empty">No indexed payments match the current filter.</div>';
