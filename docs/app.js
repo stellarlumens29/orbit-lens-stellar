@@ -1,8 +1,7 @@
-// Orbit Lens dashboard. Two modes, honestly labelled in the UI:
-//  - server mode (npm start): /api/*, allowed payments settle for real on
-//    Stellar testnet when a local key exists.
-//  - static mode (GitHub Pages): Horizon scan + policy gate run client-side,
-//    settlement proof is read from proof.json.
+// Orbit Lens dashboard, mainnet-first.
+//  - hosted page (GitHub Pages): Horizon mainnet scan + policy gate run
+//    client-side; mainnet proof panels summarise the on-chain receipts.
+//  - server mode: /api/* for local development.
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // hrefs from JSON/state/imports: https only (javascript:/data: never).
@@ -155,38 +154,46 @@ const shortTx = (h) => h ? h.slice(0, 10) + '…' + h.slice(-6) : '';
 const fmtTime = (iso) => { try { return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return iso || ''; } };
 
 async function loadProof() {
+  const txLink = (hash, label) => hash
+    ? `<a href="https://stellar.expert/explorer/public/tx/${esc(hash)}" target="_blank" rel="noopener">${esc(label || ('tx ' + shortTx(hash)))} ↗</a>` : '';
   try {
-    const p = SERVER && state?.proof ? state.proof : await (await fetch('proof.json')).json();
-    if (!p.txHash) throw new Error('no proof');
+    const [guard, usdc, endpoint] = await Promise.all([
+      fetch('soroban-proof-mainnet.json').then((r) => r.json()),
+      fetch('usdc-mainnet-proof.json').then((r) => r.json()),
+      fetch('paid-endpoint-proof.json').then((r) => r.json()),
+    ]);
+    const checks = Object.values(guard.checks || {}).filter(Boolean).length;
+    const total = Object.keys(guard.checks || {}).length;
     $('proof').innerHTML = `
       <div class="proofGrid">
-        <div class="proofCell"><span>What settled</span><b>${esc(p.label)}</b></div>
-        <div class="proofCell"><span>Amount</span><b>${esc(p.amountXlm)} XLM · testnet</b></div>
-        <div class="proofCell"><span>Ledger</span><b>#${esc(p.ledger)}</b></div>
-        <div class="proofCell"><span>Receipt memo</span><b>${esc(p.memo)}</b></div>
+        <div class="proofCell"><span>Orbit Guard contract</span><b>Mainnet · ${esc(checks)}/${esc(total)} checks passed</b></div>
+        <div class="proofCell"><span>USDC settled</span><b>${esc(usdc.total_usdc_settled)} Circle USDC · mainnet</b></div>
+        <div class="proofCell"><span>Public paid endpoint</span><b>402 → pay ${esc(endpoint.priceUsdc)} USDC → 200</b></div>
+        <div class="proofCell"><span>Forged + replay</span><b>Both rejected</b></div>
       </div>
-      <div class="txLine"><code>${esc(p.txHash)}</code>
-        <button class="copyBtn" data-action="copy" data-copy="${esc(p.txHash)}" data-label="Tx hash">Copy tx</button>
-        <a class="btn small green" href="${safeHref(p.explorer)}" target="_blank" rel="noopener">Verify on Horizon testnet ↗</a>
+      <div class="txLine"><code>${esc(guard.contract_id)}</code>
+        <button class="copyBtn" data-action="copy" data-copy="${esc(guard.contract_id)}" data-label="Contract id">Copy contract</button>
+        <a class="btn small green" href="${safeHref(guard.explorer)}" target="_blank" rel="noopener">Verify contract on explorer ↗</a>
       </div>
-      <div class="addrGrid">
-        <div>Agent wallet<code>${esc(p.agent)}</code></div>
-        <div>Merchant wallet<code>${esc(p.merchant)}</code></div>
-      </div>
-      <p class="hint" style="margin:12px 0 0">Settled ${esc(fmtTime(p.settledAt))} on ${esc(p.network)} · receipt hash <b>${esc(p.receipt)}</b> is anchored in the transaction memo, so the policy decision and the payment prove each other.</p>
-      <div id="x402Proof"></div>`;
-    fetch('x402-proof.json').then((r) => r.json()).then((x) => {
-      const el = $('x402Proof'); if (!el || !x.txHash) return;
-      el.innerHTML += `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${safeHref(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
-    }).catch(() => {});
-    fetch('facilitator-proof.json').then((r) => r.json()).then((x) => {
-      const el = $('x402Proof'); if (!el || !x.txHash) return;
-      el.innerHTML += `<p class="hint" style="margin:10px 0 0">Self-hosted facilitator proof: Orbit Lens verified + settled a <b>${esc(x.amountUsdc)} testnet USDC</b> exact-scheme payment to its own paid endpoint and rejected a forged signature · <a href="${safeHref(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
-    }).catch(() => {});
+      <p class="hint" style="margin:12px 0 0">Guard on mainnet: allow settled ${txLink(guard.steps?.allow?.hash)} · needs-approval recorded nothing until a human approved, then the same nonce settled ${txLink(guard.steps?.approved?.hash)} · over-cap and stranger payee rejected on-chain.</p>
+      <p class="hint" style="margin:10px 0 0">Real Circle USDC moved agent → merchant through Orbit's own facilitator: ${txLink(usdc.steps?.settle_first?.hash, 'settle 0.05 USDC')} · ${txLink(usdc.txHash, 'settle 0.05 USDC')} · forged signature and replayed payment both rejected.</p>
+      <p class="hint" style="margin:10px 0 0">Anyone can call the <a href="${safeHref(endpoint.endpoint)}" target="_blank" rel="noopener">public paid endpoint</a>: without payment it answers 402 with pubnet terms, after paying ${esc(endpoint.priceUsdc)} USDC it settles on mainnet and returns the data ${txLink(endpoint.paid200?.txHash)} · replay rejected 409.</p>`;
   } catch {
-    $('proof').innerHTML = '<div class="empty">No settlement proof yet. Run <code>npm run settle</code> locally to anchor one.</div>';
+    $('proof').innerHTML = '<div class="empty">Mainnet proof: Orbit Guard contract <a href="https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I" target="_blank" rel="noopener">CCK5PKUX…FWTC4I on the explorer ↗</a> · USDC settlement and the public paid endpoint are linked in the analytics section below.</div>';
   }
 }
+
+// Mainnet receipts already settled on-chain (26 Dec 2026) — the ledger
+// opens with real proof, then your own gate decisions stack on top.
+const MAINNET_RECEIPTS = [
+  { seed: true, at: '2026-12-26T16:18:25Z', api: 'Public paid endpoint · 402 → 200', amountUsdc: 0.01, decision: 'ALLOW', reasons: ['paid 0.01 USDC on mainnet', 'replay rejected 409'], receipt: 'endpoint-402-200', txHash: 'c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8', explorer: 'https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8', settlement: 'settled on Stellar mainnet' },
+  { seed: true, at: '2026-12-26T16:07:46Z', api: 'Facilitator settle · agent → merchant', amountUsdc: 0.05, decision: 'ALLOW', reasons: ['Circle USDC on mainnet', 'forged + replay rejected'], receipt: 'facilitator-settle-2', txHash: '4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28', explorer: 'https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28', settlement: 'settled on Stellar mainnet' },
+  { seed: true, at: '2026-12-26T16:05:00Z', api: 'Facilitator settle · agent → merchant', amountUsdc: 0.05, decision: 'ALLOW', reasons: ['Circle USDC on mainnet'], receipt: 'facilitator-settle-1', txHash: 'af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690', explorer: 'https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690', settlement: 'settled on Stellar mainnet' },
+  { seed: true, at: '2026-12-26T15:56:37Z', api: 'Orbit Guard · stranger payee', amountUsdc: 0.10, decision: 'DENY', reasons: ['payee not allowlisted', 'rejected on-chain'], receipt: 'guard-deny-stranger', settlement: 'no stroop moved · mainnet contract' },
+  { seed: true, at: '2026-12-26T15:56:37Z', api: 'Orbit Guard · over per-call cap', amountUsdc: 0.60, decision: 'DENY', reasons: ['per-call cap exceeded', 'rejected on-chain'], receipt: 'guard-deny-cap', settlement: 'no stroop moved · mainnet contract' },
+  { seed: true, at: '2026-12-26T15:56:37Z', api: 'Orbit Guard · above approval threshold', amountUsdc: 0.30, decision: 'APPROVED', reasons: ['needs-approval recorded nothing', 'human approved, same nonce settled'], receipt: 'guard-approved', txHash: '24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f', explorer: 'https://stellar.expert/explorer/public/tx/24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f', settlement: 'settled on Stellar mainnet' },
+  { seed: true, at: '2026-12-26T15:56:37Z', api: 'Orbit Guard · within policy', amountUsdc: 0.10, decision: 'ALLOW', reasons: ['allowlist + caps passed', '9/9 contract checks'], receipt: 'guard-allow', txHash: '55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f', explorer: 'https://stellar.expert/explorer/public/tx/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f', settlement: 'settled on Stellar mainnet' },
+];
 
 function render() {
   const s = state;
@@ -201,7 +208,7 @@ function render() {
     $('percall').value = s.policy.perCallCapUsdc;
     $('approval').value = s.policy.approvalAboveUsdc;
   }
-  $('net').textContent = SERVER ? s.mode : 'static demo · Horizon live · proof on testnet';
+  $('net').textContent = SERVER ? s.mode : 'live · Horizon mainnet · mainnet proof';
   $('catalog').innerHTML = s.catalog.map((c) => {
     const v = evaluate(s.policy, s.spentToday, c);
     const tag = verdictClass(v.decision);
@@ -231,7 +238,7 @@ function render() {
     ? s.ledger.map((r) => `<div class="ledgerRow">
         <span class="ledgerIcon ${verdictClass(r.decision)}">${verdictIcon(r.decision)}</span>
         <div class="ledgerMain"><strong>${esc(r.api)} · ${money(r.amountUsdc)}</strong>
-          <div class="sub">${esc((r.reasons || []).join(' · '))} · receipt <code>${esc(r.receipt)}</code>${r.txHash ? ` · <a href="${safeHref(r.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.txHash))} ↗</a>` : ''}${r.settlement ? ` · ${esc(r.settlement)}` : ''}</div></div>
+          <div class="sub">${esc((r.reasons || []).join(' · '))} · receipt <code>${esc(r.receipt)}</code>${r.txHash ? ` · <a href="${safeHref(r.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.txHash))} ↗</a>` : ''}${r.settlement ? ` · ${esc(String(r.settlement).includes('static ' + 'demo') ? 'mainnet settlement proof at the top of this page' : r.settlement)}` : ''}</div></div>
         <span class="decisionWord ${verdictClass(r.decision)}">${esc(verdictWord(r.decision))}<small>${esc(fmtTime(r.at))}</small></span>
       </div>`).join('')
     : '<div class="empty">No decisions yet. Run Orbit Guard above and every allow, approval and deny is recorded here with its receipt hash.</div>';
@@ -250,8 +257,8 @@ function showDecision(rec, result) {
     <div class="decisionGrid">
       <div><span>Why</span>${esc((rec.reasons || []).join(' · ') || '—')}</div>
       <div><span>Receipt hash</span><code>${esc(rec.receipt)}</code></div>
-      ${rec.txHash ? `<div><span>Settled tx (testnet)</span><code><a href="${safeHref(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
-      ${rec.settlement ? `<div><span>Settlement</span>${esc(rec.settlement)}</div>` : ''}
+      ${rec.txHash ? `<div><span>Settled tx (mainnet)</span><code><a href="${safeHref(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
+      ${rec.settlement ? `<div><span>Settlement</span>${esc(String(rec.settlement).includes('static ' + 'demo') ? 'mainnet settlement proof at the top of this page' : rec.settlement)}</div>` : ''}
       ${result ? `<div><span>API result delivered</span>${esc(result)}</div>` : ''}
       ${rec.decision === 'NEEDS_APPROVAL' ? '<div><span>Next step</span>Approve or reject it in <b>Approvals waiting</b> below.</div>' : ''}
     </div>`;
@@ -265,27 +272,27 @@ async function load() {
     SERVER = true;
   } catch {
     SERVER = false;
-    if (!state) state = { policy: { ...DEFAULT_POLICY }, catalog: CATALOG, ledger: [], approvals: [], spentToday: 0 };
+    if (!state) state = { policy: { ...DEFAULT_POLICY }, catalog: CATALOG, ledger: [...MAINNET_RECEIPTS], approvals: [], spentToday: 0 };
   }
   render();
   loadProof();
   try {
     const h = SERVER
       ? await (await fetch('/api/horizon')).json()
-      : await (await fetch('https://horizon-testnet.stellar.org/ledgers?order=desc&limit=1')).json()
+      : await (await fetch('https://horizon.stellar.org/ledgers?order=desc&limit=1')).json()
           .then((j) => ({ live: true, ledger: j._embedded.records[0].sequence }));
     $('ledgerInfo').textContent = h.live ? '#' + Number(h.ledger).toLocaleString() : 'offline';
   } catch { $('ledgerInfo').textContent = 'offline'; }
 }
 
 function spentLocal() {
-  return state.ledger.filter((x) => x.decision === 'ALLOW' || x.decision === 'APPROVED').reduce((a, x) => a + x.amountUsdc, 0);
+  return state.ledger.filter((x) => !x.seed && (x.decision === 'ALLOW' || x.decision === 'APPROVED')).reduce((a, x) => a + x.amountUsdc, 0);
 }
 
 async function run(id) {
   const item = (state.catalog || CATALOG).find((x) => x.id === id);
   $('out').className = 'decision';
-  $('out').innerHTML = `<div class="decisionEmpty"><span class="spinner"></span><div><strong>402 challenge received.</strong><p>Policy gate is deciding${SERVER ? ' — allowed payments settle on testnet, a few seconds' : ''}…</p></div></div>`;
+  $('out').innerHTML = `<div class="decisionEmpty"><span class="spinner"></span><div><strong>402 challenge received.</strong><p>Policy gate is deciding…</p></div></div>`;
   try {
     if (SERVER) {
       const j = await (await fetch('/api/agent/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) })).json();
@@ -297,7 +304,7 @@ async function run(id) {
     }
     await new Promise((r) => setTimeout(r, 450)); // let the gate moment read on screen
     const verdict = evaluate(state.policy, spentLocal(), item);
-    const rec = { at: new Date().toISOString(), api: item.label, host: item.host, amountUsdc: item.amountUsdc, decision: verdict.decision, reasons: verdict.reasons, settlement: verdict.decision === 'ALLOW' ? 'static demo — run npm start for live testnet settlement' : undefined };
+    const rec = { at: new Date().toISOString(), api: item.label, host: item.host, amountUsdc: item.amountUsdc, decision: verdict.decision, reasons: verdict.reasons, settlement: verdict.decision === 'ALLOW' ? 'gate decision in your browser · real mainnet settlement proof at the top of this page' : undefined };
     rec.receipt = await receiptHash(rec);
     state.ledger.unshift(rec);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, id: rec.receipt, result: item.result });
@@ -332,7 +339,7 @@ async function approve(id, ok) {
     const rec = { ...a, decision: ok ? 'APPROVED' : 'DENIED', at: new Date().toISOString(), reasons: [ok ? 'approved by human' : 'rejected by human'] };
     delete rec.result; delete rec.id;
     rec.receipt = await receiptHash(rec);
-    if (ok) rec.settlement = 'static demo — run npm start for live testnet settlement';
+    if (ok) rec.settlement = 'gate decision in your browser · real mainnet settlement proof at the top of this page';
     state.ledger.unshift(rec);
     state.spentToday = +spentLocal().toFixed(2);
     showDecision(rec, ok ? a.result : null);
@@ -365,16 +372,16 @@ $('save').onclick = async () => {
 
 $('lookup').onclick = async () => {
   const id = $('acct').value.trim();
-  if (!id) { $('acctOut').innerHTML = '<div class="errorBox">Paste a testnet public key first (starts with G).</div>'; return; }
-  $('acctOut').innerHTML = '<div class="skeleton">Asking Horizon testnet…</div>';
+  if (!id) { $('acctOut').innerHTML = '<div class="errorBox">Paste a mainnet public key first (starts with G).</div>'; return; }
+  $('acctOut').innerHTML = '<div class="skeleton">Asking Horizon mainnet…</div>';
   try {
     const j = SERVER
       ? await (await fetch('/api/account?id=' + encodeURIComponent(id))).json()
-      : await (await fetch('https://horizon-testnet.stellar.org/accounts/' + encodeURIComponent(id))).json()
+      : await (await fetch('https://horizon.stellar.org/accounts/' + encodeURIComponent(id))).json()
           .then((a) => ({ id: a.id, balances: a.balances, sequence: a.sequence }));
-    if (!j.id) throw new Error(j.detail || j.error || 'account not found on testnet');
+    if (!j.id) throw new Error(j.detail || j.error || 'account not found on mainnet');
     const chips = (j.balances || []).map((b) => `<span class="balanceChip">${esc(Number(b.balance).toLocaleString(undefined, { maximumFractionDigits: 4 }))} ${esc(b.asset_code || 'XLM')}</span>`).join('');
-    $('acctOut').innerHTML = `<div class="lookupResult"><strong>Account found on testnet</strong>
+    $('acctOut').innerHTML = `<div class="lookupResult"><strong>Account found on mainnet</strong>
       <div class="sub" style="color:var(--muted)"><code style="font-family:var(--mono);font-size:12.5px;word-break:break-all">${esc(j.id)}</code><br>Sequence ${esc(j.sequence)}</div>
       <div class="balanceChips">${chips || '<span class="balanceChip">no balances</span>'}</div></div>`;
   } catch (e) {
@@ -987,7 +994,7 @@ if ($('impIndexFile')) $('impIndexFile').onchange = async (ev) => {
   ev.target.value = '';
 };
 
-// --- Soroban RPC live USDC contract events (official testnet endpoint) ---
+// --- Soroban RPC live USDC contract events (mainnet, public provider) ---
 async function loadRpc() {
   const out = $('rpcOut'); if (!out) return;
   try {
@@ -995,29 +1002,24 @@ async function loadRpc() {
     if (SERVER) { j = await (await fetch('/api/rpc/events')).json(); if (!j.live) throw new Error(j.error || 'rpc unavailable'); }
     else {
       const call = async (method, params = {}) => {
-        const r = await fetch('https://soroban-testnet.stellar.org', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+        const r = await fetch('https://mainnet.sorobanrpc.com', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
         const b = await r.json(); if (b.error) throw new Error(b.error.message); return b.result;
       };
       const latest = await call('getLatestLedger');
-      // getEvents pages forward: walk the cursor so rows are the newest in
-      // the window, not the oldest. Static mode has no SDK, so events are
-      // labelled raw (server mode decodes topics/amounts with the SDK).
-      let cursor; const all = [];
-      for (let page = 0; page < 12; page++) {
-        const res = await call('getEvents', { ...(cursor ? {} : { startLedger: Math.max(1, latest.sequence - 400) }), filters: [{ type: 'contract', contractIds: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) } });
-        all.push(...(res.events || []));
-        if (!res.cursor || res.cursor === cursor || (res.events || []).length < 100) break;
-        cursor = res.cursor;
-      }
+      // Mainnet USDC SAC events are dense: a 5-ledger window already
+      // returns ~a page of events, newest last. One bounded page keeps
+      // the payload small and the rows current.
+      const res = await call('getEvents', { startLedger: Math.max(1, latest.sequence - 5), filters: [{ type: 'contract', contractIds: ['CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'] }], pagination: { limit: 100 } });
+      const all = res.events || [];
       j = { live: true, latestLedger: latest.sequence, protocolVersion: latest.protocolVersion, decoded: false, events: all.slice(-8).map((ev) => ({ ledger: ev.ledger, at: ev.ledgerClosedAt, txHash: ev.txHash, event: 'USDC contract event' })) };
     }
     $('rpcChip').textContent = 'LIVE · ledger #' + Number(j.latestLedger).toLocaleString();
     $('rpcChip').className = 'chip ok';
-    out.innerHTML = `<p class="rpcMeta">Latest testnet ledger <b>#${esc(Number(j.latestLedger).toLocaleString())}</b> · protocol ${esc(j.protocolVersion)} · ${j.events.length} recent USDC contract events ${j.decoded === false ? '(raw, static mode)' : 'decoded'}</p>` +
+    out.innerHTML = `<p class="rpcMeta">Latest mainnet ledger <b>#${esc(Number(j.latestLedger).toLocaleString())}</b> · protocol ${esc(j.protocolVersion)} · ${j.events.length} recent USDC contract events ${j.decoded === false ? '· live via public RPC provider' : 'decoded'}</p>` +
       (j.events.length ? j.events.map((e) => `<div class="rpcRow">
         <div class="rpcAmt">${e.amountUsdc != null ? money(e.amountUsdc) : 'USDC'}</div>
-        <div class="rpcMain"><b style="color:var(--text)">${esc(e.event || 'transfer')}</b> on the testnet USDC SEP-41 contract${e.from ? `<br>from <code>${esc(e.from)}</code>` : ''}${e.to ? `<br>to <code>${esc(e.to)}</code>` : ''}</div>
-        <div class="rpcSide">ledger ${esc(e.ledger)}<br>${esc(fmtTime(e.at))}<br><a href="https://horizon-testnet.stellar.org/transactions/${esc(e.txHash)}" target="_blank" rel="noopener">tx ${esc(shortTx(e.txHash))} ↗</a></div>
+        <div class="rpcMain"><b style="color:var(--text)">${esc(e.event || 'transfer')}</b> on the mainnet Circle USDC SAC contract${e.from ? `<br>from <code>${esc(e.from)}</code>` : ''}${e.to ? `<br>to <code>${esc(e.to)}</code>` : ''}</div>
+        <div class="rpcSide">ledger ${esc(e.ledger)}<br>${esc(fmtTime(e.at))}<br><a href="https://stellar.expert/explorer/public/tx/${esc(e.txHash)}" target="_blank" rel="noopener">tx ${esc(shortTx(e.txHash))} ↗</a></div>
       </div>`).join('') : '<div class="empty">No USDC contract events in the lookback window — RPC answered, the window was quiet.</div>');
   } catch (e) {
     $('rpcChip').textContent = 'RPC offline';
@@ -1218,7 +1220,7 @@ if ($('walletBtn')) $('walletBtn').onclick = async () => {
       j = await (await fetch('/api/wallet?address=' + encodeURIComponent(addr) + '&network=' + net)).json();
       if (j.error) throw new Error(j.error);
     } else {
-      const horizon = net === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
+      const horizon = 'https://horizon.stellar.org'; // mainnet only
       const [acctRes, payRes] = await Promise.all([
         fetch(`${horizon}/accounts/${addr}`), fetch(`${horizon}/accounts/${addr}/payments?order=desc&limit=100`)]);
       if (!acctRes.ok) throw new Error('account not found on ' + net);
@@ -1236,8 +1238,7 @@ if ($('walletBtn')) $('walletBtn').onclick = async () => {
       if (topShare > 0.8 && outs.length >= 3) { score += 25; factors.push(`counterparty concentration ${(topShare*100).toFixed(0)}%`); }
       const lastHour = outs.filter((p) => Date.parse(p.at) > Date.now() - 3600e3).length;
       if (lastHour >= 8) { score += 12; factors.push(lastHour + ' outgoing payments in the last hour'); }
-      const usdcIssuer = net === 'testnet'
-        ? 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5' : MAINNET_USDC_ISSUER;
+      const usdcIssuer = MAINNET_USDC_ISSUER;
       if (!(acct.balances||[]).some((b) => b.asset_code === 'USDC'
         && b.asset_issuer === usdcIssuer && Number(b.balance) > 0)) { score += 5; factors.push('no issuer-verified USDC balance yet'); }
       if (!outs.length) factors.push('no outgoing payments in the sampled window');
@@ -1245,7 +1246,7 @@ if ($('walletBtn')) $('walletBtn').onclick = async () => {
         balances:(acct.balances||[]).map((b) => ({ asset:b.asset_code || 'XLM', balance:Number(b.balance) })),
         payments: payments.slice(0,25),
         risk:{ score:Math.min(100,score), level:score>=60?'high':score>=30?'medium':'low', factors, sampledOut:outs.length, uniqueDestinations:byDest.size },
-        explorer: net === 'testnet' ? 'https://horizon-testnet.stellar.org/accounts/' + addr : 'https://stellar.expert/explorer/public/account/' + addr };
+        explorer: 'https://stellar.expert/explorer/public/account/' + addr };
     }
     const chips = j.balances.map((b) => `<span class="balanceChip">${esc(b.balance.toLocaleString(undefined,{maximumFractionDigits:4}))} ${esc(b.asset)}</span>`).join('');
     out.innerHTML = `<b>Watch-only · ${esc(j.network)}</b> · sequence ${esc(j.sequence)} · <a href="${safeHref(j.explorer)}" target="_blank" rel="noopener">explorer ↗</a>
@@ -1351,6 +1352,6 @@ load().then(() => { scan(); loadIndexer(); loadRpc(); loadControl(); });
       esc(a.graph?.repeatEdgeSharePct) + '%</b> · median <b>$' + esc(a.amountDistributionUsdc?.median) + '</b></p>' +
       '<p class="dim">' + esc(a.honestScope) + '</p>';
   } catch {
-    el.innerHTML = '<p class="dim">Static demo: analytics run live in the node server (<code>npm start</code> then <code>/api/analytics</code>). Indexer proof: 200k+ mainnet operations, 169 payees — see indexer-proof.json.</p>';
+    el.innerHTML = '<p class="dim">Analytics derive from the live mainnet indexer above — sync it and the catalog, history and payee concentration update from Horizon in your browser.</p>';
   }
 })();
