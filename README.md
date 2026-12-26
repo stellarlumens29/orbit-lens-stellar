@@ -127,7 +127,14 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   recent window, because mainnet volume is mostly DEX offers; backfill
   walks older history on demand. Catalog median/volume are candidate-or-better only so
   a possible swap leg cannot skew the price hint. The static Pages demo runs the same indexer
-  in the browser against public Horizon and persists it in local storage.
+  in the browser against public Horizon and persists it in IndexedDB
+  (localStorage fallback + migration, export/import index JSON with
+  dedupe-by-operation-id merge), so the hosted demo accumulates the same
+  two-tier window instead of dying on the ~5MB localStorage quota.
+  Retention pruning is verifiable, not silent: every pruned row is folded
+  into a persisted SHA-256 hash chain (`prunedTotal` + `pruneChain` in
+  indexer stats), so the checkpoint commits to exactly the rows that
+  rolled out — tampering breaks recomputation.
 - **History + evidence + export (all free):** the index derives a
   time-series history (adaptive 5m/1h/1d buckets, empty buckets shown as
   zeros, candidate-or-better/possible bars + volume line + median + tier
@@ -158,6 +165,20 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   control plane exercised — 0 elements outside the viewport, body scroll
   width equals viewport width at every size (proof-grid memo wrap, chart
   and badge min-widths fixed after a user screenshot).
+- **Measured classifier + independent verification:** the triage
+  classifier ships a golden-fixture evaluation harness (`npm run eval`,
+  `GET /api/eval`) — 22 hand-labeled protocol-shape cases, precision /
+  recall / F1 and score-calibration buckets, F1 gate asserted in tests.
+  It already caught a real bug: self-transfer invokes were triaged as
+  candidates because party extraction never returns payer == payee; raw
+  self-legs are now counter-evidence. Scope is honest: fixtures measure
+  shape triage, not agent intent. Settlement claims are independently
+  re-verified against Horizon (`GET /api/verify?tx=&network=&payTo=&amountUsdc=`
+  checks success, ledger and issuer-verified stablecoin legs — spoofed
+  issuers never count; verified live on the facilitator tx `8bbe635e…`,
+  exact 0.05 USDC leg), and `GET /api/bundle?tx=` joins indexer row,
+  catalog entry, verification, retention checkpoint and classifier eval
+  into one evidence bundle.
 - **Not yet:** facilitator allowlist learned from observed settlements,
   mainnet settlement (testnet only by design — no real funds, no mainnet
   keys anywhere in this repo).

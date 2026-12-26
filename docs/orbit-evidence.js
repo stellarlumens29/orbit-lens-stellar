@@ -124,6 +124,18 @@ function classifyOp(op) {
     return done('OTHER', codeOnlyAmounts.length ? 1 : 0, 'OTHER');
   }
   reasons.push('issuer-verified stablecoin moved');
+  // Self-transfer legs: extractParties deliberately never returns
+  // payer === payee, so check the raw legs — an invoke whose only
+  // stablecoin movement is from an account back to itself (swap
+  // round-trip, rebalancing) is counter-evidence, not a candidate.
+  // (Caught by the golden-fixture eval harness, src/evaluate.js.)
+  const selfLeg = knownChanges.some((c) => c.from && c.from === c.to);
+  const distinctLeg = knownChanges.some((c) => c.from && c.to && c.from !== c.to
+    && ACCOUNT_RE.test(c.from) && ACCOUNT_RE.test(c.to));
+  if ((selfLeg && !distinctLeg) || (op.type === 'payment' && op.to && op.to === source)) {
+    counterevidence.push('self-transfer / path conversion back to sender');
+    return done('OTHER', 1, 'COUNTEREVIDENCE');
+  }
   if (payer && payee && payer === payee) {
     counterevidence.push('self-transfer / path conversion back to sender');
     return done('OTHER', 1, 'COUNTEREVIDENCE');

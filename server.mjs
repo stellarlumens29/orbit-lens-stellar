@@ -6,6 +6,8 @@ import { evaluate, receiptHash, validatePolicyPatch } from './src/policy.js';
 import { verifyAndSettle, facilitatorReady } from './src/facilitator.js';
 import { classifyOp, aggregate } from './src/classify.js';
 import { classifyEvidence } from './src/evidence.js';
+import { evaluateClassifier } from './src/evaluate.js';
+import { verifySettlementTx } from './src/verify.js';
 import { loadKeys, settleReceipt, PROOF_FILE } from './src/settle.js';
 import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/stellar.js';
 import { rpcUsdcEvents } from './src/rpc.js';
@@ -263,6 +265,52 @@ async function handle(req, res) {
     } catch (e) {
       return send(res, 502, { error: 'evidence fetch failed: ' + String(e.message || e).slice(0, 160) });
     }
+  }
+
+  // Classifier evaluation: golden-fixture precision/recall/F1 so the
+  // heuristic's quality is measured in public, not asserted.
+  if (u.pathname === '/api/eval') return send(res, 200, evaluateClassifier());
+
+  // Independent settlement verification: re-reads tx + operations from
+  // Horizon and checks success + issuer-verified stablecoin legs,
+  // optionally against expected payee/amount. A facilitator claim is
+  // never taken on trust.
+  if (u.pathname === '/api/verify') {
+    const hash = (u.searchParams.get('tx') || '').toLowerCase();
+    const network = u.searchParams.get('network') || 'testnet';
+    if (!/^[0-9a-f]{64}$/.test(hash)) return send(res, 400, { error: 'tx must be a 64-hex transaction hash' });
+    if (!['mainnet', 'testnet'].includes(network)) return send(res, 400, { error: 'network must be mainnet or testnet' });
+    const payTo = u.searchParams.get('payTo') || null;
+    if (payTo && !/^[GC][A-Z2-7]{55}$/.test(payTo)) return send(res, 400, { error: 'payTo must be a Stellar account' });
+    const amountRaw = u.searchParams.get('amountUsdc');
+    const amountUsdc = amountRaw === null ? null : Number(amountRaw);
+    if (amountRaw !== null && (!Number.isFinite(amountUsdc) || amountUsdc <= 0)) {
+      return send(res, 400, { error: 'amountUsdc must be a positive number' });
+    }
+    const verdict = await verifySettlementTx(hash, { network, expected: { payTo, amountUsdc } });
+    return send(res, verdict.error && !verdict.checks ? 502 : 200, verdict);
+  }
+
+  // Evidence bundle: one JSON joining indexer row, envelope evidence,
+  // catalog entry and independent settlement verification for a tx —
+  // the observe -> guard -> facilitator -> receipt chain in one call.
+  if (u.pathname === '/api/bundle') {
+    const hash = (u.searchParams.get('tx') || '').toLowerCase();
+    const network = u.searchParams.get('network') || indexNetwork;
+    if (!/^[0-9a-f]{64}$/.test(hash)) return send(res, 400, { error: 'tx must be a 64-hex transaction hash' });
+    if (!['mainnet', 'testnet'].includes(network)) return send(res, 400, { error: 'network must be mainnet or testnet' });
+    const row = indexer.data.rows.find((r) => r.tx === hash) || null;
+    const catalogEntry = row?.payee
+      ? indexer.catalog().find((c) => c.payee === row.payee) || null : null;
+    const verification = await verifySettlementTx(hash, {
+      network, expected: row ? { payTo: row.payee, amountUsdc: row.amountUsdc } : null,
+    });
+    return send(res, 200, {
+      tx: hash, network, generatedAt: new Date().toISOString(),
+      indexed: Boolean(row), row, catalogEntry, verification,
+      retention: { prunedTotal: indexer.stats().prunedTotal, pruneChain: indexer.stats().pruneChain },
+      classifierEval: evaluateClassifier(),
+    });
   }
 
   // Persistent indexer: stats + derived catalog + recent scored rows.

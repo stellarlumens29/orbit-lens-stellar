@@ -12,7 +12,9 @@ import { isLoopbackHost, resolveAuthConfig, tokenMatches, extractToken, isAuthor
 import { createRateLimiter, classifyRequest, requestCost, DEFAULT_LIMITS } from '../src/ratelimit.js';
 import { createStateStore, resolveStateFile } from '../src/state.js';
 import { createSerialQueue } from '../src/queue.js';
-import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, migrateRow, resolveHorizon, resolveIndexFile } from '../src/indexer.js';
+import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extractPayee, migrateRow, resolveHorizon, resolveIndexFile, pruneWithProof, foldPruneChain, PRUNE_GENESIS, INDEX_ROW_CAP } from '../src/indexer.js';
+import { evaluateClassifier, GOLDEN_CASES } from '../src/evaluate.js';
+import { verifySettlementTx, stableLegs } from '../src/verify.js';
 import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
 import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
 
@@ -637,5 +639,48 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(css, /minmax\(min\(250px,100%\),1fr\)/);
 }
 
+// ---- Classifier eval harness + prune chain + settlement verify ----
+{
+  const ev = evaluateClassifier();
+  assert.equal(ev.cases, GOLDEN_CASES.length);
+  assert.ok(ev.f1 >= 0.95, 'classifier F1 gate: ' + ev.f1);
+  assert.equal(ev.failures.length, 0, JSON.stringify(ev.failures));
+  // Self-transfer invoke must be counter-evidence (eval-caught bug).
+  const selfTx = classifyOp({ type:'invoke_host_function', source_account:'G'+'A'.repeat(55),
+    asset_balance_changes:[{ asset_code:'USDC', asset_issuer:USDC_ISSUER, amount:'0.05',
+      from:'G'+'A'.repeat(55), to:'G'+'A'.repeat(55), type:'transfer' }] });
+  assert.equal(selfTx.label, 'OTHER'); assert.equal(selfTx.evidenceTier, 'COUNTEREVIDENCE');
+  // Prune chain: deterministic, order-independent input, tamper-evident.
+  const mkRow = (i) => ({ id:String(i), pagingToken:String(i), tx:'a'.repeat(64),
+    at:'2026-12-26T00:00:00Z', label:'OTHER', evidenceTier:'OTHER', amountUsdc:null, payer:null, payee:null });
+  const rows = Array.from({ length: INDEX_ROW_CAP + 5 }, (_, i) => mkRow(i + 1));
+  const proof = pruneWithProof(rows, PRUNE_GENESIS);
+  assert.equal(proof.kept.length, INDEX_ROW_CAP); assert.equal(proof.pruned.length, 5);
+  assert.match(proof.chain, /^[0-9a-f]{64}$/);
+  assert.equal(foldPruneChain(PRUNE_GENESIS, [...proof.pruned].reverse()), proof.chain);
+  const tampered = proof.pruned.map((r, i) => i === 0 ? { ...r, amountUsdc: 999 } : r);
+  assert.notEqual(foldPruneChain(PRUNE_GENESIS, tampered), proof.chain);
+  // Settlement verification with mock Horizon: exact leg passes,
+  // wrong payee/amount fails, spoofed issuer never counts.
+  const PAYEE = 'G' + 'B'.repeat(55);
+  const mockFetch = async (url) => ({ ok: true, json: async () => url.includes('/operations')
+    ? { _embedded: { records: [{ type:'invoke_host_function', asset_balance_changes:[
+        { asset_code:'USDC', asset_issuer:USDC_ISSUER, amount:'0.0500000', from:'G'+'A'.repeat(55), to:PAYEE, type:'transfer' },
+        { asset_code:'USDC', asset_issuer:'G'+'D'.repeat(55), amount:'9.0000000', from:'G'+'A'.repeat(55), to:PAYEE, type:'transfer' }] }] } }
+    : { successful:true, ledger:123, created_at:'2026-12-26T00:00:00Z', source_account:'G'+'A'.repeat(55), operation_count:1 } });
+  const okV = await verifySettlementTx('b'.repeat(64), { fetchFn: mockFetch, expected:{ payTo:PAYEE, amountUsdc:0.05 } });
+  assert.equal(okV.ok, true); assert.equal(okV.legs.length, 1);
+  const badV = await verifySettlementTx('b'.repeat(64), { fetchFn: mockFetch, expected:{ payTo:'G'+'C'.repeat(55), amountUsdc:9 } });
+  assert.equal(badV.ok, false);
+  assert.equal((await verifySettlementTx('nope', { fetchFn: mockFetch })).ok, false);
+  assert.equal(stableLegs([{ type:'payment', asset_code:'USDC', asset_issuer:USDC_ISSUER, amount:'1', source_account:'G'+'A'.repeat(55), to:PAYEE }]).length, 1);
+  // Static persistence: IndexedDB + import/export present in shipped UI.
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appJs, /indexedDB\.open\('orbit-lens'/);
+  assert.match(appJs, /sanitizeLocalIndex/);
+  assert.match(appJs, /impIndexFile/);
+}
+
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, server integration)');
+console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, classifier eval F1 gate + prune hash-chain + settlement verify + IndexedDB persistence, server integration)');

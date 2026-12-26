@@ -428,7 +428,7 @@ $('tour').onclick = async () => {
 // Horizon and persists cursor + rows in localStorage, so the hosted page
 // also accumulates real history instead of forgetting every scan.
 const IDX_KEY = 'orbit-index-v2';
-const IDX_CAP = 3000;
+const IDX_CAP = 10000; // scored rows; IndexedDB holds far more than localStorage
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 function extractPayee(op) {
   if (op.to && ACCOUNT_RE.test(op.to)) return op.to;
@@ -570,13 +570,56 @@ function csvOf(rows) {
   return [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
 }
 
-function idxLoadLocal() {
+// IndexedDB persistence (static mode): localStorage caps around 5MB and
+// silently dropped the index on quota; IndexedDB holds the full
+// two-tier window. Falls back to localStorage where IDB is unavailable,
+// and migrates any pre-existing localStorage index on first load.
+function idbIndex(mode, fn) {
+  return new Promise((resolve) => {
+    if (!window.indexedDB) return resolve(null);
+    const open = indexedDB.open('orbit-lens', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('kv');
+    open.onerror = () => resolve(null);
+    open.onsuccess = () => {
+      try {
+        const tx = open.result.transaction('kv', mode);
+        const req = fn(tx.objectStore('kv'));
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    };
+  });
+}
+const idbGetIndex = () => idbIndex('readonly', (st) => st.get(IDX_KEY));
+const idbPutIndex = (d) => idbIndex('readwrite', (st) => st.put(d, IDX_KEY));
+function sanitizeLocalIndex(j) {
+  if (!j || !Array.isArray(j.rows)) return null;
+  const seen = new Set();
+  const rows = j.rows.map(migrateLocalRow).filter((r) => r
+    && /^\d{1,25}$/.test(r.id || '') && /^[0-9a-f]{64}$/.test(r.tx || '')
+    && ['CANDIDATE_AGENT_PAYMENT', 'POSSIBLE_AGENT_PAYMENT', 'OTHER'].includes(r.label)
+    && !seen.has(r.id) && seen.add(r.id)).slice(0, 20000);
+  return { cursor: /^\d{1,25}$/.test(j.cursor || '') ? j.cursor : null,
+    backfillCursor: /^\d{1,25}$/.test(j.backfillCursor || '') ? j.backfillCursor : null,
+    seenTotal: Number.isSafeInteger(j.seenTotal) && j.seenTotal >= 0 ? j.seenTotal : rows.length,
+    prunedTotal: Number.isSafeInteger(j.prunedTotal) && j.prunedTotal >= 0 ? j.prunedTotal : 0,
+    lastSyncAt: typeof j.lastSyncAt === 'string' ? j.lastSyncAt : null, rows };
+}
+async function idxLoadLocal() {
+  const fromIdb = sanitizeLocalIndex(await idbGetIndex());
+  if (fromIdb) return fromIdb;
   try {
     const j = JSON.parse(localStorage.getItem(IDX_KEY)
       || localStorage.getItem('orbit-index-v1') || 'null');
-    if (j && Array.isArray(j.rows)) { j.rows = j.rows.map(migrateLocalRow); return j; }
+    const migrated = sanitizeLocalIndex(j);
+    if (migrated) { await idbPutIndex(migrated); return migrated; }
   } catch { /* corrupted local index starts fresh */ }
-  return { cursor: null, backfillCursor: null, seenTotal: 0, lastSyncAt: null, rows: [] };
+  return { cursor: null, backfillCursor: null, seenTotal: 0, prunedTotal: 0, lastSyncAt: null, rows: [] };
+}
+async function idxSaveLocal(d) {
+  if (await idbPutIndex(d)) return 'indexeddb';
+  try { localStorage.setItem(IDX_KEY, JSON.stringify(d)); return 'localstorage'; }
+  catch { return 'memory-only (storage quota)'; }
 }
 function idxSnapshotLocal(d) {
   const catalog = buildCatalog(d.rows);
@@ -602,6 +645,7 @@ function idxSnapshotLocal(d) {
       avgEvidenceScore: (() => { const g = d.rows.filter((r) => Number.isFinite(r.evidenceScore));
         return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
       newestAt: d.rows[0]?.at || null, oldestAt: d.rows[d.rows.length - 1]?.at || null,
+      prunedTotal: d.prunedTotal || 0, storage: d.storage || 'indexeddb',
       lastSyncAt: d.lastSyncAt, persistent: true },
     catalog: catalog.slice(0, 50),
     history: buildHistory(d.rows),
@@ -610,7 +654,7 @@ function idxSnapshotLocal(d) {
   };
 }
 async function idxSyncLocal(direction) {
-  const d = idxLoadLocal();
+  const d = await idxLoadLocal();
   let url;
   if (direction === 'backfill') {
     if (!d.backfillCursor) return idxSnapshotLocal(d);
@@ -637,7 +681,9 @@ async function idxSyncLocal(direction) {
   d.rows.sort((a, b) => (BigInt(b.pagingToken) > BigInt(a.pagingToken) ? 1 : -1));
   // Two-tier retention, same as server: scored rows kept, unscored roll.
   let other = 0; let scored = 0;
-  d.rows = d.rows.filter((r) => (r.label === 'OTHER' ? ++other <= 2000 : ++scored <= IDX_CAP));
+  const beforePrune = d.rows.length;
+  d.rows = d.rows.filter((r) => (r.label === 'OTHER' ? ++other <= 5000 : ++scored <= IDX_CAP));
+  d.prunedTotal = (d.prunedTotal || 0) + (beforePrune - d.rows.length);
   d.seenTotal += added;
   if (d.rows.length) {
     d.cursor = d.rows[0].pagingToken;
@@ -647,7 +693,7 @@ async function idxSyncLocal(direction) {
   await gradeCandidates(pendingRows, pendingRows.map((r) => ({ id: r.id })),
     'https://horizon.stellar.org', 'mainnet', 12);
   d.lastSyncAt = new Date().toISOString();
-  try { localStorage.setItem(IDX_KEY, JSON.stringify(d)); } catch { /* quota: keep in-memory */ }
+  d.storage = await idxSaveLocal(d);
   return { ...idxSnapshotLocal(d), added };
 }
 function renderHistory(snap) {
@@ -741,6 +787,8 @@ function renderIndexer(snap) {
     ${st.p95LikelyUsdc != null ? `<span class="sumChip"><b>${money(st.p95LikelyUsdc)}</b> p95 candidate+</span>` : ''}
     ${st.avgConfidencePct != null ? `<span class="sumChip"><b>${st.avgConfidencePct}/100</b> avg evidence score · ${st.evidenceGraded ?? 0} graded · ${st.evidencePending ?? 0} pending</span>` : ''}
     ${st.uniquePayees != null ? `<span class="sumChip"><b>${st.uniquePayees}</b> unique payees</span>` : ''}
+    ${st.prunedTotal ? `<span class="sumChip"><b>${Number(st.prunedTotal).toLocaleString()}</b> rows pruned by retention${st.pruneChain ? ' · hash-chain committed' : ''}</span>` : ''}
+    ${st.storage ? `<span class="sumChip">stored in <b>${esc(st.storage)}</b></span>` : ''}
   </div>`;
   renderHistory(snap);
   const cat = filteredCatalog(snap);
@@ -810,6 +858,28 @@ if ($('expHistoryCsv')) $('expHistoryCsv').onclick = () => lastSnap && download(
 if ($('expCatalogCsv')) $('expCatalogCsv').onclick = () => lastSnap && download('orbit-lens-catalog.csv', csvOf(filteredCatalog(lastSnap)), 'text/csv');
 if ($('expJson')) $('expJson').onclick = () => lastSnap && download('orbit-lens-export.json',
   JSON.stringify({ generatedAt: new Date().toISOString(), stats: lastSnap.stats, history: lastSnap.history, catalog: filteredCatalog(lastSnap), recent: lastSnap.recent }, null, 2), 'application/json');
+if ($('expIndex')) $('expIndex').onclick = async () => {
+  const d = SERVER ? null : await idxLoadLocal();
+  download('orbit-lens-index.json', JSON.stringify(d || { note: 'server mode: index persists on disk; use Export JSON for derived data', stats: lastSnap?.stats }, null, 2), 'application/json');
+};
+if ($('impIndexFile')) $('impIndexFile').onchange = async (ev) => {
+  const f = ev.target.files?.[0]; if (!f || SERVER) return;
+  try {
+    const clean = sanitizeLocalIndex(JSON.parse(await f.text()));
+    if (!clean) throw new Error('not an Orbit Lens index export');
+    const cur = await idxLoadLocal();
+    const known = new Set(cur.rows.map((r) => r.id));
+    let added = 0;
+    for (const r of clean.rows) if (!known.has(r.id)) { cur.rows.push(r); known.add(r.id); added++; }
+    cur.rows.sort((a, b) => (BigInt(b.pagingToken || b.id) > BigInt(a.pagingToken || a.id) ? 1 : -1));
+    cur.seenTotal += added;
+    if (cur.rows.length) { cur.cursor = cur.rows[0].pagingToken; cur.backfillCursor = cur.rows[cur.rows.length - 1].pagingToken; }
+    cur.storage = await idxSaveLocal(cur);
+    renderIndexer(idxSnapshotLocal(cur));
+    toast('Index imported · +' + added + ' rows merged (deduped by operation id)');
+  } catch (e) { toast('Import failed: ' + e.message); }
+  ev.target.value = '';
+};
 
 // --- Soroban RPC live USDC contract events (official testnet endpoint) ---
 async function loadRpc() {

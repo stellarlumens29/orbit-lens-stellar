@@ -17,7 +17,7 @@
 // ORBIT_INDEXER=off disables the server's automatic background sync.
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { classifyOp, extractParties } from './classify.js';
 import { classifyEvidence } from './evidence.js';
 
@@ -296,6 +296,32 @@ export function pruneRows(rows) {
     : ++scored <= INDEX_SCORED_CAP));
 }
 
+// Verifiable pruning: retention caps are a storage policy, not silent
+// data loss. Every pruned row is folded into a SHA-256 hash chain
+// (prevChain + row digest, oldest first) persisted with the index, so
+// anyone can check how many rows were pruned and that the checkpoint
+// commits to exactly those rows — tampering with the count or chain
+// breaks recomputation. Raw rows roll; the commitment never does.
+export const PRUNE_GENESIS = 'orbit-lens-prune-genesis-v1';
+export function rowDigest(r) {
+  return createHash('sha256').update([r.id, r.pagingToken, r.tx, r.at, r.label,
+    r.evidenceTier || '', r.amountUsdc ?? '', r.payer || '', r.payee || ''].join('|')).digest('hex');
+}
+export function foldPruneChain(prevChain, prunedRows) {
+  let chain = prevChain || PRUNE_GENESIS;
+  const oldestFirst = [...prunedRows].sort((a, b) => tokenCmp(a.pagingToken, b.pagingToken));
+  for (const r of oldestFirst) {
+    chain = createHash('sha256').update(chain + '|' + rowDigest(r)).digest('hex');
+  }
+  return chain;
+}
+export function pruneWithProof(rows, prevChain) {
+  const kept = pruneRows(rows);
+  const keptIds = new Set(kept.map((r) => r.id));
+  const pruned = rows.filter((r) => !keptIds.has(r.id));
+  return { kept, pruned, chain: foldPruneChain(prevChain, pruned) };
+}
+
 // v1 rows used LIKELY for classic/path payments. Migrate honestly:
 // only invoke rows stay candidates; classic/path become possible;
 // self path conversions become counter-evidence OTHER.
@@ -329,6 +355,8 @@ function defaults(network, horizon) {
     cursor: null, // max paging_token indexed (forward sync resumes here)
     backfillCursor: null, // min paging_token indexed (older history)
     seenTotal: 0, // operations ever indexed, including pruned rows
+    prunedTotal: 0, // rows rolled out by retention caps
+    pruneChain: PRUNE_GENESIS, // hash-chain commitment to pruned rows
     lastSyncAt: null, lastSyncAdded: 0, lastSyncError: null,
     rows: [], // newest first; two-tier retention (see pruneRows)
   };
@@ -355,6 +383,8 @@ export function createIndexer({
       if (ID_RE.test(parsed.cursor || '')) d.cursor = parsed.cursor;
       if (ID_RE.test(parsed.backfillCursor || '')) d.backfillCursor = parsed.backfillCursor;
       if (Number.isSafeInteger(parsed.seenTotal) && parsed.seenTotal >= 0) d.seenTotal = parsed.seenTotal;
+      if (Number.isSafeInteger(parsed.prunedTotal) && parsed.prunedTotal >= 0) d.prunedTotal = parsed.prunedTotal;
+      if (parsed.pruneChain === PRUNE_GENESIS || /^[0-9a-f]{64}$/.test(parsed.pruneChain || '')) d.pruneChain = parsed.pruneChain;
       if (typeof parsed.lastSyncAt === 'string') d.lastSyncAt = parsed.lastSyncAt;
       if (Array.isArray(parsed.rows)) {
         const seen = new Set();
@@ -424,7 +454,10 @@ export function createIndexer({
         (m, r) => (tokenCmp(r.pagingToken, m) > 0 ? r.pagingToken : m), '0');
       const fetchedMin = data.rows.reduce(
         (m, r) => (tokenCmp(r.pagingToken, m) < 0 ? r.pagingToken : m), fetchedMax);
-      data.rows = pruneRows(data.rows);
+      const proof = pruneWithProof(data.rows, data.pruneChain);
+      data.rows = proof.kept;
+      data.prunedTotal += proof.pruned.length;
+      data.pruneChain = proof.chain;
       data.seenTotal += added;
       if (!data.cursor || tokenCmp(fetchedMax, data.cursor) > 0) data.cursor = fetchedMax;
       if (!data.backfillCursor || tokenCmp(fetchedMin, data.backfillCursor) < 0) {
@@ -588,6 +621,7 @@ export function createIndexer({
       indexedTotal: data.seenTotal,
       retained: rows.length,
       rowCap: INDEX_ROW_CAP, scoredCap: INDEX_SCORED_CAP,
+      prunedTotal: data.prunedTotal, pruneChain: data.pruneChain,
       scoredRetained: likely.length + possible.length,
       verified: verified.length, strong: strong.length, candidate: candidate.length,
       counterevidence: counter.length,
