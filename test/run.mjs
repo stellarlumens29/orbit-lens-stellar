@@ -271,7 +271,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
     facilitator: 'GFACILITATOR',
     scheme: {
       verify: async () => ({ isValid: valid, payer: 'GPAYER', invalidReason: 'nope' }),
-      settle: async () => { settleCount++; await new Promise((r) => setTimeout(r, 10)); return { success: true, transaction: 'tx' + settleCount, payer: 'GPAYER' }; },
+      settle: async () => { settleCount++; await new Promise((r) => setTimeout(r, 10)); return { success: true, transaction: String(settleCount).repeat(64), payer: 'GPAYER' }; },
     },
   });
   const file = path.join(tmpDir, 'facilitator-state.json');
@@ -329,7 +329,11 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-state-test-'));
   // Payee extraction: classic `to`, Soroban balance-change leg, self excluded
   assert.equal(extractPayee(mkOp(1, 0.3)), PAYEE);
   assert.equal(extractPayee({ source_account: PAYER, asset_balance_changes: [
-    { to: PAYER, amount: '9' }, { to: PAYEE, amount: '0.3' }] }), PAYEE);
+    { asset_code: 'USDC', asset_issuer: USDC_ISSUER, to: PAYER, amount: '9' },
+    { asset_code: 'USDC', asset_issuer: USDC_ISSUER, to: PAYEE, amount: '0.3' }] }), PAYEE);
+  // Unverified-asset legs never mint a payee (fake USDC / XLM swap leg)
+  assert.equal(extractPayee({ source_account: PAYER, asset_balance_changes: [
+    { asset_code: 'USDC', asset_issuer: 'G' + 'D'.repeat(55), to: PAYEE, amount: '9' }] }), null);
   assert.equal(extractPayee({ source_account: PAYER, asset_balance_changes: [] }), null);
 
   // Catalog: likely payee only, median/volume/payers derived, self excluded
@@ -765,6 +769,180 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   for (const needle of ['PayeeNotAllowlisted', 'DuplicateNonce', 'DailyCapExceeded', 'kill_agent', 'checked_add']) {
     assert.ok(rs.includes(needle), needle);
   }
+}
+
+
+// ---- Audit regression 26 Dec #2: CSRF/XSS/fail-open batch ----
+{
+  const a = structuredClone(DEFAULT_AGENTS[0]);
+  // Policy/control fail closed on malformed figures, never coerce
+  assert.equal(evaluate({ ...DEFAULT_POLICY, dailyCapUsdc: NaN }, 0,
+    { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.equal(evaluate(DEFAULT_POLICY, NaN,
+    { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.ok(validatePolicyPatch(DEFAULT_POLICY, { dailyCapUsdc: null }).error);
+  assert.ok(validatePolicyPatch(DEFAULT_POLICY, { dailyCapUsdc: true }).error);
+  assert.ok(validateAgent({ ...a, status: 'pausedd' }).error); // typo never re-activates
+  assert.ok(validateAgent({ ...a, dailyCapUsdc: null }).error);
+  assert.equal(evaluateAgent({ ...a, allowlist: [] }, {},
+    { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY'); // empty = deny-all
+  assert.equal(evaluateAgent(a, { spentToday: NaN },
+    { host: 'api.weather.example', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.ok(planRoute({ from: '__proto__', to: 'base', amountUsdc: 1 }).error);
+  assert.ok(planRoute({ from: 'constructor', to: 'base', amountUsdc: 1 }).error);
+  assert.equal(walletRisk([], [{ asset_code: 'USDC', asset_issuer: 'G' + 'D'.repeat(55), balance: '5' }]).hasUsdc, false);
+  // Classifier: network-specific issuer + malformed ops/amounts
+  const A = 'G' + 'A'.repeat(55); const B = 'G' + 'B'.repeat(55);
+  const testnetLeg = { type: 'invoke_host_function', source_account: A, asset_balance_changes: [
+    { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.05', from: A, to: B, type: 'transfer' }] };
+  assert.equal(classifyOp(testnetLeg, 'mainnet').label, 'OTHER'); // testnet issuer unverified on mainnet
+  assert.equal(classifyOp(testnetLeg, 'testnet').label, 'CANDIDATE_AGENT_PAYMENT');
+  assert.equal(classifyOp(null).label, 'OTHER');
+  assert.equal(classifyOp({ type: 'payment', asset_code: 123, amount: '-5' }).label, 'OTHER');
+  assert.equal(classifyOp({ type: 'invoke_host_function', asset_balance_changes: [null,
+    { asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '0.05evil', from: A, to: B }] }).label, 'OTHER');
+  assert.equal(aggregate(null).total, 0);
+  assert.equal(aggregate([{ type: '__proto__' }]).byType['__proto__'], 1);
+  // Evidence: missing successful / missing balance legs fail closed
+  const fx2 = JSON.parse(fs.readFileSync(new URL('./fixtures-evidence.json', import.meta.url), 'utf8'));
+  const noSuccess = { ...fx2.verified.tx }; delete noSuccess.successful;
+  assert.notEqual(classifyEvidence(noSuccess, { network: 'testnet', op: fx2.verified.op }).tier,
+    'VERIFIED_PROTOCOL_SHAPE');
+  assert.notEqual(classifyEvidence(fx2.verified.tx, { network: 'testnet', op: {} }).tier,
+    'VERIFIED_PROTOCOL_SHAPE');
+  // Facilitator: deep nesting rejected, settle without tx hash rejected
+  let deepPayload = { n: 1 };
+  for (let i = 0; i < 60; i++) deepPayload = { n: deepPayload };
+  const deepHeader = Buffer.from(JSON.stringify({ x402Version: 2, accepted: {}, payload: deepPayload })).toString('base64');
+  assert.equal(decodePaymentSignature(deepHeader), null);
+  const reqs = { scheme: 'exact', network: 'stellar:testnet', amount: '500000',
+    asset: TESTNET.usdcContract, payTo: B };
+  const hdr = Buffer.from(JSON.stringify({ x402Version: 2, accepted: reqs, payload: { n: 9 } })).toString('base64');
+  const noHash = await verifyAndSettle(hdr, reqs, { queue: createSerialQueue(),
+    hasReplay: () => false, markReplay: () => {},
+    getScheme: async () => ({ facilitator: 'GF', scheme: {
+      verify: async () => ({ isValid: true, payer: A }),
+      settle: async () => ({ success: true, transaction: 'not-a-hash' }) } }) });
+  assert.equal(noHash.ok, false);
+  const verifyThrows = await verifyAndSettle(hdr, reqs, { queue: createSerialQueue(),
+    hasReplay: () => false, markReplay: () => {},
+    getScheme: async () => ({ facilitator: 'GF', scheme: {
+      verify: async () => { throw new Error('rpc down'); },
+      settle: async () => ({ success: true, transaction: 'a'.repeat(64) }) } }) });
+  assert.equal(verifyThrows.ok, false);
+  // Verify: network-specific legs + payment/balance dedupe
+  assert.equal(stableLegs([{ type: 'payment', asset_code: 'USDC', asset_issuer: USDC_ISSUER,
+    amount: '1', source_account: A, to: B,
+    asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: USDC_ISSUER, amount: '1', from: A, to: B }] }],
+    'testnet').length, 1);
+  assert.equal(stableLegs([{ type: 'payment', asset_code: 'USDC', asset_issuer: USDC_ISSUER,
+    amount: '1', source_account: A, to: B }], 'mainnet').length, 0);
+  // Indexer load whitelist + CSV header guard + catalog no-mutate
+  const idxFile = path.join(tmpDir, 'evil-index.json');
+  fs.writeFileSync(idxFile, JSON.stringify({ rows: [{
+    id: '123', pagingToken: '123', tx: 'a'.repeat(64), type: 'invoke_host_function',
+    at: '2026-12-26T00:00:00Z', source: A, payer: A, payee: B, score: 8,
+    label: 'CANDIDATE_AGENT_PAYMENT', evidenceTier: 'CANDIDATE', amountUsdc: 0.05,
+    reasons: [], secret: 'leak-me', function: 'x'.repeat(500) }] }));
+  const evilIdx = createIndexer({ file: idxFile }); evilIdx.load();
+  assert.equal(evilIdx.data.rows.length, 1);
+  assert.ok(!('secret' in evilIdx.data.rows[0]));
+  assert.ok(evilIdx.data.rows[0].function.length <= 64);
+  assert.ok(toCsv([{ '=cmd': 'x' }], ['=cmd']).startsWith("'=cmd"));
+  assert.ok(toCsv([{ a: '  =2+2' }], ['a']).includes("'  =2+2"));
+  const catIn = [{ payee: B, likely: 1, volumeUsdc: 1 }, { payee: A, likely: 2, volumeUsdc: 2 }];
+  queryCatalog(catIn, { sort: 'volume' });
+  assert.equal(catIn[0].payee, B); // input not mutated
+  // State spent aggregate survives ledger eviction + explorer sanitised
+  const { recordSpend, spentFloorUsdc } = await import('../src/state.js');
+  const stFile = path.join(tmpDir, 'spent-state.json');
+  const stStore = createStateStore(stFile); const stData = stStore.load();
+  recordSpend(stData, 0.4); stStore.save();
+  const stReload = createStateStore(stFile).load();
+  assert.equal(spentFloorUsdc(stReload), 0.4);
+  fs.writeFileSync(stFile, JSON.stringify({ ledger: [{
+    at: new Date().toISOString(), decision: 'ALLOW', amountUsdc: 0.1,
+    explorer: 'javascript:alert(1)', txHash: 'junk' }] }));
+  const stEvil = createStateStore(stFile).load();
+  assert.ok(!('explorer' in stEvil.ledger[0]) && !('txHash' in stEvil.ledger[0]));
+  assert.equal(spentFloorUsdc(stEvil), 0.1); // floor rebuilt from ledger
+  // Analytics simulate missing params is an error, not deny-all
+  const { simulatePolicy: sim2 } = await import('../src/analytics.js');
+  assert.ok(sim2([{ medianUsdc: 0.05 }], { perCallCapUsdc: null, approvalAboveUsdc: null }).error);
+  // Rate limiter memory hard cap under IP spray
+  const rl2 = createRateLimiter();
+  for (let i = 0; i < 9000; i++) rl2.check('10.0.' + (i >> 8) + '.' + (i & 255), 'read');
+  assert.ok(rl2.size() <= 8192, 'buckets bounded: ' + rl2.size());
+  // Static UI: no inline handlers (CSP), safeHref + delegation present
+  const appJs2 = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.ok(!appJs2.includes('onclick='), 'no inline onclick');
+  assert.match(appJs2, /data-action/);
+  assert.match(appJs2, /safeHref/);
+  const html2 = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html2, /Content-Security-Policy/);
+  // Docs copy in sync with public
+  for (const f of ['app.js', 'index.html', 'style.css', 'orbit-evidence.js']) {
+    assert.equal(fs.readFileSync(new URL('../docs/' + f, import.meta.url), 'utf8'),
+      fs.readFileSync(new URL('../public/' + f, import.meta.url), 'utf8'), 'docs/' + f + ' in sync');
+  }
+  // Contract source: approval records nothing until admin-approved
+  const rs2 = fs.readFileSync(new URL('../contracts/orbit-guard-policy/src/lib.rs', import.meta.url), 'utf8');
+  for (const needle of ['NeedsApproval', 'authorize_approved', 'extend_ttl', 'SelfPayment']) {
+    assert.ok(rs2.includes(needle), needle);
+  }
+}
+
+{ // Server integration: CSRF / Host / method / strict approve / reserve
+  const s = await startServer({ ORBIT_STATE_FILE: 'none' });
+  try {
+    const stateRes = await fetch(s.base + '/api/state');
+    assert.match(stateRes.headers.get('content-security-policy') || '', /script-src 'self'/);
+    // Cross-origin POST (CSRF from a visited page) forbidden
+    const csrf = await post(s.base, '/api/policy', { dailyCapUsdc: 1 },
+      { origin: 'https://evil.example' });
+    assert.equal(csrf.status, 403);
+    // Simple-request content type cannot drive state changes
+    const simple = await fetch(s.base + '/api/policy', { method: 'POST',
+      headers: { 'content-type': 'text/plain' }, body: '{"dailyCapUsdc":1}' });
+    assert.equal(simple.status, 415);
+    // Method routing
+    assert.equal((await fetch(s.base + '/api/policy')).status, 405);
+    assert.equal((await post(s.base, '/api/scan', {})).status, 405);
+    assert.equal((await fetch(s.base + '/api/state', { method: 'DELETE' })).status, 405);
+    // Stringly-typed reject must not approve
+    const runRes = await (await post(s.base, '/api/agent/run', { id: 'translate' })).json();
+    assert.equal(runRes.rec.decision, 'NEEDS_APPROVAL');
+    const stNow = await (await fetch(s.base + '/api/state')).json();
+    const approvalId = stNow.approvals[0].id;
+    assert.ok(!('result' in stNow.approvals[0])); // result not leaked in state
+    assert.equal((await post(s.base, '/api/approve', { id: approvalId, ok: 'false' })).status, 400);
+    const rejected = await (await post(s.base, '/api/approve', { id: approvalId, ok: false })).json();
+    assert.equal(rejected.rec.decision, 'DENIED');
+    // Unknown agent never falls back to another agent's caps
+    assert.equal((await post(s.base, '/api/control/evaluate',
+      { agentId: 'nope', host: 'api.weather.example', amountUsdc: 0.05 })).status, 404);
+    assert.equal((await fetch(s.base + '/api/backtest?agentId=nope')).status, 404);
+    assert.equal((await fetch(s.base + '/api/wallet?address=' + 'G' + 'A'.repeat(55)
+      + '&network=evil')).status, 400);
+    // Reserve path: ALLOW consumes velocity budget across calls
+    const reserve = await (await post(s.base, '/api/control/evaluate',
+      { agentId: 'research-agent', host: 'api.weather.example', amountUsdc: 0.05,
+        evidenceScore: 92, reserve: true })).json();
+    assert.equal(reserve.decision, 'ALLOW'); assert.equal(reserve.reserved, true);
+    assert.equal(reserve.usage.spentToday, 0.05);
+    // Static: traversal + unknown extension 404, dashboard 200
+    assert.equal((await fetch(s.base + '/../.keys/testnet.json')).status, 404);
+    assert.equal((await fetch(s.base + '/%2e%2e%2f.keys%2ftestnet.json')).status, 404);
+    assert.equal((await fetch(s.base + '/app.js')).status, 200);
+    // DNS-rebinding Host guard (raw http: fetch forbids Host override)
+    const http = await import('node:http');
+    const hostStatus = await new Promise((resolve, reject) => {
+      const req = http.get(s.base + '/api/state',
+        { headers: { host: 'evil.example' } }, (res) => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+    });
+    assert.equal(hostStatus, 403);
+  } finally { await stopServer(s.child); }
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

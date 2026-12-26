@@ -1,7 +1,7 @@
 // Deep indexer analytics: concentration, graph, distribution, anomalies.
 // Pure functions over indexed rows + catalog; every number is derived from
 // rows actually indexed, never canned. Amounts handled in micro-USDC ints.
-const micro = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v) * 1e6) : 0;
+const micro = (v) => Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 1e9 ? Math.round(Number(v) * 1e6) : 0;
 const pct = (n, d) => d > 0 ? +(100 * n / d).toFixed(2) : 0;
 function quantile(sorted, f) {
   if (!sorted.length) return null;
@@ -34,8 +34,11 @@ export function analyzeIndex(rows = [], catalog = []) {
   }
   const repeatEdges = [...edges.values()].filter((n) => n > 1).length;
   // Tier funnel + evidence coverage.
-  const tiers = {};
-  for (const r of safeRows) tiers[r.evidenceTier || 'OTHER'] = (tiers[r.evidenceTier || 'OTHER'] || 0) + 1;
+  const tiers = Object.create(null);
+  for (const r of safeRows) {
+    const t = typeof r.evidenceTier === 'string' ? r.evidenceTier.slice(0, 40) : 'OTHER';
+    tiers[t] = (tiers[t] || 0) + 1;
+  }
   const graded = scored.filter((r) => Number.isFinite(r.evidenceScore));
   // Hour-of-day (UTC) pattern + burst detection on scored rows.
   const hours = Array(24).fill(0); const perMinute = new Map();
@@ -79,11 +82,19 @@ export function analyzeIndex(rows = [], catalog = []) {
 // What-if policy simulation over observed catalog prices: how many observed
 // payees/prices would a candidate policy allow, approve, or deny?
 export function simulatePolicy(catalog = [], policy = {}) {
+  // Missing/null/boolean params are an error, not Number(null)===0
+  // silently simulating a deny-all policy the caller never asked for.
+  const bad = (v) => v === null || v === undefined || v === '' || typeof v === 'boolean';
+  if (bad(policy?.perCallCapUsdc) || bad(policy?.approvalAboveUsdc)) {
+    return { error: 'require 0 <= approvalAboveUsdc <= perCallCapUsdc (0 = deny-all)' };
+  }
   const perCall = Number(policy.perCallCapUsdc); const approval = Number(policy.approvalAboveUsdc);
   if (!Number.isFinite(perCall) || perCall < 0 || !Number.isFinite(approval) || approval < 0 || approval > perCall) {
     return { error: 'require 0 <= approvalAboveUsdc <= perCallCapUsdc (0 = deny-all)' };
   }
-  const rows = (Array.isArray(catalog) ? catalog : []).filter((c) => c && Number.isFinite(Number(c.medianUsdc ?? c.priceUsdc)));
+  const rows = (Array.isArray(catalog) ? catalog : []).filter((c) => c
+    && Number.isFinite(Number(c.medianUsdc ?? c.priceUsdc))
+    && Number(c.medianUsdc ?? c.priceUsdc) > 0);
   let allow = 0, needsApproval = 0, deny = 0, allowVolumeMicro = 0;
   for (const c of rows) {
     const price = Number(c.medianUsdc ?? c.priceUsdc);

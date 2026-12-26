@@ -24,3 +24,21 @@ return { ...classify, ...evidence };
 `;
 fs.writeFileSync(path.join(root, 'public/orbit-evidence.js'), bundle);
 console.log('wrote public/orbit-evidence.js', bundle.length, 'bytes');
+// Sync the GitHub Pages copy (docs/) from public/ so the hosted demo
+// can never drift from the server dashboard. docs/-only files
+// (concepts.md, submission draft) are left untouched.
+const docsDir = path.join(root, 'docs');
+if (fs.existsSync(docsDir)) {
+  for (const name of fs.readdirSync(path.join(root, 'public'))) {
+    const src = path.join(root, 'public', name);
+    if (fs.statSync(src).isFile()) fs.copyFileSync(src, path.join(docsDir, name));
+  }
+  const assets = path.join(root, 'public', 'assets');
+  if (fs.existsSync(assets)) {
+    fs.mkdirSync(path.join(docsDir, 'assets'), { recursive: true });
+    for (const name of fs.readdirSync(assets)) {
+      fs.copyFileSync(path.join(assets, name), path.join(docsDir, 'assets', name));
+    }
+  }
+  console.log('synced public/ -> docs/ (GitHub Pages)');
+}

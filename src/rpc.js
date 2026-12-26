@@ -9,6 +9,7 @@ async function rpcCall(method, params = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    signal: AbortSignal.timeout(15000),
   });
   const j = await r.json();
   if (j.error) throw new Error(`${method}: ${j.error.message || JSON.stringify(j.error)}`);
@@ -33,6 +34,9 @@ function decodeEvent(SDK, ev) {
 export async function rpcUsdcEvents({ lookbackLedgers = 400, limit = 8 } = {}) {
   const SDK = await import('@stellar/stellar-sdk');
   const latest = await rpcCall('getLatestLedger');
+  if (!Number.isSafeInteger(latest?.sequence)) throw new Error('rpc returned no ledger sequence');
+  lookbackLedgers = Math.min(10000, Math.max(1, Math.floor(lookbackLedgers) || 400));
+  limit = Math.min(100, Math.max(1, Math.floor(limit) || 8));
   // getEvents pages forward from startLedger; walk the cursor so the rows
   // shown are the newest events in the window, not the oldest.
   let cursor; const all = [];

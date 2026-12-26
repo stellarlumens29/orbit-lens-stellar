@@ -9,8 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { createIndexer, resolveIndexFile, resolveHorizon } from '../src/indexer.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const pages = Math.min(10, Math.max(1, parseInt(process.argv[2] || '5', 10) || 5));
-const direction = process.argv[3] === 'backfill' ? 'backfill' : 'forward';
+const pagesArg = process.argv[2] || '5';
+if (!/^\d+$/.test(pagesArg)) { console.error('usage: index-sync.mjs [pages 1..10] [forward|backfill]'); process.exit(1); }
+const pages = Math.min(10, Math.max(1, parseInt(pagesArg, 10)));
+const direction = process.argv[3] || 'forward';
+if (!['forward', 'backfill'].includes(direction)) {
+  console.error('direction must be forward or backfill'); process.exit(1);
+}
 const { network, horizon } = resolveHorizon(process.env);
 const indexer = createIndexer({
   file: resolveIndexFile(process.env, root), network, horizon,

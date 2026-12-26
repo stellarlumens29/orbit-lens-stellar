@@ -29,13 +29,17 @@ export const TESTNET = {
 // the PAYMENT-REQUIRED response header, asset is the SEP-41 USDC contract,
 // amount is in base units (7 decimals), network is the CAIP-2 id.
 export function paymentRequired({ resource, description, amountUsdc, payTo }) {
+  const amt = Number(amountUsdc);
+  if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) {
+    throw new Error('paymentRequired amountUsdc must be a positive number');
+  }
   return {
     x402Version: 2,
     resource: { url: resource, description, mimeType: 'application/json' },
     accepts: [{
       scheme: 'exact',
       network: TESTNET.network,
-      amount: String(Math.round(amountUsdc * 10 ** TESTNET.usdcDecimals)),
+      amount: String(Math.round(amt * 10 ** TESTNET.usdcDecimals)),
       asset: TESTNET.usdcContract,
       payTo,
       maxTimeoutSeconds: 120,

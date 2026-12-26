@@ -16,9 +16,17 @@ export function validatePolicyPatch(current, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return { error: 'policy patch must be an object' };
   }
-  const next = { ...current };
+  const next = { ...current,
+    allowlist: Array.isArray(current?.allowlist) ? [...current.allowlist] : [],
+    blockedCategories: Array.isArray(current?.blockedCategories) ? [...current.blockedCategories] : [] };
   for (const k of ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc']) {
     if (k in patch) {
+      // Number(null)/Number(true) are 0/1: a null/boolean cap must be
+      // rejected, never silently coerced into a firewall setting.
+      if (patch[k] === null || typeof patch[k] === 'boolean'
+        || typeof patch[k] === 'object' || patch[k] === '') {
+        return { error: `${k} must be a finite number between 0 and 1000000` };
+      }
       const v = Number(patch[k]);
       if (!Number.isFinite(v) || v < 0 || v > 1_000_000) {
         return { error: `${k} must be a finite number between 0 and 1000000` };
@@ -44,24 +52,40 @@ export function validatePolicyPatch(current, patch) {
   if (next.allowlist.some((h) => !HOST_RE.test(h))) {
     return { error: 'allowlist entries must be valid hostnames' };
   }
+  if ('requireReceipt' in patch) {
+    if (typeof patch.requireReceipt !== 'boolean') {
+      return { error: 'requireReceipt must be a boolean' };
+    }
+    next.requireReceipt = patch.requireReceipt;
+  }
   return { policy: next };
 }
 
 export function evaluate(policy, spentToday, req) {
   const reasons = [];
-  const amount = Number(req.amountUsdc);
+  // Fail closed on a malformed policy/spent figure: NaN caps compare
+  // false against every amount, which would otherwise ALLOW anything.
+  const capsOk = policy && ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc']
+    .every((k) => Number.isFinite(Number(policy[k])) && Number(policy[k]) >= 0
+      && policy[k] !== null && typeof policy[k] !== 'boolean')
+    && Array.isArray(policy.allowlist) && Array.isArray(policy.blockedCategories);
+  if (!capsOk) return { decision: 'DENY', reasons: ['invalid policy (fail closed)'] };
+  const spentNum = Number(spentToday ?? 0);
+  if (!Number.isFinite(spentNum) || spentNum < 0) {
+    return { decision: 'DENY', reasons: ['invalid spent-today figure (fail closed)'] };
+  }
+  const amount = Number(req?.amountUsdc);
   if (!Number.isFinite(amount) || amount <= 0) {
     return { decision: 'DENY', reasons: ['invalid amount'] };
   }
-  if (!policy.allowlist.includes(String(req.host || '').toLowerCase())) {
+  if (!policy.allowlist.includes(String(req?.host || '').toLowerCase())) {
     reasons.push('host not allowlisted');
   }
-  if (policy.blockedCategories.includes(String(req.category || '').toLowerCase())) {
+  if (policy.blockedCategories.includes(String(req?.category || '').toLowerCase())) {
     reasons.push('category blocked');
   }
   if (amount > policy.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  const spent = Number.isFinite(Number(spentToday)) && Number(spentToday) > 0 ? Number(spentToday) : 0;
-  if (spent + amount > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
+  if (spentNum + amount > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
   if (reasons.length) return { decision: 'DENY', reasons };
   if (amount > policy.approvalAboveUsdc) {
     return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
@@ -73,10 +97,12 @@ export function evaluate(policy, spentToday, req) {
 // chars so `orbitlens:<receipt>` still fits Stellar's 28-byte text memo.
 // Replaces the old 32-bit FNV hash, which collided far too easily to anchor
 // a payment decision.
-function canonicalStringify(v) {
-  if (v === null || typeof v !== 'object') return JSON.stringify(v);
-  if (Array.isArray(v)) return '[' + v.map(canonicalStringify).join(',') + ']';
-  return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonicalStringify(v[k])).join(',') + '}';
+function canonicalStringify(v, depth = 0) {
+  if (depth > 32) throw new Error('receipt object too deeply nested');
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+  if (Array.isArray(v)) return '[' + v.map((x) => canonicalStringify(x, depth + 1)).join(',') + ']';
+  return '{' + Object.keys(v).sort()
+    .map((k) => JSON.stringify(k) + ':' + canonicalStringify(v[k], depth + 1)).join(',') + '}';
 }
 export function receiptHash(r) {
   const canonical = canonicalStringify(r);

@@ -17,7 +17,7 @@ const guard = StellarSdk.Keypair.random();
 const merchant = StellarSdk.Keypair.random();
 
 async function friendbot(kp) {
-  const r = await fetch(`https://friendbot.stellar.org?addr=${kp.publicKey()}`);
+  const r = await fetch(`https://friendbot.stellar.org?addr=${kp.publicKey()}`, { signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`friendbot ${r.status}`);
 }
 for (const kp of [agent, guard, merchant]) await friendbot(kp);
@@ -85,8 +85,9 @@ const proof = {
     explorer: `https://horizon-testnet.stellar.org/transactions/${allowRes.hash}` },
   provenAt: new Date().toISOString(),
 };
+if (!/op_bad_auth/.test(denyError)) { console.error('FAIL: agent-only payment was not rejected with op_bad_auth: ' + denyError); process.exit(1); }
 mkdirSync(new URL('../public/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../public/enforcement-proof.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
-console.log('wrote public/enforcement-proof.json');
-if (!/tx_(bad_auth|failed)/.test(denyError)) { console.error('FAIL: agent-only payment was not rejected by the network'); process.exit(1); }
+writeFileSync(new URL('../docs/enforcement-proof.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
+console.log('wrote public/enforcement-proof.json + docs copy');
 console.log('ENFORCEMENT PROOF PASSED');

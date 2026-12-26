@@ -66,13 +66,13 @@ export function evaluateClassifier(cases = GOLDEN_CASES) {
     e.n++; if (trueCand) e.candidate++;
     buckets.set(b, e);
   }
-  const precision = tp + fp ? tp / (tp + fp) : 1;
-  const recall = tp + fn ? tp / (tp + fn) : 1;
+  const precision = tp + fp ? tp / (tp + fp) : (cases.length ? 1 : 0);
+  const recall = tp + fn ? tp / (tp + fn) : (cases.length ? 1 : 0);
   const f1 = precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
   return {
     cases: cases.length, tp, fp, fn, tn,
     precision: +precision.toFixed(4), recall: +recall.toFixed(4), f1: +f1.toFixed(4),
-    exactLabelAccuracy: +(exact / cases.length).toFixed(4),
+    exactLabelAccuracy: cases.length ? +(exact / cases.length).toFixed(4) : 0,
     calibration: [...buckets.values()].sort((a, b) => a.bucket.localeCompare(b.bucket))
       .map((e) => ({ ...e, candidateRate: +(e.candidate / e.n).toFixed(3) })),
     failures,

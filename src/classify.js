@@ -28,11 +28,32 @@ export const KNOWN_STABLE_ISSUERS = {
     'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
   ],
 };
+// Issuer verification is network-specific: the testnet USDC issuer
+// account on mainnet (or vice versa) is a different, unverified issuer
+// and its "USDC" must not read as issuer-verified there.
+export const KNOWN_STABLE_ISSUERS_BY_NETWORK = {
+  mainnet: { USDC: ['GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'] },
+  testnet: { USDC: ['GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'] },
+};
 const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD'];
-const code = (c) => (c || '').toUpperCase();
+const code = (c) => (typeof c === 'string' ? c : '').toUpperCase();
 const isStableCode = (c) => STABLE_CODES.includes(code(c));
-const isKnownStable = (c, issuer) =>
-  (KNOWN_STABLE_ISSUERS[code(c)] || []).includes(issuer || '');
+const isKnownStable = (c, issuer, network = null) => {
+  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  return (table[code(c)] || []).includes(typeof issuer === 'string' ? issuer : '');
+};
+// Strict Horizon decimal: parseFloat('0.05evil') === 0.05 and
+// parseFloat('-5') abs() would mint a positive amount from junk.
+export const parseAmount = (a) => {
+  if (typeof a === 'number') return Number.isFinite(a) && a > 0 ? a : 0;
+  if (typeof a !== 'string' || !/^\d+(\.\d+)?$/.test(a.trim())) return 0;
+  const v = Number(a);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+};
+const safeOp = (op) => (op && typeof op === 'object' && !Array.isArray(op) ? op : {});
+const safeChanges = (op) => (Array.isArray(op.asset_balance_changes)
+  ? op.asset_balance_changes.filter((c) => c && typeof c === 'object') : []);
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 function assetParts(asset) {
@@ -40,19 +61,20 @@ function assetParts(asset) {
   return { code: c, issuer };
 }
 
-export function extractParties(op) {
-  const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
-  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
+export function extractParties(opIn, network = null) {
+  const op = safeOp(opIn);
+  const changes = safeChanges(op);
+  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
   let payer = null; let payee = null; let amount = null;
   for (const c of known) {
-    const amt = Math.abs(parseFloat(c.amount || '0'));
+    const amt = parseAmount(c.amount);
     if (!Number.isFinite(amt) || amt <= 0) continue;
     if (c.from && ACCOUNT_RE.test(c.from) && (!amount || amt > amount)) {
       payer = c.from; amount = amt;
     }
   }
   for (const c of known) {
-    const amt = Math.abs(parseFloat(c.amount || '0'));
+    const amt = parseAmount(c.amount);
     if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
       && amount !== null && Math.abs(amt - amount) < 1e-9) {
       payee = c.to; break;
@@ -61,9 +83,12 @@ export function extractParties(op) {
   if (!payee) {
     let best = null;
     for (const c of known) {
-      const amt = Math.abs(parseFloat(c.amount || '0'));
+      const amt = parseAmount(c.amount);
+      // With no identified payer, a credit back to the tx source is
+      // change/refund, not a payee.
       if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
-        && Number.isFinite(amt) && (!best || amt > best.amt)) best = { to: c.to, amt };
+        && (payer !== null || c.to !== op.source_account)
+        && amt > 0 && (!best || amt > best.amt)) best = { to: c.to, amt };
     }
     if (best) payee = best.to;
   }
@@ -74,18 +99,20 @@ export function extractParties(op) {
   return { payer, payee, amount };
 }
 
-export function classifyOp(op) {
+export function classifyOp(opIn, network = null) {
+  const op = safeOp(opIn);
+  if (typeof op.type !== 'string') op.type = 'unknown';
   const reasons = [];
   const counterevidence = [];
-  const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
-  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer));
+  const changes = safeChanges(op);
+  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
   const codeOnlyChanges = changes.filter(
-    (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer),
+    (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer, network),
   );
   const classicKnown = [];
   const classicCodeOnly = [];
   const pushClassic = (c, issuer, amount) => {
-    if (isKnownStable(c, issuer)) classicKnown.push(amount);
+    if (isKnownStable(c, issuer, network)) classicKnown.push(amount);
     else if (isStableCode(c)) classicCodeOnly.push(amount);
   };
   if (op.type === 'payment') pushClassic(op.asset_code, op.asset_issuer, op.amount);
@@ -98,12 +125,12 @@ export function classifyOp(op) {
     pushClassic(a.code, a.issuer, op.amount);
   }
   const knownAmounts = [...knownChanges.map((c) => c.amount), ...classicKnown]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter((a) => Number.isFinite(a) && a > 0);
+    .map(parseAmount).filter((a) => a > 0);
   const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
-    .map((a) => Math.abs(parseFloat(a || '0'))).filter((a) => Number.isFinite(a) && a > 0);
+    .map(parseAmount).filter((a) => a > 0);
   const amt = knownAmounts.length ? Math.max(...knownAmounts)
     : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
-  const { payer, payee } = extractParties(op);
+  const { payer, payee } = extractParties(op, network);
   const source = ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null;
   const done = (label, score, evidenceTier) => ({
     score, maxScore: 10, label, evidenceTier,
@@ -174,14 +201,16 @@ export function classifyOp(op) {
   return done('POSSIBLE_AGENT_PAYMENT', Math.min(6, score), 'POSSIBLE');
 }
 
-export function aggregate(ops) {
-  const byType = {}; const byLabel = {}; const byTier = {};
+export function aggregate(opsIn, network = null) {
+  const ops = Array.isArray(opsIn) ? opsIn.filter((o) => o && typeof o === 'object') : [];
+  const byType = Object.create(null); const byLabel = Object.create(null); const byTier = Object.create(null);
   let candidate = 0; let possible = 0;
   const candidateAmounts = [];
   const payers = new Set(); const payees = new Set();
   for (const op of ops) {
-    byType[op.type] = (byType[op.type] || 0) + 1;
-    const c = classifyOp(op);
+    const t = typeof op.type === 'string' ? op.type.slice(0, 48) : 'unknown';
+    byType[t] = (byType[t] || 0) + 1;
+    const c = classifyOp(op, network);
     byLabel[c.label] = (byLabel[c.label] || 0) + 1;
     byTier[c.evidenceTier] = (byTier[c.evidenceTier] || 0) + 1;
     if (c.label === 'CANDIDATE_AGENT_PAYMENT') {

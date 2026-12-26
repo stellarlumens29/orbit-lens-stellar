@@ -5,6 +5,9 @@
 //    settlement proof is read from proof.json.
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// hrefs from JSON/state/imports: https only (javascript:/data: never).
+const safeHref = (u) => (/^https:\/\//.test(String(u || '')) ? esc(u) : '#');
+const numOr = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 const money = (n) => {
   const v = Number(n || 0);
   if (!Number.isFinite(v) || v === 0) return '$0.00';
@@ -30,8 +33,14 @@ const CATALOG = [
 ];
 function evaluate(policy, spentToday, req) {
   const reasons = [];
-  if (!policy.allowlist.includes(req.host)) reasons.push('host not allowlisted');
-  if (policy.blockedCategories.includes(req.category)) reasons.push('category blocked');
+  if (!Number.isFinite(req?.amountUsdc) || req.amountUsdc <= 0
+    || !Number.isFinite(spentToday) || spentToday < 0
+    || ![policy?.dailyCapUsdc, policy?.perCallCapUsdc, policy?.approvalAboveUsdc]
+      .every((v) => Number.isFinite(v) && v >= 0)) {
+    return { decision: 'DENY', reasons: ['invalid amount or policy (fail closed)'] };
+  }
+  if (!(policy.allowlist || []).includes(req.host)) reasons.push('host not allowlisted');
+  if ((policy.blockedCategories || []).includes(req.category)) reasons.push('category blocked');
   if (req.amountUsdc > policy.perCallCapUsdc) reasons.push('per-call cap exceeded');
   if (spentToday + req.amountUsdc > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
   if (reasons.length) return { decision: 'DENY', reasons };
@@ -39,7 +48,10 @@ function evaluate(policy, spentToday, req) {
   return { decision: 'ALLOW', reasons: ['within policy'] };
 }
 async function receiptHash(r) {
-  const canonical = JSON.stringify(r, Object.keys(r).sort());
+  const canon = (v) => v === null || typeof v !== 'object' ? JSON.stringify(v)
+    : Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+    : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  const canonical = canon(r);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
@@ -60,19 +72,24 @@ const tierClass = (t) => t === 'VERIFIED_PROTOCOL_SHAPE' ? 'verified'
 const CATALOG_TIERS = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE']);
 function evidenceBadge(r) {
   const t = tierOf(r);
-  const main = Number.isFinite(r.evidenceScore) ? r.evidenceScore + '/100' : r.score + '/10';
-  const sub = TIER_LABEL[t] + (Number.isFinite(r.evidenceScore) ? ' evidence' : ' triage');
-  const pct = Number.isFinite(r.evidenceScore) ? r.evidenceScore : r.score * 10;
+  const evScore = Number.isFinite(r.evidenceScore)
+    ? Math.min(100, Math.max(0, Math.round(r.evidenceScore))) : null;
+  const triage = Math.min(10, Math.max(0, numOr(r.score)));
+  const main = evScore !== null ? evScore + '/100' : triage + '/10';
+  const sub = (TIER_LABEL[t] || 'OTHER') + (evScore !== null ? ' evidence' : ' triage');
+  const pct = evScore !== null ? evScore : triage * 10;
   return `<span class="scoreBadge ${tierClass(t)}"><b>${main}</b><small>${sub}</small>`
     + `<span class="scoreBar"><i style="width:${pct}%"></i></span></span>`;
 }
 function evidenceDetail(r) {
-  const checks = (r.checks || []).map((c) =>
-    `<span class="check ${c.status}" title="${esc(c.detail)}">${c.status === 'pass' ? '✓' : c.status === 'fail' ? '✕' : '?'} ${esc(c.label)}</span>`).join('');
-  const counter = (r.counterevidence || []).map((x) =>
+  const checks = (Array.isArray(r.checks) ? r.checks : []).map((c) => {
+    const st = ['pass', 'fail', 'unknown'].includes(c?.status) ? c.status : 'unknown';
+    return `<span class="check ${st}" title="${esc(c?.detail)}">${st === 'pass' ? '✓' : st === 'fail' ? '✕' : '?'} ${esc(c?.label)}</span>`;
+  }).join('');
+  const counter = (Array.isArray(r.counterevidence) ? r.counterevidence : []).map((x) =>
     `<span class="reason counterReason">✕ ${esc(x)}</span>`).join('');
-  const reasons = (r.reasons || []).map((x) => `<span class="reason">${esc(x)}</span>`).join('');
-  const proto = r.protocol ? `<div class="protoLine">${esc(r.protocol)}${r.function ? ' · function <code>' + esc(r.function) + '</code>' : ''}${r.sponsor ? ' · sponsor <code>' + esc(r.sponsor.slice(0, 10)) + '…</code>' : ''}</div>` : '';
+  const reasons = (Array.isArray(r.reasons) ? r.reasons : []).map((x) => `<span class="reason">${esc(x)}</span>`).join('');
+  const proto = r.protocol ? `<div class="protoLine">${esc(r.protocol)}${r.function ? ' · function <code>' + esc(r.function) + '</code>' : ''}${r.sponsor ? ' · sponsor <code>' + esc(String(r.sponsor).slice(0, 10)) + '…</code>' : ''}</div>` : '';
   return proto + `<div class="reasons">${checks || reasons}${counter}</div>`;
 }
 async function gradeCandidates(rows, ops, horizon, network, limit = 12) {
@@ -85,7 +102,19 @@ async function gradeCandidates(rows, ops, horizon, network, limit = 12) {
       const txRes = await fetch(`${horizon}/transactions/${row.tx}`);
       if (!txRes.ok) return;
       const tx = await txRes.json();
-      const e = classifyEvidence(tx, { network, op: byId.get(String(row.id)) || null });
+      let op = byId.get(String(row.id)) || null;
+      if (!op || !Array.isArray(op.asset_balance_changes)) {
+        // Indexer rows do not retain balance changes: fetch the exact
+        // operation so the balance-leg cross-check actually runs.
+        try {
+          const opRes = await fetch(`${horizon}/transactions/${row.tx}/operations?limit=200`);
+          if (opRes.ok) {
+            const records = (await opRes.json())?._embedded?.records || [];
+            op = records.find((o) => String(o.id) === String(row.id)) || op;
+          }
+        } catch { /* evidence grader fails closed without legs */ }
+      }
+      const e = classifyEvidence(tx, { network, op });
       Object.assign(row, { evidenceTier: e.tier, evidenceScore: e.evidenceScore,
         evidenceStatus: 'graded', protocol: e.protocol, function: e.function,
         contract: e.contract, sponsor: e.sponsor, checks: e.checks,
@@ -110,6 +139,18 @@ async function copyText(text, label) {
   catch { toast('Copy failed — select and copy manually'); }
 }
 window.copyText = copyText;
+// No inline onclick anywhere (CSP script-src 'self'): dynamic buttons
+// carry data-action and are handled here, so imported/state strings
+// can never break out of an inline handler.
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest?.('[data-action]');
+  if (!el) return;
+  const { action, id, ok, copy, label, agentAction } = el.dataset;
+  if (action === 'copy') copyText(copy || '', label || 'Value');
+  else if (action === 'run') run(id);
+  else if (action === 'approve') approve(id, ok === 'true');
+  else if (action === 'agent') window.agentAction?.(id, agentAction);
+});
 const shortTx = (h) => h ? h.slice(0, 10) + '…' + h.slice(-6) : '';
 const fmtTime = (iso) => { try { return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return iso || ''; } };
 
@@ -125,8 +166,8 @@ async function loadProof() {
         <div class="proofCell"><span>Receipt memo</span><b>${esc(p.memo)}</b></div>
       </div>
       <div class="txLine"><code>${esc(p.txHash)}</code>
-        <button class="copyBtn" onclick="copyText('${esc(p.txHash)}','Tx hash')">Copy tx</button>
-        <a class="btn small green" href="${esc(p.explorer)}" target="_blank" rel="noopener">Verify on Horizon testnet ↗</a>
+        <button class="copyBtn" data-action="copy" data-copy="${esc(p.txHash)}" data-label="Tx hash">Copy tx</button>
+        <a class="btn small green" href="${safeHref(p.explorer)}" target="_blank" rel="noopener">Verify on Horizon testnet ↗</a>
       </div>
       <div class="addrGrid">
         <div>Agent wallet<code>${esc(p.agent)}</code></div>
@@ -136,11 +177,11 @@ async function loadProof() {
       <div id="x402Proof"></div>`;
     fetch('x402-proof.json').then((r) => r.json()).then((x) => {
       const el = $('x402Proof'); if (!el || !x.txHash) return;
-      el.innerHTML += `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
+      el.innerHTML += `<p class="hint" style="margin:10px 0 0">x402 exact-scheme proof: paid <b>${esc(x.amountUsdc)} testnet USDC</b> to Stellar's official x402 demo endpoint, facilitator-settled · <a href="${safeHref(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
     }).catch(() => {});
     fetch('facilitator-proof.json').then((r) => r.json()).then((x) => {
       const el = $('x402Proof'); if (!el || !x.txHash) return;
-      el.innerHTML += `<p class="hint" style="margin:10px 0 0">Self-hosted facilitator proof: Orbit Lens verified + settled a <b>${esc(x.amountUsdc)} testnet USDC</b> exact-scheme payment to its own paid endpoint and rejected a forged signature · <a href="${esc(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
+      el.innerHTML += `<p class="hint" style="margin:10px 0 0">Self-hosted facilitator proof: Orbit Lens verified + settled a <b>${esc(x.amountUsdc)} testnet USDC</b> exact-scheme payment to its own paid endpoint and rejected a forged signature · <a href="${safeHref(x.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(x.txHash))} ↗</a></p>`;
     }).catch(() => {});
   } catch {
     $('proof').innerHTML = '<div class="empty">No settlement proof yet. Run <code>npm run settle</code> locally to anchor one.</div>';
@@ -165,7 +206,7 @@ function render() {
     const v = evaluate(s.policy, s.spentToday, c);
     const tag = verdictClass(v.decision);
     const tagWord = v.decision === 'ALLOW' ? 'WILL ALLOW' : v.decision === 'NEEDS_APPROVAL' ? 'NEEDS APPROVAL' : 'WILL DENY';
-    return `<button class="apiCard" onclick="run('${c.id}')" aria-label="Try buying ${esc(c.label)} for ${money(c.amountUsdc)}">
+    return `<button class="apiCard" data-action="run" data-id="${esc(c.id)}" aria-label="Try buying ${esc(c.label)} for ${money(c.amountUsdc)}">
       <span class="verdictTag ${tag}">${tagWord}</span>
       <span class="apiName">${esc(c.label)}</span>
       <span class="apiHost">${esc(c.host)} · ${esc(c.category)}</span>
@@ -179,8 +220,8 @@ function render() {
         <div><strong>${esc(a.api)} · ${money(a.amountUsdc)}</strong>
         <div class="sub">${esc(a.host || '')} · above your ${money(s.policy.approvalAboveUsdc)} approval threshold · receipt ${esc(a.receipt)}</div></div>
         <span class="approveBtns">
-          <button class="btn small green" onclick="approve('${a.id}',true)">✓ Approve</button>
-          <button class="btn small red" onclick="approve('${a.id}',false)">✕ Reject</button>
+          <button class="btn small green" data-action="approve" data-id="${esc(a.id)}" data-ok="true">✓ Approve</button>
+          <button class="btn small red" data-action="approve" data-id="${esc(a.id)}" data-ok="false">✕ Reject</button>
         </span></div>`).join('')
     : '<div class="empty">Nothing waiting. Buys above your approval threshold land here first — try <b>Translate document</b>.</div>';
   $('loopGuard').textContent='cap '+money(s.policy.dailyCapUsdc)+'/day · approval above '+money(s.policy.approvalAboveUsdc);
@@ -190,7 +231,7 @@ function render() {
     ? s.ledger.map((r) => `<div class="ledgerRow">
         <span class="ledgerIcon ${verdictClass(r.decision)}">${verdictIcon(r.decision)}</span>
         <div class="ledgerMain"><strong>${esc(r.api)} · ${money(r.amountUsdc)}</strong>
-          <div class="sub">${esc((r.reasons || []).join(' · '))} · receipt <code>${esc(r.receipt)}</code>${r.txHash ? ` · <a href="${esc(r.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.txHash))} ↗</a>` : ''}${r.settlement ? ` · ${esc(r.settlement)}` : ''}</div></div>
+          <div class="sub">${esc((r.reasons || []).join(' · '))} · receipt <code>${esc(r.receipt)}</code>${r.txHash ? ` · <a href="${safeHref(r.explorer)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.txHash))} ↗</a>` : ''}${r.settlement ? ` · ${esc(r.settlement)}` : ''}</div></div>
         <span class="decisionWord ${verdictClass(r.decision)}">${esc(verdictWord(r.decision))}<small>${esc(fmtTime(r.at))}</small></span>
       </div>`).join('')
     : '<div class="empty">No decisions yet. Run Orbit Guard above and every allow, approval and deny is recorded here with its receipt hash.</div>';
@@ -209,7 +250,7 @@ function showDecision(rec, result) {
     <div class="decisionGrid">
       <div><span>Why</span>${esc((rec.reasons || []).join(' · ') || '—')}</div>
       <div><span>Receipt hash</span><code>${esc(rec.receipt)}</code></div>
-      ${rec.txHash ? `<div><span>Settled tx (testnet)</span><code><a href="${esc(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
+      ${rec.txHash ? `<div><span>Settled tx (testnet)</span><code><a href="${safeHref(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
       ${rec.settlement ? `<div><span>Settlement</span>${esc(rec.settlement)}</div>` : ''}
       ${result ? `<div><span>API result delivered</span>${esc(result)}</div>` : ''}
       ${rec.decision === 'NEEDS_APPROVAL' ? '<div><span>Next step</span>Approve or reject it in <b>Approvals waiting</b> below.</div>' : ''}
@@ -279,6 +320,7 @@ async function approve(id, ok) {
     }
     if (SERVER) {
       const j = await (await fetch('/api/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, ok }) })).json();
+      if (!j.rec) throw new Error(j.error || 'approval failed');
       showDecision(j.rec, j.result);
       toast('Human decision: ' + j.rec.decision);
       await load();
@@ -302,11 +344,17 @@ window.approve = approve;
 
 $('save').onclick = async () => {
   const policy = { dailyCapUsdc: +$('daily').value, perCallCapUsdc: +$('percall').value, approvalAboveUsdc: +$('approval').value };
-  if ([policy.dailyCapUsdc, policy.perCallCapUsdc, policy.approvalAboveUsdc].some((n) => Number.isNaN(n) || n < 0)) {
-    toast('Policy values must be numbers ≥ 0'); return;
+  if ([policy.dailyCapUsdc, policy.perCallCapUsdc, policy.approvalAboveUsdc].some((n) => Number.isNaN(n) || n < 0)
+    || policy.approvalAboveUsdc > policy.perCallCapUsdc
+    || policy.perCallCapUsdc > policy.dailyCapUsdc) {
+    toast('Policy must satisfy 0 ≤ approval ≤ per-call ≤ daily cap'); return;
   }
   try {
-    if (SERVER) await fetch('/api/policy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(policy) });
+    if (SERVER) {
+      const r = await fetch('/api/policy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(policy) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ('policy save failed: HTTP ' + r.status));
+    }
     else state.policy = { ...state.policy, ...policy };
     $('savedNote').textContent = '✓ saved — catalog verdicts updated';
     setTimeout(() => { $('savedNote').textContent = ''; }, 3600);
@@ -351,10 +399,11 @@ async function scan() {
         const j = await (await fetch(url)).json();
         if (!j._embedded) throw new Error('Horizon returned no operations');
         ops = ops.concat(j._embedded.records);
-        url = j._links.next?.href;
+        const next = j._links?.next?.href;
+        url = next && new URL(next).origin === 'https://horizon.stellar.org' ? next : null;
       }
       ops = ops.slice(0, 500);
-      rows = ops.map((op) => ({ id: op.id, at: op.created_at, type: op.type, tx: op.transaction_hash, source: op.source_account, ...classifyOp(op) }));
+      rows = ops.map((op) => ({ id: op.id, at: op.created_at, type: op.type, tx: op.transaction_hash, source: op.source_account, ...classifyOp(op, 'mainnet') }));
       await gradeCandidates(rows, ops, 'https://horizon.stellar.org', 'mainnet', 12);
       summary = { total: ops.length,
         verified: rows.filter((r) => tierOf(r) === 'VERIFIED_PROTOCOL_SHAPE').length,
@@ -384,7 +433,7 @@ async function scan() {
       ? shown.map((r) => `<div class="scanRow">
             ${evidenceBadge(r)}
             <div class="scanMain">
-              <div class="scanTitle">${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}</div>
+              <div class="scanTitle">${esc(String(r.type || 'unknown').replaceAll('_', ' '))}${r.amountUsdc ? ` · <span class="amt">${money(r.amountUsdc)}</span>` : ''}${r.payee ? ' → <code>' + esc(String(r.payee).slice(0, 10)) + '…' + esc(String(r.payee).slice(-6)) + '</code>' : ''}</div>
               ${evidenceDetail(r)}
             </div>
             <div class="scanSide">${esc(fmtTime(r.at))}<br><code>${esc(shortTx(r.tx))}</code><br>
@@ -430,18 +479,21 @@ $('tour').onclick = async () => {
 const IDX_KEY = 'orbit-index-v2';
 const IDX_CAP = 10000; // scored rows; IndexedDB holds far more than localStorage
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
+const MAINNET_USDC_ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
 function extractPayee(op) {
-  if (op.to && ACCOUNT_RE.test(op.to)) return op.to;
+  if ((op.type === 'payment' || String(op.type || '').startsWith('path_payment'))
+    && op.to && ACCOUNT_RE.test(op.to)) return op.to;
   let best = null;
   for (const c of (Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [])) {
     if (!c || !ACCOUNT_RE.test(c.to || '') || c.to === op.source_account) continue;
-    const amt = Math.abs(parseFloat(c.amount || '0'));
-    if (Number.isFinite(amt) && (!best || amt > best.amt)) best = { to: c.to, amt };
+    if (c.asset_code !== 'USDC' || c.asset_issuer !== MAINNET_USDC_ISSUER) continue;
+    const amt = /^\d+(\.\d+)?$/.test(String(c.amount || '')) ? Number(c.amount) : 0;
+    if (amt > 0 && (!best || amt > best.amt)) best = { to: c.to, amt };
   }
   return best ? best.to : null;
 }
 function opToRow(op) {
-  const c = classifyOp(op);
+  const c = classifyOp(op, 'mainnet');
   return { id: String(op.id), pagingToken: String(op.paging_token || op.id),
     tx: String(op.transaction_hash || ''), type: String(op.type || 'unknown'),
     at: String(op.created_at || ''),
@@ -565,9 +617,10 @@ function download(name, text, type) {
 }
 function csvOf(rows) {
   const cols = rows.length ? Object.keys(rows[0]).filter((k) => k !== 'reasons') : ['empty'];
-  const cell = (v) => { let t = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  const cell = (v) => { let t = v == null ? '' : String(v);
+    if (/^\s*[=+\-@|%]/.test(t) || /^[\t\r]/.test(t)) t = "'" + t;
     return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t; };
-  return [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
+  return [cols.map(cell).join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
 }
 
 // IndexedDB persistence (static mode): localStorage caps around 5MB and
@@ -594,11 +647,53 @@ const idbGetIndex = () => idbIndex('readonly', (st) => st.get(IDX_KEY));
 const idbPutIndex = (d) => idbIndex('readwrite', (st) => st.put(d, IDX_KEY));
 function sanitizeLocalIndex(j) {
   if (!j || !Array.isArray(j.rows)) return null;
+  const TIERS = ['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE',
+    'POSSIBLE', 'COUNTEREVIDENCE', 'OTHER'];
+  const acct = (v) => (v == null ? null
+    : typeof v === 'string' && ACCOUNT_RE.test(v) ? v : undefined);
+  const strList = (v, cap, len) => (Array.isArray(v)
+    ? v.filter((x) => typeof x === 'string').slice(0, cap).map((x) => x.slice(0, len)) : []);
+  const cleanRow = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const r = migrateLocalRow({ ...raw });
+    if (!/^\d{1,25}$/.test(r.id || '') || !/^\d{1,25}$/.test(r.pagingToken || '')
+      || !/^[0-9a-f]{64}$/.test(r.tx || '')
+      || !['CANDIDATE_AGENT_PAYMENT', 'POSSIBLE_AGENT_PAYMENT', 'OTHER'].includes(r.label)
+      || typeof r.type !== 'string' || !r.type || r.type.length > 48
+      || typeof r.at !== 'string' || Number.isNaN(Date.parse(r.at))
+      || !Number.isFinite(r.score) || r.score < 0 || r.score > 10
+      || (r.evidenceTier !== undefined && !TIERS.includes(r.evidenceTier))
+      || (r.evidenceScore != null && (!Number.isFinite(r.evidenceScore)
+        || r.evidenceScore < 0 || r.evidenceScore > 100))
+      || (r.amountUsdc != null && (!Number.isFinite(r.amountUsdc)
+        || r.amountUsdc < 0 || r.amountUsdc > 1e9))) return null;
+    const source = acct(r.source); const payer = acct(r.payer);
+    const payee = acct(r.payee); const sponsor = acct(r.sponsor);
+    const contract = acct(r.contract);
+    if ([source, payer, payee, sponsor, contract].includes(undefined)) return null;
+    return { id: r.id, pagingToken: r.pagingToken, tx: r.tx, type: r.type, at: r.at,
+      source, payer, payee, sponsor, contract, score: r.score, label: r.label,
+      evidenceTier: r.evidenceTier || tierOf(r), evidenceScore: r.evidenceScore ?? null,
+      evidenceStatus: ['pending', 'graded', 'error', 'not_applicable'].includes(r.evidenceStatus)
+        ? r.evidenceStatus : 'not_applicable',
+      protocol: typeof r.protocol === 'string' ? r.protocol.slice(0, 160) : null,
+      function: typeof r.function === 'string' ? r.function.slice(0, 64) : null,
+      confidence: typeof r.confidence === 'string' ? r.confidence.slice(0, 32) : null,
+      confidencePct: Number.isFinite(r.confidencePct)
+        ? Math.min(100, Math.max(0, r.confidencePct)) : r.score * 10,
+      amountUsdc: r.amountUsdc ?? null,
+      reasons: strList(r.reasons, 6, 160),
+      counterevidence: strList(r.counterevidence, 6, 200),
+      checks: Array.isArray(r.checks) ? r.checks
+        .filter((c) => c && typeof c.id === 'string'
+          && ['pass', 'fail', 'unknown'].includes(c.status)).slice(0, 16)
+        .map((c) => ({ id: c.id.slice(0, 40), status: c.status,
+          label: String(c.label || '').slice(0, 120),
+          detail: String(c.detail || '').slice(0, 240) })) : [] };
+  };
   const seen = new Set();
-  const rows = j.rows.map(migrateLocalRow).filter((r) => r
-    && /^\d{1,25}$/.test(r.id || '') && /^[0-9a-f]{64}$/.test(r.tx || '')
-    && ['CANDIDATE_AGENT_PAYMENT', 'POSSIBLE_AGENT_PAYMENT', 'OTHER'].includes(r.label)
-    && !seen.has(r.id) && seen.add(r.id)).slice(0, 20000);
+  const rows = j.rows.map(cleanRow)
+    .filter((r) => r && !seen.has(r.id) && seen.add(r.id)).slice(0, 20000);
   return { cursor: /^\d{1,25}$/.test(j.cursor || '') ? j.cursor : null,
     backfillCursor: /^\d{1,25}$/.test(j.backfillCursor || '') ? j.backfillCursor : null,
     seenTotal: Number.isSafeInteger(j.seenTotal) && j.seenTotal >= 0 ? j.seenTotal : rows.length,
@@ -686,8 +781,12 @@ async function idxSyncLocal(direction) {
   d.prunedTotal = (d.prunedTotal || 0) + (beforePrune - d.rows.length);
   d.seenTotal += added;
   if (d.rows.length) {
-    d.cursor = d.rows[0].pagingToken;
-    d.backfillCursor = d.rows[d.rows.length - 1].pagingToken;
+    // Cursors only move outward: pruning must not regress them into
+    // re-fetching (and re-counting) rows that were already pruned.
+    const maxTok = d.rows[0].pagingToken;
+    const minTok = d.rows[d.rows.length - 1].pagingToken;
+    if (!d.cursor || BigInt(maxTok) > BigInt(d.cursor)) d.cursor = maxTok;
+    if (!d.backfillCursor || BigInt(minTok) < BigInt(d.backfillCursor)) d.backfillCursor = minTok;
   }
   const pendingRows = d.rows.filter((r) => r.evidenceStatus === 'pending').slice(0, 12);
   await gradeCandidates(pendingRows, pendingRows.map((r) => ({ id: r.id })),
@@ -749,7 +848,7 @@ function renderHistory(snap) {
     <p class="hint chartLegend"><span class="legendDot likely"></span> candidate-or-better &nbsp;<span class="legendDot possible"></span> possible (classic/path) &nbsp;<span class="legendLine"></span> candidate-or-better volume (right axis) · hover a bar for tier breakdown + median</p>
     <details class="histTable"><summary>History data table</summary>
       <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Candidate+</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Signal</th></tr></thead>
-      <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${b.ops}</td><td>${b.likely}</td><td>${b.possible}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${b.uniquePayers}</td><td>${b.uniquePayees}</td><td>${b.avgConfidencePct ?? '—'}%</td></tr>`).join('')}</tbody></table></div>
+      <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${esc(b.ops)}</td><td>${esc(b.likely)}</td><td>${esc(b.possible)}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${esc(b.uniquePayers)}</td><td>${esc(b.uniquePayees)}</td><td>${esc(b.avgConfidencePct ?? '—')}%</td></tr>`).join('')}</tbody></table></div>
     </details>`;
 }
 function filteredCatalog(snap) {
@@ -763,7 +862,8 @@ function filteredCatalog(snap) {
     payers: (a, b) => b.uniquePayers - a.uniquePayers || b.likely - a.likely,
     confidence: (a, b) => (b.avgConfidencePct || 0) - (a.avgConfidencePct || 0),
     recent: (a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)) };
-  return (snap.catalog || []).filter((c) => c.likely >= min && (!q || c.payee.toUpperCase().includes(q)))
+  return [...(snap.catalog || [])].filter((c) => c && typeof c.payee === 'string'
+    && c.likely >= min && (!q || c.payee.toUpperCase().includes(q)))
     .sort(sorts[sort] || sorts.likely);
 }
 function renderIndexer(snap) {
@@ -776,12 +876,12 @@ function renderIndexer(snap) {
   const lo = $('loopObserve'); if (lo) lo.textContent = Number(st.indexedTotal).toLocaleString() + ' ops indexed · ' + st.catalogSize + ' catalog payees';
   $('idxStats').innerHTML = `<div class="scanSummary">
     <span class="sumChip"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations indexed</span>
-    <span class="sumChip verified"><b>${st.verified ?? 0}</b> verified protocol shape</span>
-    <span class="sumChip strong"><b>${st.strong ?? 0}</b> strong SAC transfers</span>
-    <span class="sumChip candidate"><b>${st.candidate ?? st.likely}</b> candidates</span>
-    <span class="sumChip counter"><b>${st.counterevidence ?? 0}</b> counter-evidence</span>
-    <span class="sumChip possible"><b>${st.possible}</b> possible</span>
-    <span class="sumChip"><b>${st.catalogSize}</b> catalog payees</span>
+    <span class="sumChip verified"><b>${esc(st.verified ?? 0)}</b> verified protocol shape</span>
+    <span class="sumChip strong"><b>${esc(st.strong ?? 0)}</b> strong SAC transfers</span>
+    <span class="sumChip candidate"><b>${esc(st.candidate ?? st.likely)}</b> candidates</span>
+    <span class="sumChip counter"><b>${esc(st.counterevidence ?? 0)}</b> counter-evidence</span>
+    <span class="sumChip possible"><b>${esc(st.possible)}</b> possible</span>
+    <span class="sumChip"><b>${esc(st.catalogSize)}</b> catalog payees</span>
     <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> candidate-or-better volume</span>
     ${st.medianLikelyUsdc != null ? `<span class="sumChip"><b>${money(st.medianLikelyUsdc)}</b> median candidate+ payment</span>` : ''}
     ${st.p95LikelyUsdc != null ? `<span class="sumChip"><b>${money(st.p95LikelyUsdc)}</b> p95 candidate+</span>` : ''}
@@ -796,15 +896,15 @@ function renderIndexer(snap) {
     <div class="idxCard">
       <span class="idxPayee">${esc(c.payee)}</span>
       <div class="idxPrice">${c.medianUsdc != null ? money(c.medianUsdc) : '—'} <small>median payment</small></div>
-      <div class="confBar" role="img" aria-label="Average evidence score ${c.avgConfidencePct ?? Math.round(c.avgScore * 10)} of 100"><i style="width:${c.avgConfidencePct ?? Math.round(c.avgScore * 10)}%"></i></div>
-      <div class="idxMeta"><b>${c.verified ?? 0}</b> verified · <b>${c.strong ?? 0}</b> strong · <b>${c.candidate ?? c.likely}</b> candidate · ${money(c.volumeUsdc)} volume<br>
-      ${c.uniquePayers} unique payer${c.uniquePayers === 1 ? '' : 's'}${c.uniqueSponsors ? ' · ' + c.uniqueSponsors + ' sponsor' + (c.uniqueSponsors === 1 ? '' : 's') : ''} · best tier ${esc(TIER_LABEL[c.bestTier] || 'CANDIDATE')} · avg evidence ${c.avgEvidenceScore ?? 'pending'}${c.avgEvidenceScore != null ? '/100' : ''}<br>
+      <div class="confBar" role="img" aria-label="Average evidence score ${esc(Math.min(100, Math.max(0, numOr(c.avgConfidencePct ?? numOr(c.avgScore) * 10))))} of 100"><i style="width:${Math.min(100, Math.max(0, numOr(c.avgConfidencePct ?? numOr(c.avgScore) * 10)))}%"></i></div>
+      <div class="idxMeta"><b>${esc(c.verified ?? 0)}</b> verified · <b>${esc(c.strong ?? 0)}</b> strong · <b>${esc(c.candidate ?? c.likely)}</b> candidate · ${money(c.volumeUsdc)} volume<br>
+      ${esc(c.uniquePayers)} unique payer${c.uniquePayers === 1 ? '' : 's'}${c.uniqueSponsors ? ' · ' + c.uniqueSponsors + ' sponsor' + (c.uniqueSponsors === 1 ? '' : 's') : ''} · best tier ${esc(TIER_LABEL[c.bestTier] || 'CANDIDATE')} · avg evidence ${esc(c.avgEvidenceScore ?? 'pending')}${c.avgEvidenceScore != null ? '/100' : ''}<br>
       ${c.minUsdc != null ? `range ${money(c.minUsdc)} – ${money(c.maxUsdc)}<br>` : ''}
       first ${esc(fmtTime(c.firstSeen))} · last ${esc(fmtTime(c.lastSeen))}</div>
       <span class="idxLinks">
         <a href="https://stellar.expert/explorer/public/tx/${esc(c.sampleTx)}" target="_blank" rel="noopener">verify sample tx ↗</a>
         <a href="https://stellar.expert/explorer/public/account/${esc(c.payee)}" target="_blank" rel="noopener">payee account ↗</a>
-        <button class="copyBtn" type="button" onclick="copyText('${esc(c.payee)}','Payee')">Copy payee</button>
+        <button class="copyBtn" type="button" data-action="copy" data-copy="${esc(c.payee)}" data-label="Payee">Copy payee</button>
       </span>
     </div>`).join('')
     : '<div class="empty">No catalog payees match — clear the search, lower min payments, sync again or backfill older history.</div>';
@@ -815,8 +915,8 @@ function renderIndexer(snap) {
   $('idxRecent').innerHTML = recent.length ? recent.slice(0, 10).map((r) => `
     <div class="idxRecentRow">
       ${evidenceBadge(r)}
-      <span class="grow"><b>${esc(r.type.replaceAll('_', ' '))}${r.amountUsdc ? ' · ' + money(r.amountUsdc) : ''}</b>
-      ${r.payee ? ' → <code>' + esc(r.payee.slice(0, 10)) + '…' + esc(r.payee.slice(-6)) + '</code>' : ''}
+      <span class="grow"><b>${esc(String(r.type || 'unknown').replaceAll('_', ' '))}${r.amountUsdc ? ' · ' + money(r.amountUsdc) : ''}</b>
+      ${r.payee ? ' → <code>' + esc(String(r.payee).slice(0, 10)) + '…' + esc(String(r.payee).slice(-6)) + '</code>' : ''}
       ${evidenceDetail(r)}</span>
       <span>${esc(fmtTime(r.at))}<br><a href="https://stellar.expert/explorer/public/tx/${esc(r.tx)}" target="_blank" rel="noopener">tx ${esc(shortTx(r.tx))} ↗</a></span>
     </div>`).join('')
@@ -865,6 +965,7 @@ if ($('expIndex')) $('expIndex').onclick = async () => {
 if ($('impIndexFile')) $('impIndexFile').onchange = async (ev) => {
   const f = ev.target.files?.[0]; if (!f || SERVER) return;
   try {
+    if (f.size > 25 * 1024 * 1024) throw new Error('index file too large (25MB cap)');
     const clean = sanitizeLocalIndex(JSON.parse(await f.text()));
     if (!clean) throw new Error('not an Orbit Lens index export');
     const cur = await idxLoadLocal();
@@ -873,7 +974,12 @@ if ($('impIndexFile')) $('impIndexFile').onchange = async (ev) => {
     for (const r of clean.rows) if (!known.has(r.id)) { cur.rows.push(r); known.add(r.id); added++; }
     cur.rows.sort((a, b) => (BigInt(b.pagingToken || b.id) > BigInt(a.pagingToken || a.id) ? 1 : -1));
     cur.seenTotal += added;
-    if (cur.rows.length) { cur.cursor = cur.rows[0].pagingToken; cur.backfillCursor = cur.rows[cur.rows.length - 1].pagingToken; }
+    if (cur.rows.length) {
+      const maxTok = cur.rows[0].pagingToken;
+      const minTok = cur.rows[cur.rows.length - 1].pagingToken;
+      if (!cur.cursor || BigInt(maxTok) > BigInt(cur.cursor)) cur.cursor = maxTok;
+      if (!cur.backfillCursor || BigInt(minTok) < BigInt(cur.backfillCursor)) cur.backfillCursor = minTok;
+    }
     cur.storage = await idxSaveLocal(cur);
     renderIndexer(idxSnapshotLocal(cur));
     toast('Index imported · +' + added + ' rows merged (deduped by operation id)');
@@ -929,8 +1035,42 @@ const DEFAULT_AGENTS = [
 ];
 let agents = null;
 function localAgents() {
-  try { const j = JSON.parse(localStorage.getItem('orbit-agents-v1') || 'null');
-    if (Array.isArray(j) && j.length) return j; } catch {}
+  // localStorage is same-origin shared (GitHub Pages user site): a
+  // poisoned entry must not inject markup or widen caps. Whitelist +
+  // range-check every field, drop anything malformed.
+  try {
+    const j = JSON.parse(localStorage.getItem('orbit-agents-v1') || 'null');
+    if (Array.isArray(j) && j.length) {
+      const clean = j.slice(0, 50).map((a) => {
+        if (!a || typeof a !== 'object') return null;
+        if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(a.id || '')) return null;
+        const cap = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0
+          && Number(v) <= 1e6 && typeof v !== 'boolean' && v !== null ? Number(v) : null);
+        const caps = ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc',
+          'hourlyCapUsdc', 'weeklyCapUsdc'].map((k) => cap(a[k]));
+        if (caps.includes(null)) return null;
+        const hosts = (v) => (Array.isArray(v)
+          ? v.filter((x) => typeof x === 'string' && x.length <= 253).slice(0, 200) : []);
+        return { id: a.id,
+          name: typeof a.name === 'string' ? a.name.slice(0, 60) : a.id,
+          wallet: typeof a.wallet === 'string' && ACCOUNT_RE.test(a.wallet) ? a.wallet : null,
+          status: ['active', 'paused', 'killed'].includes(a.status) ? a.status : 'paused',
+          dailyCapUsdc: caps[0], perCallCapUsdc: caps[1], approvalAboveUsdc: caps[2],
+          hourlyCapUsdc: caps[3], weeklyCapUsdc: caps[4],
+          maxCallsPerHour: Math.min(1e6, Math.max(0, Math.floor(numOr(a.maxCallsPerHour)))),
+          maxCallsPerDay: Math.min(1e6, Math.max(0, Math.floor(numOr(a.maxCallsPerDay)))),
+          allowlist: hosts(a.allowlist), denylist: hosts(a.denylist),
+          blockedCategories: hosts(a.blockedCategories),
+          activeHoursUtc: Array.isArray(a.activeHoursUtc) && a.activeHoursUtc.length === 2
+            && a.activeHoursUtc.every((x) => Number.isInteger(x) && x >= 0 && x <= 23)
+            ? a.activeHoursUtc : null,
+          expiresAt: typeof a.expiresAt === 'string' && !Number.isNaN(Date.parse(a.expiresAt))
+            ? a.expiresAt : null,
+          minEvidenceScore: Math.min(100, Math.max(0, numOr(a.minEvidenceScore))) };
+      }).filter(Boolean);
+      if (clean.length) return clean;
+    }
+  } catch {}
   return structuredClone(DEFAULT_AGENTS);
 }
 function saveLocalAgents() { try { localStorage.setItem('orbit-agents-v1', JSON.stringify(agents)); } catch {} }
@@ -938,11 +1078,15 @@ function usageLocal(agentId) {
   const t = Date.now(); const day = new Date().toISOString().slice(0,10);
   const u = { spentHour:0, spentToday:0, spentWeek:0, callsHour:0, callsToday:0 };
   for (const x of (state?.ledger || [])) {
+    if (agentId && x.agentId && x.agentId !== agentId) continue;
     if (x.decision !== 'ALLOW' && x.decision !== 'APPROVED') continue;
     const at = Date.parse(x.at || ''); if (Number.isNaN(at)) continue;
-    if (at > t - 3600e3) { u.spentHour += x.amountUsdc; u.callsHour++; }
-    if (String(x.at).slice(0,10) === day) { u.spentToday += x.amountUsdc; u.callsToday++; }
-    if (at > t - 7*24*3600e3) u.spentWeek += x.amountUsdc;
+    const amt = Number(x.amountUsdc);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    const notFuture = at <= t + 5 * 60e3;
+    if (notFuture && at > t - 3600e3) { u.spentHour += amt; u.callsHour++; }
+    if (String(x.at).slice(0,10) === day) { u.spentToday += amt; u.callsToday++; }
+    if (notFuture && at > t - 7*24*3600e3) u.spentWeek += amt;
   }
   return u;
 }
@@ -952,17 +1096,26 @@ function evaluateAgentLocal(a, usage, req) {
   if (a.status === 'killed') reasons.push('kill switch engaged');
   else if (a.status === 'paused') reasons.push('agent paused');
   const host = String(req.host || '').toLowerCase();
+  if (a.expiresAt && Date.now() > Date.parse(a.expiresAt)) reasons.push('agent policy expired');
+  if (a.activeHoursUtc) {
+    const [sh, eh] = a.activeHoursUtc; const h = new Date().getUTCHours();
+    const inside = sh <= eh ? (h >= sh && h <= eh) : (h >= sh || h <= eh);
+    if (!inside) reasons.push(`outside active hours ${sh}:00-${eh}:59 UTC`);
+  }
   if ((a.denylist||[]).includes(host)) reasons.push('host denylisted');
-  if (a.allowlist?.length && !a.allowlist.includes(host)) reasons.push('host not allowlisted');
+  if (a.allowlist !== null && !(a.allowlist||[]).includes(host)) reasons.push('host not allowlisted');
   if ((a.blockedCategories||[]).includes(String(req.category||'data').toLowerCase())) reasons.push('category blocked');
+  // Cap 0 = deny-all, same as server (never unlimited).
   if (amount > a.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  if (a.hourlyCapUsdc > 0 && usage.spentHour + amount > a.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
-  if (a.dailyCapUsdc > 0 && usage.spentToday + amount > a.dailyCapUsdc) reasons.push('daily cap exceeded');
-  if (a.weeklyCapUsdc > 0 && usage.spentWeek + amount > a.weeklyCapUsdc) reasons.push('weekly cap exceeded');
-  if (a.maxCallsPerHour > 0 && usage.callsHour + 1 > a.maxCallsPerHour) reasons.push('hourly call limit exceeded');
-  if (a.maxCallsPerDay > 0 && usage.callsToday + 1 > a.maxCallsPerDay) reasons.push('daily call limit exceeded');
-  if (a.minEvidenceScore > 0 && Number.isFinite(req.evidenceScore) && req.evidenceScore < a.minEvidenceScore)
-    reasons.push(`merchant evidence ${req.evidenceScore}/100 below floor ${a.minEvidenceScore}`);
+  if (usage.spentHour + amount > a.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
+  if (usage.spentToday + amount > a.dailyCapUsdc) reasons.push('daily cap exceeded');
+  if (usage.spentWeek + amount > a.weeklyCapUsdc) reasons.push('weekly cap exceeded');
+  if (usage.callsHour + 1 > a.maxCallsPerHour) reasons.push('hourly call limit exceeded');
+  if (usage.callsToday + 1 > a.maxCallsPerDay) reasons.push('daily call limit exceeded');
+  if (a.minEvidenceScore > 0) {
+    if (!Number.isFinite(req.evidenceScore)) reasons.push(`merchant evidence missing, floor ${a.minEvidenceScore} required (fail closed)`);
+    else if (req.evidenceScore < a.minEvidenceScore) reasons.push(`merchant evidence ${req.evidenceScore}/100 below floor ${a.minEvidenceScore}`);
+  }
   if (reasons.length) return { decision:'DENY', reasons };
   if (amount > a.approvalAboveUsdc) return { decision:'NEEDS_APPROVAL', reasons:['above approval threshold'] };
   return { decision:'ALLOW', reasons:['within policy'] };
@@ -972,16 +1125,16 @@ function renderAgents() {
   grid.innerHTML = agents.map((a) => {
     const u = a.usage || usageLocal(a.id);
     return `<div class="agentCard">
-      <span class="statusPill ${esc(a.status)}">${esc(a.status.toUpperCase())}</span>
+      <span class="statusPill ${esc(a.status)}">${esc(String(a.status || 'paused').toUpperCase())}</span>
       <h3>${esc(a.name)}</h3>
-      <div class="agentMeta"><code>${esc(a.id)}</code>${a.wallet ? ' · wallet <code>' + esc(a.wallet.slice(0,8)) + '…</code>' : ' · no wallet linked (watch-only)'}<br>
+      <div class="agentMeta"><code>${esc(a.id)}</code>${a.wallet ? ' · wallet <code>' + esc(String(a.wallet).slice(0,8)) + '…</code>' : ' · no wallet linked (watch-only)'}<br>
       caps ${money(a.perCallCapUsdc)}/call · ${money(a.hourlyCapUsdc)}/hour · ${money(a.dailyCapUsdc)}/day · ${money(a.weeklyCapUsdc)}/week<br>
-      approval above ${money(a.approvalAboveUsdc)} · ${a.maxCallsPerHour} calls/hour max${a.minEvidenceScore ? ' · evidence floor ' + a.minEvidenceScore + '/100' : ''}<br>
+      approval above ${money(a.approvalAboveUsdc)} · ${esc(a.maxCallsPerHour)} calls/hour max${a.minEvidenceScore ? ' · evidence floor ' + esc(a.minEvidenceScore) + '/100' : ''}<br>
       spent today ${money(u.spentToday)} · this hour ${money(u.spentHour)} · ${u.callsToday} calls today<br>
-      allowlist ${(a.allowlist||[]).map(esc).join(' · ') || 'any host'}</div>
+      allowlist ${(a.allowlist||[]).map(esc).join(' · ') || 'none (deny-all)'}</div>
       <div class="agentBtns">
-        ${a.status !== 'active' ? `<button class="btn small green" type="button" onclick="agentAction('${a.id}','resume')">Resume</button>` : `<button class="btn small ghost" type="button" onclick="agentAction('${a.id}','pause')">Pause</button>`}
-        ${a.status !== 'killed' ? `<button class="btn small danger" type="button" onclick="agentAction('${a.id}','kill')">Kill switch</button>` : ''}
+        ${a.status !== 'active' ? `<button class="btn small green" type="button" data-action="agent" data-id="${esc(a.id)}" data-agent-action="resume">Resume</button>` : `<button class="btn small ghost" type="button" data-action="agent" data-id="${esc(a.id)}" data-agent-action="pause">Pause</button>`}
+        ${a.status !== 'killed' ? `<button class="btn small danger" type="button" data-action="agent" data-id="${esc(a.id)}" data-agent-action="kill">Kill switch</button>` : ''}
       </div></div>`;
   }).join('');
   const sel = $('evalAgent');
@@ -1040,7 +1193,7 @@ if ($('backtestBtn')) $('backtestBtn').onclick = async () => {
       const ledger = []; j = { total: rows.length, allow:0, needsApproval:0, deny:0, allowedVolumeUsdc:0, blockedVolumeUsdc:0, denyReasons:{} };
       for (const r of rows) {
         const saved = state.ledger; state.ledger = ledger;
-        const v = evaluateAgentLocal({ ...a, allowlist:[], denylist:[] }, usageLocal(a.id),
+        const v = evaluateAgentLocal({ ...a, allowlist:null, denylist:[], status:'active', activeHoursUtc:null, expiresAt:null }, usageLocal(a.id),
           { amountUsdc:r.amountUsdc, evidenceScore:r.evidenceScore });
         state.ledger = saved;
         if (v.decision === 'ALLOW') { j.allow++; j.allowedVolumeUsdc += r.amountUsdc; ledger.push({ at:r.at, amountUsdc:r.amountUsdc, decision:'ALLOW' }); }
@@ -1049,8 +1202,8 @@ if ($('backtestBtn')) $('backtestBtn').onclick = async () => {
           for (const reason of v.reasons) j.denyReasons[reason] = (j.denyReasons[reason]||0)+1; }
       }
     }
-    $('evalOut').innerHTML = `<b>Backtest ${esc(a.name)}</b> on ${j.total} indexed payments: `
-      + `${j.allow} allow (${money(j.allowedVolumeUsdc)}) · ${j.needsApproval} approval · ${j.deny} deny (${money(j.blockedVolumeUsdc)} blocked)`
+    $('evalOut').innerHTML = `<b>Backtest ${esc(a.name)}</b> on ${esc(j.total)} indexed payments: `
+      + `${esc(j.allow)} allow (${money(j.allowedVolumeUsdc)}) · ${esc(j.needsApproval)} approval · ${esc(j.deny)} deny (${money(j.blockedVolumeUsdc)} blocked)`
       + (Object.keys(j.denyReasons||{}).length ? '<br>deny reasons: ' + Object.entries(j.denyReasons).map(([k,v]) => esc(k) + ' ×' + v).join(' · ') : '');
   } catch (e) { $('evalOut').innerHTML = `<div class="errorBox">${esc(e.message || e)}</div>`; }
 };
@@ -1083,7 +1236,10 @@ if ($('walletBtn')) $('walletBtn').onclick = async () => {
       if (topShare > 0.8 && outs.length >= 3) { score += 25; factors.push(`counterparty concentration ${(topShare*100).toFixed(0)}%`); }
       const lastHour = outs.filter((p) => Date.parse(p.at) > Date.now() - 3600e3).length;
       if (lastHour >= 8) { score += 12; factors.push(lastHour + ' outgoing payments in the last hour'); }
-      if (!(acct.balances||[]).some((b) => b.asset_code === 'USDC' && Number(b.balance) > 0)) { score += 5; factors.push('no funded USDC trustline yet'); }
+      const usdcIssuer = net === 'testnet'
+        ? 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5' : MAINNET_USDC_ISSUER;
+      if (!(acct.balances||[]).some((b) => b.asset_code === 'USDC'
+        && b.asset_issuer === usdcIssuer && Number(b.balance) > 0)) { score += 5; factors.push('no issuer-verified USDC balance yet'); }
       if (!outs.length) factors.push('no outgoing payments in the sampled window');
       j = { address:addr, network:net, sequence:acct.sequence,
         balances:(acct.balances||[]).map((b) => ({ asset:b.asset_code || 'XLM', balance:Number(b.balance) })),
@@ -1092,10 +1248,10 @@ if ($('walletBtn')) $('walletBtn').onclick = async () => {
         explorer: net === 'testnet' ? 'https://horizon-testnet.stellar.org/accounts/' + addr : 'https://stellar.expert/explorer/public/account/' + addr };
     }
     const chips = j.balances.map((b) => `<span class="balanceChip">${esc(b.balance.toLocaleString(undefined,{maximumFractionDigits:4}))} ${esc(b.asset)}</span>`).join('');
-    out.innerHTML = `<b>Watch-only · ${esc(j.network)}</b> · sequence ${esc(j.sequence)} · <a href="${esc(j.explorer)}" target="_blank" rel="noopener">explorer ↗</a>
+    out.innerHTML = `<b>Watch-only · ${esc(j.network)}</b> · sequence ${esc(j.sequence)} · <a href="${safeHref(j.explorer)}" target="_blank" rel="noopener">explorer ↗</a>
       <div class="balanceChips">${chips || '<span class="balanceChip">no balances</span>'}</div>
-      <div style="margin-top:12px"><b>Activity risk ${j.risk.score}/100 (${esc(j.risk.level)})</b>
-      <div class="riskBar"><i style="width:${j.risk.score}%"></i></div>
+      <div style="margin-top:12px"><b>Activity risk ${esc(Math.min(100, Math.max(0, numOr(j.risk.score))))}/100 (${esc(j.risk.level)})</b>
+      <div class="riskBar"><i style="width:${Math.min(100, Math.max(0, numOr(j.risk.score)))}%"></i></div>
       ${j.risk.factors.map((f) => '· ' + esc(f)).join('<br>')}
       <br>sampled ${j.risk.sampledOut} outgoing · ${j.risk.uniqueDestinations} unique destinations</div>
       ${j.backtest ? `<div style="margin-top:10px"><b>Policy backtest</b> (${esc(j.backtest.agentId)}): ${j.backtest.allow} allow · ${j.backtest.needsApproval} approval · ${j.backtest.deny} deny on ${j.backtest.rows} USDC payments out</div>` : ''}
@@ -1110,7 +1266,10 @@ if ($('routeBtn')) $('routeBtn').onclick = async () => {
     let j;
     if (SERVER) { j = await (await fetch('/api/route?' + new URLSearchParams(q))).json(); if (j.error) throw new Error(j.error); }
     else {
+      if (!Object.hasOwn(CHAIN_RE, q.from) || !Object.hasOwn(CHAIN_RE, q.to)) throw new Error('unknown chain');
       if (q.from === q.to) throw new Error('from and to must differ');
+      const amt = Number(q.amountUsdc);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > 1e6) throw new Error('amountUsdc must be 0..1000000');
       const valid = q.destination ? CHAIN_RE[q.to].test(q.destination) : null;
       j = { rail:'Circle CCTP (burn-and-mint)', destinationValid:valid,
         steps:[`Confirm ${q.amountUsdc} USDC on ${q.from}`, `Burn via CCTP with mint recipient on ${q.to}`, 'Wait for Circle attestation', `Mint native USDC on ${q.to} and verify balance`, 'Record burn + mint hashes as an Orbit receipt'],
@@ -1155,7 +1314,7 @@ async function passkeyRegister() {
     challenge, rp: { name: 'Orbit Lens' },
     user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'orbit-operator', displayName: 'Orbit operator' },
     pubKeyCredParams: [{ type:'public-key', alg:-7 }, { type:'public-key', alg:-257 }],
-    authenticatorSelection: { userVerification:'preferred' }, timeout: 60000 } });
+    authenticatorSelection: { userVerification:'required' }, timeout: 60000 } });
   const id = btoa(String.fromCharCode(...new Uint8Array(cred.rawId)));
   localStorage.setItem('orbit-passkey-id', id);
   return id;
@@ -1166,7 +1325,7 @@ async function passkeyVerify() {
     const assertion = await navigator.credentials.get({ publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       allowCredentials: [{ type:'public-key', id: raw }],
-      userVerification:'preferred', timeout: 60000 } });
+      userVerification:'required', timeout: 60000 } });
     return Boolean(assertion);
   } catch { return false; }
 }
@@ -1186,11 +1345,11 @@ load().then(() => { scan(); loadIndexer(); loadRpc(); loadControl(); });
     const r = await fetch('/api/analytics');
     if (!r.ok) throw new Error('no api');
     const a = await r.json();
-    el.innerHTML = '<p>Scored rows <b>' + a.generatedFrom.scored + '</b> · volume <b>$' + a.volumeUsdc +
-      '</b> · payee concentration HHI <b>' + a.concentration.hhi + '</b> (' + a.concentration.interpretation +
-      ') · top-5 share <b>' + a.concentration.top5SharePct + '%</b> · repeat payer→payee edges <b>' +
-      a.graph.repeatEdgeSharePct + '%</b> · median <b>$' + a.amountDistributionUsdc.median + '</b></p>' +
-      '<p class="dim">' + a.honestScope + '</p>';
+    el.innerHTML = '<p>Scored rows <b>' + esc(a.generatedFrom?.scored) + '</b> · volume <b>$' + esc(a.volumeUsdc) +
+      '</b> · payee concentration HHI <b>' + esc(a.concentration?.hhi) + '</b> (' + esc(a.concentration?.interpretation) +
+      ') · top-5 share <b>' + esc(a.concentration?.top5SharePct) + '%</b> · repeat payer→payee edges <b>' +
+      esc(a.graph?.repeatEdgeSharePct) + '%</b> · median <b>$' + esc(a.amountDistributionUsdc?.median) + '</b></p>' +
+      '<p class="dim">' + esc(a.honestScope) + '</p>';
   } catch {
     el.innerHTML = '<p class="dim">Static demo: analytics run live in the node server (<code>npm start</code> then <code>/api/analytics</code>). Indexer proof: 200k+ mainnet operations, 169 payees — see indexer-proof.json.</p>';
   }

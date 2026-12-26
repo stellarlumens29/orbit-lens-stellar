@@ -19,6 +19,7 @@ async function submit(tx) {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ tx: xdr }),
+    signal: AbortSignal.timeout(30000),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(`horizon ${r.status}: ${JSON.stringify(j).slice(0, 500)}`);
@@ -72,5 +73,7 @@ proof.merchant = keys.merchant.publicKey;
 proof.agentUsdc = agentUsdc;
 proof.merchantUsdc = usdcBalance(await balances(keys.merchant.publicKey));
 proof.at = new Date().toISOString();
-fs.writeFileSync(path.join(root, 'public', 'usdc-proof.json'), JSON.stringify(proof, null, 2));
+for (const dir of ['public', 'docs']) {
+  fs.writeFileSync(path.join(root, dir, 'usdc-proof.json'), JSON.stringify(proof, null, 2));
+}
 console.log(JSON.stringify(proof, null, 2));

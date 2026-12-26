@@ -85,6 +85,21 @@ export function strKeyEncode(versionByte, payload) {
 }
 const accountKey = (raw32) => strKeyEncode(48, raw32); // G
 const contractKey = (raw32) => strKeyEncode(16, raw32); // C
+// Raw ed25519 payload of a G strkey as hex, to bind an auth-entry
+// signature's public_key to the payer account (length alone proves
+// nothing). Returns null on any malformed input.
+export function strKeyRawHex(strkey) {
+  if (typeof strkey !== 'string' || strkey.length !== 56) return null;
+  let bits = 0; let value = 0; const bytes = [];
+  for (const ch of strkey) {
+    const idx = B32.indexOf(ch);
+    if (idx < 0) return null;
+    value = (value << 5) | idx; bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  if (bytes.length !== 35) return null;
+  return bytes.slice(1, 33).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 // ---- bounded XDR reader ----
 class Xdr {
@@ -371,10 +386,11 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     };
   }
 
-  const successful = tx?.successful !== false;
+  // Strict: a record missing `successful` is unknown, not a pass.
+  const successful = tx?.successful === true;
   check('successful', 'transaction succeeded on-chain', successful ? 'pass' : 'fail',
-    successful ? 'ledger ' + (tx?.ledger ?? '?') : 'failed transactions settle nothing');
-  if (!successful) counter.push('transaction failed');
+    successful ? 'ledger ' + (tx?.ledger ?? '?') : 'failed/unconfirmed transactions settle nothing');
+  if (!successful) counter.push('transaction not confirmed successful');
 
   const horizonOpCount = Number(tx?.operation_count);
   const single = decoded.operationCount === 1 && decoded.operations.length === 1
@@ -396,7 +412,8 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     if (!invoke) counter.push('host function is not a contract invocation');
   }
 
-  const knownSac = invoke ? (KNOWN_SAC_CONTRACTS[network] || {})[invoke.contract] : null;
+  const sacTable = Object.hasOwn(KNOWN_SAC_CONTRACTS, network) ? KNOWN_SAC_CONTRACTS[network] : {};
+  const knownSac = invoke ? sacTable[invoke.contract] || null : null;
   check('known_sac', 'known stablecoin SAC contract', knownSac ? 'pass' : 'unknown',
     knownSac ? knownSac.asset + ' SAC ' + invoke.contract.slice(0, 8) + '…'
       : 'contract ' + (invoke?.contract?.slice(0, 8) || '?') + '… is not a registry-verified SAC');
@@ -435,14 +452,16 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
 
   // Authorization: the payer must have authorized exactly this call.
   const auth = operation?.auth || [];
-  const payerAuth = auth.find((a) => a.credentials.type !== 'source_account'
-    && a.credentials.address === payer);
-  const sourceAuth = auth.find((a) => a.credentials.type === 'source_account');
-  const rootMatches = (entry) => entry
+  const rootMatchesEntry = (entry) => entry
     && entry.rootInvocation.contract === invoke?.contract
     && entry.rootInvocation.function === 'transfer'
     && sameArgs(entry.rootInvocation.args, invoke?.args)
     && entry.rootInvocation.subInvocations.length === 0;
+  const payerAuths = auth.filter((a) => a.credentials.type !== 'source_account'
+    && a.credentials.address === payer);
+  const payerAuth = payerAuths.find((a) => rootMatchesEntry(a)) || payerAuths[0] || null;
+  const sourceAuth = auth.find((a) => a.credentials.type === 'source_account');
+  const rootMatches = rootMatchesEntry;
   let authMode = 'none';
   if (payerAuth && rootMatches(payerAuth)) authMode = 'payer_signed_auth_entry';
   else if (sourceAuth && rootMatches(sourceAuth) && decoded.source === payer) authMode = 'payer_is_tx_source';
@@ -464,12 +483,18 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     check('auth_expiry', 'auth entry expiry is short-lived',
       expiryOk === null ? 'unknown' : expiryOk ? 'pass' : 'fail',
       'expires ledger ' + exp + (Number.isFinite(ledger) ? ', settled ledger ' + ledger : ''));
-    check('auth_signature', 'auth entry carries a signature',
-      payerAuth.credentials.signature?.present ? 'pass' : 'fail',
-      payerAuth.credentials.signature?.present
-        ? (payerAuth.credentials.signature.signers || 1) + ' signer(s) on the auth entry'
-        : 'signature missing or malformed');
-    if (!payerAuth.credentials.signature?.present) counter.push('auth entry signature missing');
+    if (expiryOk === false) counter.push('auth entry expiry is not short-lived');
+    const sig = payerAuth.credentials.signature;
+    const payerRaw = strKeyRawHex(payer);
+    const sigBound = Boolean(sig?.present && sig.publicKeyHex && payerRaw
+      && String(sig.publicKeyHex).toLowerCase() === payerRaw);
+    check('auth_signature', 'auth entry carries a payer-bound signature',
+      sigBound ? 'pass' : 'fail',
+      sigBound
+        ? (sig.signers || 1) + ' signer(s), public_key matches the payer account'
+        : 'signature missing, malformed, or public_key does not match payer');
+    if (!sigBound) counter.push('auth entry signature missing or not payer-bound');
+    payerAuth._sigBound = sigBound;
   }
 
   // Sponsorship pattern separates facilitator/server-sponsored
@@ -489,13 +514,28 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   // caller has it: the ledger must show the same debit/credit pair.
   let balanceMatch = null;
   const changes = Array.isArray(op?.asset_balance_changes) ? op.asset_balance_changes : null;
+  if (op && !changes && knownSac && payer && payee) {
+    // Caller supplied an operation row with no balance changes: that is
+    // a failed cross-check, not a skipped one.
+    balanceMatch = false;
+    check('balance_match', 'Horizon balance changes match the call', 'fail',
+      'operation row carries no asset_balance_changes');
+    counter.push('balance changes do not match the transfer call');
+  }
   if (changes && knownSac && payer && payee && amountUsdc !== null) {
-    const legs = changes.filter((c) => c.asset_code === knownSac.asset
+    const legs = changes.filter((c) => c && c.asset_code === knownSac.asset
       && c.asset_issuer === knownSac.issuer);
-    const debit = legs.find((c) => c.from === payer
-      && Math.abs(Math.abs(parseFloat(c.amount)) - amountUsdc) < 1e-9);
-    const credit = legs.find((c) => c.to === payee
-      && Math.abs(Math.abs(parseFloat(c.amount)) - amountUsdc) < 1e-9);
+    // Exact decimal -> base units (float compare loses precision on
+    // large amounts and parseFloat accepts trailing junk).
+    const toBase = (a) => {
+      if (typeof a !== 'string' || !/^\d+(\.\d{1,7})?$/.test(a.trim())) return null;
+      const [whole, frac = ''] = a.trim().split('.');
+      return BigInt(whole) * 10n ** BigInt(knownSac.decimals)
+        + BigInt(frac.padEnd(knownSac.decimals, '0') || '0');
+    };
+    const wantBase = BigInt(amountBase);
+    const debit = legs.find((c) => c.from === payer && toBase(c.amount) === wantBase);
+    const credit = legs.find((c) => c.to === payee && toBase(c.amount) === wantBase);
     balanceMatch = Boolean(debit && credit);
     check('balance_match', 'Horizon balance changes match the call',
       balanceMatch ? 'pass' : 'fail',
@@ -506,7 +546,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
 
   const hardShape = successful && single && isTransfer && payer !== payee
     && amountBase !== null && BigInt(amountBase) > 0n && authMode !== 'none'
-    && balanceMatch !== false;
+    && balanceMatch !== false && expiryOk !== false;
   // A payer-submitted transfer into a contract is a deposit/funding
   // shape, not an account payee receiving an agent payment. Only a
   // payer-signed, sponsored settlement may keep a contract payee, and
@@ -519,7 +559,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   let tier; let protocol;
   if (hardShape && knownSac && payerIsAccount && payeeIsAccount
     && authMode === 'payer_signed_auth_entry'
-    && payerAuth.credentials.signature?.present && sponsored) {
+    && payerAuth._sigBound && sponsored) {
     tier = 'VERIFIED_PROTOCOL_SHAPE';
     protocol = 'x402 exact / MPP sponsored-charge shape (facilitator or server sponsored)';
   } else if (hardShape && knownSac && !contractPartyWeak) {
@@ -555,9 +595,12 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   return {
     tier, evidenceScore, protocol, authMode, sponsored,
     payer, payee, amountBaseUnits: amountBase, amountUsdc,
-    contract: invoke?.contract || null, function: invoke?.function || null,
+    contract: invoke?.contract || null,
+    function: invoke?.function ? String(invoke.function).slice(0, 64) : null,
     sponsor: sponsored ? feePayer : null,
     txSource: decoded.source, feePayer, envelopeType: decoded.envelopeType,
-    memo: decoded.memo, checks, counterevidence: counter, decoded,
+    memo: decoded.memo?.type === 'text'
+      ? { type: 'text', value: String(decoded.memo.value || '').slice(0, 128) } : decoded.memo,
+    checks, counterevidence: counter, decoded,
   };
 }

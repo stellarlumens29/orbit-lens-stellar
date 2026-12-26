@@ -21,13 +21,23 @@ console.log('merchant', keys.merchant.publicKey);
 console.log('facilitator', keys.facilitator.publicKey);
 
 const server = spawn('node', ['server.mjs'], {
-  cwd: root, env: { ...process.env, PORT: String(PORT) }, stdio: 'pipe',
+  cwd: root,
+  // Isolated: loopback, no inherited token, in-memory state/index,
+  // no background indexer hammering Horizon during the selftest.
+  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ORBIT_TOKEN: '',
+    ORBIT_INDEXER: 'off', ORBIT_STATE_FILE: 'none', ORBIT_INDEX_FILE: 'none' },
+  stdio: 'pipe',
 });
+let serverExited = false;
+server.on('exit', () => { serverExited = true; });
 try {
+  let up = false;
   for (let i = 0; i < 50; i++) {
-    try { const r = await fetch(BASE + '/api/state'); if (r.ok) break; } catch {}
+    if (serverExited) throw new Error('selftest server exited early (port ' + PORT + ' in use?)');
+    try { const r = await fetch(BASE + '/api/state'); if (r.ok) { up = true; break; } } catch {}
     await new Promise((r) => setTimeout(r, 200));
   }
+  if (!up) throw new Error('selftest server did not come up');
   // 1. No payment -> 402 + terms
   const pre = await fetch(BASE + '/api/paid/weather');
   console.log('no-payment status', pre.status);
@@ -48,6 +58,10 @@ try {
   const signer = createEd25519Signer(keys.agent.secret, TESTNET.network);
   const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
     schemes: [{ network: 'stellar:*', client: new ExactStellarScheme(signer) }],
+    policies: [(_version, reqs) => reqs.filter((r) => r.scheme === 'exact'
+      && r.network === TESTNET.network && r.asset === TESTNET.usdcContract
+      && r.payTo === keys.merchant.publicKey
+      && /^\d+$/.test(String(r.amount)) && BigInt(r.amount) <= 500000n)],
   });
   const res = await fetchWithPayment(BASE + '/api/paid/weather');
   const body = await res.json();
@@ -73,7 +87,9 @@ try {
     settlement,
     at: new Date().toISOString(),
   };
-  fs.writeFileSync(path.join(root, 'public', 'facilitator-proof.json'), JSON.stringify(proof, null, 2));
+  for (const dir of ['public', 'docs']) {
+    fs.writeFileSync(path.join(root, dir, 'facilitator-proof.json'), JSON.stringify(proof, null, 2));
+  }
   console.log(JSON.stringify(proof, null, 2));
 } finally {
   server.kill();

@@ -29,7 +29,8 @@ export const DEFAULT_AGENTS = [
     activeHoursUtc: [0, 23], expiresAt: null, minEvidenceScore: 60 },
 ];
 
-const num = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+const num = (v, lo, hi) => v !== null && v !== '' && typeof v !== 'boolean'
+  && typeof v !== 'object' && Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
 
 // Validate + normalise one agent (create or full replace). Fail-closed:
 // any inconsistent cap ordering is rejected, never silently widened.
@@ -37,20 +38,24 @@ export function validateAgent(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'agent must be an object' };
   const FIELDS = ['id','name','wallet','status','dailyCapUsdc','perCallCapUsdc','approvalAboveUsdc','hourlyCapUsdc','weeklyCapUsdc','maxCallsPerHour','maxCallsPerDay','allowlist','denylist','blockedCategories','activeHoursUtc','expiresAt','minEvidenceScore'];
   const a = {}; for (const k of FIELDS) if (k in input) a[k] = input[k]; // whitelist: unknown/secret-like fields never persisted
-  if (!ID_RE.test(String(a.id || ''))) return { error: 'id must be lowercase slug (a-z, 0-9, -, max 40)' };
+  if (typeof a.id !== 'string' || !ID_RE.test(a.id)) return { error: 'id must be lowercase slug (a-z, 0-9, -, max 40)' };
+  if (a.name !== undefined && typeof a.name !== 'string') return { error: 'name must be a string' };
   a.name = String(a.name || a.id).trim().slice(0, 60);
   if (!a.name) return { error: 'name required' };
-  if (a.wallet != null && a.wallet !== '' && !STELLAR_ACCOUNT_RE.test(String(a.wallet))) {
+  if (a.wallet != null && a.wallet !== '' && (typeof a.wallet !== 'string' || !STELLAR_ACCOUNT_RE.test(a.wallet))) {
     return { error: 'wallet must be a Stellar G… public key or null (watch-only, never a secret)' };
   }
   a.wallet = a.wallet || null;
-  a.status = AGENT_STATUSES.includes(a.status) ? a.status : 'active';
+  // An unrecognised status must never silently become 'active': a typo'd
+  // pause/kill that re-activates the agent is a fail-open.
+  if (a.status === undefined) a.status = 'active';
+  else if (!AGENT_STATUSES.includes(a.status)) return { error: 'status must be active, paused or killed' };
   for (const k of ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc', 'hourlyCapUsdc', 'weeklyCapUsdc']) {
     if (!num(a[k], 0, 1_000_000)) return { error: `${k} must be a finite number 0..1000000` };
     a[k] = Number(a[k]);
   }
   for (const k of ['maxCallsPerHour', 'maxCallsPerDay']) {
-    if (!Number.isInteger(Number(a[k])) || Number(a[k]) < 0 || Number(a[k]) > 1_000_000) {
+    if (!num(a[k], 0, 1_000_000) || !Number.isInteger(Number(a[k]))) {
       return { error: `${k} must be an integer 0..1000000` };
     }
     a[k] = Number(a[k]);
@@ -76,7 +81,7 @@ export function validateAgent(input) {
       return { error: 'activeHoursUtc must be [startHour, endHour] 0..23 or null' };
     }
   } else a.activeHoursUtc = null;
-  if (a.expiresAt != null && Number.isNaN(Date.parse(a.expiresAt))) return { error: 'expiresAt must be ISO date or null' };
+  if (a.expiresAt != null && (typeof a.expiresAt !== 'string' || Number.isNaN(Date.parse(a.expiresAt)))) return { error: 'expiresAt must be ISO date or null' };
   a.expiresAt = a.expiresAt || null;
   if (!num(a.minEvidenceScore ?? 0, 0, 100)) return { error: 'minEvidenceScore must be 0..100' };
   a.minEvidenceScore = Number(a.minEvidenceScore ?? 0);
@@ -88,6 +93,16 @@ export function validateAgent(input) {
 // usage = { spentHour, spentToday, spentWeek, callsHour, callsToday }
 export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
   const reasons = [];
+  const capsOk = agent && ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc',
+    'hourlyCapUsdc', 'weeklyCapUsdc', 'maxCallsPerHour', 'maxCallsPerDay']
+    .every((k) => num(agent[k], 0, 1_000_000));
+  if (!capsOk) return { decision: 'DENY', reasons: ['invalid agent policy (fail closed)'] };
+  for (const k of ['spentHour', 'spentToday', 'spentWeek', 'callsHour', 'callsToday']) {
+    const v = usage?.[k];
+    if (v !== undefined && (!Number.isFinite(Number(v)) || Number(v) < 0)) {
+      return { decision: 'DENY', reasons: ['invalid usage figure (fail closed)'] };
+    }
+  }
   const amount = Number(req.amountUsdc);
   if (!Number.isFinite(amount) || amount <= 0) return { decision: 'DENY', reasons: ['invalid amount'] };
   if (agent.status === 'killed') reasons.push('kill switch engaged');
@@ -100,10 +115,13 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
   }
   const host = String(req.host || '').toLowerCase();
   if (agent.denylist?.includes(host)) reasons.push('host denylisted');
-  if (agent.allowlist?.length && !agent.allowlist.includes(host)) reasons.push('host not allowlisted');
+  // Empty allowlist = deny-all (same rule as src/policy.js). Only an
+  // explicit null (backtest replay, where rows have payees not hosts)
+  // skips the host check.
+  if (agent.allowlist !== null && !(agent.allowlist || []).includes(host)) reasons.push('host not allowlisted');
   if (agent.blockedCategories?.includes(String(req.category || '').toLowerCase())) reasons.push('category blocked');
   if (amount > agent.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  const u = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  const u = (v) => (v === undefined ? 0 : Number(v));
   if (u(usage.spentHour) + amount > agent.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
   if (u(usage.spentToday) + amount > agent.dailyCapUsdc) reasons.push('daily cap exceeded');
   if (u(usage.spentWeek) + amount > agent.weeklyCapUsdc) reasons.push('weekly cap exceeded');
@@ -128,10 +146,15 @@ export function usageFromLedger(ledger, agentId, now = new Date()) {
     if (agentId && x.agentId && x.agentId !== agentId) continue;
     if (x.decision !== 'ALLOW' && x.decision !== 'APPROVED') continue;
     const at = Date.parse(x.at || ''); if (Number.isNaN(at)) continue;
-    const micro = Math.round((Number(x.amountUsdc) || 0) * 1e6);
-    if (at > t - 3600e3) { u.spentHour += micro; u.callsHour++; }
+    const amt = Number(x.amountUsdc);
+    if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) continue;
+    const micro = Math.round(amt * 1e6);
+    // Future-dated rows (beyond clock skew) must not occupy the rolling
+    // hour/week windows forever.
+    const notFuture = at <= t + 5 * 60e3;
+    if (notFuture && at > t - 3600e3) { u.spentHour += micro; u.callsHour++; }
     if (String(x.at).slice(0, 10) === day) { u.spentToday += micro; u.callsToday++; }
-    if (at > t - 7 * 24 * 3600e3) u.spentWeek += micro;
+    if (notFuture && at > t - 7 * 24 * 3600e3) u.spentWeek += micro;
   }
   for (const k of ['spentHour', 'spentToday', 'spentWeek']) u[k] = u[k] / 1e6;
   return u;
@@ -152,7 +175,7 @@ export function backtest(agent, rows) {
     const usage = usageFromLedger(ledger, agent.id, at);
     // Backtest rows are on-chain payees, not demo hosts: allowlist is about
     // API hosts, so replay checks caps/velocity/evidence, labelled as such.
-    const v = evaluateAgent({ ...agent, status: 'active', allowlist: [], denylist: [], activeHoursUtc: null, expiresAt: null },
+    const v = evaluateAgent({ ...agent, status: 'active', allowlist: null, denylist: [], activeHoursUtc: null, expiresAt: null },
       usage, { amountUsdc: Number(r.amountUsdc), category: r.category || 'data',
         evidenceScore: Number.isFinite(r.evidenceScore) ? r.evidenceScore : undefined }, at);
     const micro = Math.round(Number(r.amountUsdc) * 1e6);
@@ -164,14 +187,19 @@ export function backtest(agent, rows) {
       for (const reason of v.reasons) out.denyReasons[reason] = (out.denyReasons[reason] || 0) + 1; }
   }
   for (const k of ['allowedVolumeUsdc', 'blockedVolumeUsdc', 'approvalVolumeUsdc']) out[k] = out[k] / 1e6;
-  out.note = 'Replay checks caps, velocity and evidence floor against real indexed payments; host allowlist is not replayed (on-chain rows have payees, not API hosts). Approvals are counted as approved.';
+  out.note = 'Replay checks caps, velocity and evidence floor against real indexed payments; host allowlist, status, active hours and expiry are not replayed (on-chain rows have payees, not API hosts). Approvals are counted as approved.';
   return out;
 }
 
 // Watch-only wallet risk from Horizon activity rows (payments out).
 // Transparent factors, score is a triage signal — not a credit score.
-export function walletRisk(payments, balances = []) {
-  const outs = (payments || []).filter((p) => p && p.direction === 'out' && Number(p.amount) > 0);
+const USDC_ISSUERS = {
+  mainnet: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+  testnet: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+};
+export function walletRisk(payments, balances = [], network = null) {
+  const outs = (payments || []).filter((p) => p && p.direction === 'out'
+    && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0);
   const factors = [];
   let score = 0;
   const totalOut = outs.reduce((a, p) => a + Number(p.amount), 0);
@@ -190,7 +218,11 @@ export function walletRisk(payments, balances = []) {
   if (median > 0 && max > median * 50) { score += 20; factors.push(`largest payment ${max} is >50x the median ${median} (outlier)`); }
   const uniqueDest = byDest.size;
   if (outs.length >= 10 && uniqueDest / outs.length > 0.9) { score += 15; factors.push('almost every payment goes to a brand-new destination'); }
-  const hasUsdc = (balances || []).some((b) => b.asset_code === 'USDC' && Number(b.balance) > 0);
+  // Issuer-verified only: anyone can issue a worthless asset coded USDC.
+  const issuers = network && USDC_ISSUERS[network] ? [USDC_ISSUERS[network]]
+    : Object.values(USDC_ISSUERS);
+  const hasUsdc = (balances || []).some((b) => b.asset_code === 'USDC'
+    && issuers.includes(b.asset_issuer) && Number(b.balance) > 0);
   if (!hasUsdc) { score += 5; factors.push('no USDC balance/trustline funded — x402 exact cannot settle from this wallet yet'); }
   if (!outs.length) factors.push('no outgoing payments in the sampled window');
   score = Math.min(100, score);
@@ -210,12 +242,16 @@ export const CHAINS = {
   solana: { label: 'Solana', cctp: true, re: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/, hint: 'base58 32-44 chars' },
 };
 export function planRoute({ from = 'stellar', to = 'base', amountUsdc, destination } = {}) {
-  const f = CHAINS[from]; const t = CHAINS[to];
+  const f = Object.hasOwn(CHAINS, from) ? CHAINS[from] : null;
+  const t = Object.hasOwn(CHAINS, to) ? CHAINS[to] : null;
   if (!f || !t) return { error: 'unknown chain; supported: ' + Object.keys(CHAINS).join(', ') };
   if (from === to) return { error: 'from and to must differ' };
+  if (amountUsdc === null || amountUsdc === '' || typeof amountUsdc === 'boolean') {
+    return { error: 'amountUsdc must be 0..1000000' };
+  }
   const amt = Number(amountUsdc);
   if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) return { error: 'amountUsdc must be 0..1000000' };
-  const dest = String(destination || '').trim();
+  const dest = String(destination || '').trim().slice(0, 128);
   const destValid = dest ? t.re.test(dest) : null;
   return {
     from, to, amountUsdc: amt, asset: 'USDC', rail: 'Circle CCTP (burn-and-mint)',
@@ -239,7 +275,9 @@ export function planRoute({ from = 'stellar', to = 'base', amountUsdc, destinati
 // Alert payloads: exactly what a Telegram bot / webhook would receive.
 // No bot token is ever collected or stored by Orbit Lens.
 export function alertPayload(event = {}, channel = 'telegram') {
-  const decision = String(event.decision || 'DENY').toUpperCase();
+  if (!event || typeof event !== 'object') event = {};
+  if (!Array.isArray(event.reasons)) event = { ...event, reasons: [] };
+  const decision = String(event.decision || 'DENY').toUpperCase().slice(0, 32);
   const line = `Orbit Lens ${decision}: ${event.api || 'agent payment'} ${event.amountUsdc ?? ''} USDC`
     + `${event.agentId ? ' · agent ' + event.agentId : ''}`
     + `${event.reasons?.length ? ' · ' + event.reasons.join(', ') : ''}`
@@ -266,7 +304,7 @@ export async function guardBeforePay({ host, category, amountUsdc, evidenceScore
   const r = await fetch(ORBIT + '/api/control/evaluate', {
     method: 'POST', headers: { 'content-type': 'application/json',
       ...(process.env.ORBIT_TOKEN ? { authorization: 'Bearer ' + process.env.ORBIT_TOKEN } : {}) },
-    body: JSON.stringify({ agentId: '${agent.id}', host, category, amountUsdc, evidenceScore }),
+    body: JSON.stringify({ agentId: '${agent.id}', host, category, amountUsdc, evidenceScore, reserve: true }),
   });
   if (!r.ok) throw new Error('Orbit Guard unreachable — refusing to pay (fail closed)');
   const v = await r.json();

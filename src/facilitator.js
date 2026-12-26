@@ -39,11 +39,28 @@ async function getScheme() {
   return schemePromise;
 }
 
+function jsonDepth(v, cap = 32) {
+  // Iterative depth check: a deeply nested payload must be rejected
+  // before the recursive fingerprint walks it (stack exhaustion).
+  const stack = [[v, 0]];
+  while (stack.length) {
+    const [cur, d] = stack.pop();
+    if (d > cap) return d;
+    if (cur && typeof cur === 'object') {
+      for (const child of Object.values(cur)) stack.push([child, d + 1]);
+    }
+  }
+  return cap;
+}
+const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
 export function decodePaymentSignature(header) {
   if (!header || typeof header !== 'string' || header.length > 65536) return null;
   try {
     const payload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
-    if (!payload || payload.x402Version !== 2 || !payload.accepted || !payload.payload) return null;
+    if (!isPlainObj(payload) || payload.x402Version !== 2
+      || !isPlainObj(payload.accepted) || !isPlainObj(payload.payload)) return null;
+    if (jsonDepth(payload) > 32) return null;
     return payload;
   } catch { return null; }
 }
@@ -72,12 +89,18 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
   const a = payload.accepted;
   if (a.scheme !== requirements.scheme || a.network !== requirements.network
     || String(a.amount) !== String(requirements.amount)
-    || a.asset !== requirements.asset || a.payTo !== requirements.payTo) {
+    || a.asset !== requirements.asset || a.payTo !== requirements.payTo
+    || ('maxTimeoutSeconds' in a && a.maxTimeoutSeconds !== requirements.maxTimeoutSeconds)
+    || (isPlainObj(a.extra) && 'areFeesSponsored' in a.extra
+      && a.extra.areFeesSponsored !== requirements.extra?.areFeesSponsored)) {
     return { ok: false, error: 'payment terms do not match issued requirements' };
   }
   const fingerprint = paymentFingerprint(payload);
   const hasReplay = opts.hasReplay || ((fp) => seenPayloads.has(fp));
-  const markReplay = opts.markReplay || ((fp) => { seenPayloads.add(fp); });
+  const markReplay = opts.markReplay || ((fp) => {
+    seenPayloads.add(fp);
+    if (seenPayloads.size > 10000) seenPayloads.delete(seenPayloads.values().next().value);
+  });
   const queue = opts.queue || defaultQueue;
 
   // Serialised: replay-check -> verify -> mark -> settle is atomic per
@@ -90,9 +113,14 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     const ctx = await (opts.getScheme || getScheme)();
     if (!ctx) return { ok: false, error: 'facilitator not configured (no local testnet key)' };
 
-    const verified = await ctx.scheme.verify(payload, requirements);
-    if (!verified.isValid) {
-      return { ok: false, error: 'facilitator verify failed: ' + (verified.invalidReason || 'invalid payment') };
+    let verified;
+    try {
+      verified = await ctx.scheme.verify(payload, requirements);
+    } catch (e) {
+      return { ok: false, error: 'facilitator verify failed: ' + String(e.message || e).slice(0, 160) };
+    }
+    if (!verified?.isValid) {
+      return { ok: false, error: 'facilitator verify failed: ' + (verified?.invalidReason || 'invalid payment') };
     }
     // Burn the payload (persisted by the injected guard) BEFORE settling:
     // a crash or a settle failure must never make it reusable, because the
@@ -103,9 +131,16 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     } catch (e) {
       return { ok: false, error: 'replay guard persistence failed, refusing to settle: ' + String(e.message || e).slice(0, 120) };
     }
-    const settled = await ctx.scheme.settle(payload, requirements);
-    if (!settled.success) {
-      return { ok: false, error: 'facilitator settle failed: ' + (settled.errorReason || 'unknown') };
+    let settled;
+    try {
+      settled = await ctx.scheme.settle(payload, requirements);
+    } catch (e) {
+      // Payload already burned above: a settle that threw may still
+      // have landed, so it must never become reusable.
+      return { ok: false, error: 'facilitator settle failed: ' + String(e.message || e).slice(0, 160) };
+    }
+    if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
+      return { ok: false, error: 'facilitator settle failed: ' + (settled?.errorReason || 'no transaction hash returned') };
     }
     return {
       ok: true,

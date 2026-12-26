@@ -17,20 +17,33 @@ const MAX_BASE_UNITS = 500_000; // 0.05 USDC hard cap, policy-gate style
 const keys = loadKeys();
 if (!keys) throw new Error('no local testnet key; run npm run settle first');
 
-const pre = await fetch(URL_DEMO);
+const pre = await fetch(URL_DEMO, { signal: AbortSignal.timeout(20000) });
 console.log('preflight status', pre.status);
 const header = pre.headers.get('payment-required');
 if (pre.status !== 402 || !header) throw new Error('demo endpoint did not answer 402 + PAYMENT-REQUIRED');
 const terms = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
 const accept = terms.accepts?.[0];
 console.log('terms', JSON.stringify(accept));
-if (accept.scheme !== 'exact' || accept.network !== TESTNET.network) throw new Error('unexpected scheme/network');
+if (!accept || accept.scheme !== 'exact' || accept.network !== TESTNET.network) throw new Error('unexpected scheme/network');
 if (accept.asset !== TESTNET.usdcContract) throw new Error('unexpected asset contract');
-if (Number(accept.amount) > MAX_BASE_UNITS) throw new Error('amount above policy cap, refusing to pay');
+// Strict integer amount: Number('garbage') is NaN and NaN > cap is
+// false, which would wave an unparseable amount through the cap.
+if (!/^\d+$/.test(String(accept.amount)) || BigInt(accept.amount) <= 0n
+  || BigInt(accept.amount) > BigInt(MAX_BASE_UNITS)) {
+  throw new Error('amount missing/invalid/above policy cap, refusing to pay');
+}
+if (!/^[GC][A-Z2-7]{55}$/.test(String(accept.payTo || ''))) throw new Error('unexpected payTo');
 
 const signer = createEd25519Signer(keys.agent.secret, TESTNET.network);
 const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
   schemes: [{ network: 'stellar:*', client: new ExactStellarScheme(signer) }],
+  // Policy filter on the ACTUAL 402 terms the client is about to pay
+  // (not just the preflight): terms cannot change amount/asset/payTo
+  // between preflight and payment.
+  policies: [(_version, reqs) => reqs.filter((r) => r.scheme === 'exact'
+    && r.network === TESTNET.network && r.asset === TESTNET.usdcContract
+    && r.payTo === accept.payTo
+    && /^\d+$/.test(String(r.amount)) && BigInt(r.amount) <= BigInt(MAX_BASE_UNITS))],
 });
 const res = await fetchWithPayment(URL_DEMO);
 const bodyText = await res.text();
@@ -57,6 +70,8 @@ const proof = {
   settlement,
   at: new Date().toISOString(),
 };
-fs.writeFileSync(path.join(root, 'public', 'x402-proof.json'), JSON.stringify(proof, null, 2));
+for (const dir of ['public', 'docs']) {
+  fs.writeFileSync(path.join(root, dir, 'x402-proof.json'), JSON.stringify(proof, null, 2));
+}
 console.log(JSON.stringify(proof, null, 2));
 if (res.status !== 200) process.exit(1);

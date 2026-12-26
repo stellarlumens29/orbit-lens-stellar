@@ -27,9 +27,13 @@ export function classifyRequest(method, pathname) {
 
 export function requestCost(pathname) {
   if (pathname === '/api/scan') return 10; // up to 5 upstream Horizon pages + evidence grading
-  if (pathname === '/api/evidence') return 3; // tx + operations upstream fetches
+  if (pathname === '/api/evidence' || pathname === '/api/verify'
+    || pathname === '/api/bundle' || pathname === '/api/wallet') return 3; // upstream Horizon fetches
   if (pathname === '/api/rpc/events') return 5; // Soroban RPC cursor walk
   if (pathname === '/api/horizon' || pathname === '/api/account') return 2;
+  if (pathname === '/api/analytics' || pathname === '/api/export'
+    || pathname === '/api/indexer' || pathname === '/api/catalog'
+    || pathname === '/api/backtest') return 2; // full-index derivations
   return 1;
 }
 
@@ -61,7 +65,16 @@ export function createRateLimiter({ limits = DEFAULT_LIMITS, now = Date.now } = 
     if (buckets.size > MAX_BUCKETS) sweep(t);
     const key = `${cls}:${ip}`;
     let b = buckets.get(key);
-    if (!b) { b = { tokens: lim.capacity, updatedAt: t }; buckets.set(key, b); }
+    if (!b) {
+      // Hard memory bound under IP spray: evict oldest buckets (Map
+      // insertion order) when sweeping full buckets was not enough.
+      while (buckets.size >= MAX_BUCKETS) {
+        buckets.delete(buckets.keys().next().value);
+      }
+      b = { tokens: lim.capacity, updatedAt: t }; buckets.set(key, b);
+    } else {
+      buckets.delete(key); buckets.set(key, b); // LRU touch
+    }
     const elapsedSec = Math.max(0, (t - b.updatedAt) / 1000);
     b.tokens = Math.min(lim.capacity, b.tokens + elapsedSec * lim.refillPerSec);
     b.updatedAt = t;

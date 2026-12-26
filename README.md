@@ -52,9 +52,12 @@ currently returns "Transaction not found" for these transactions.
   over-cap `authorize(6_000_000)` rejected `Error(Contract, #6)`
   PerCallCapExceeded; non-allowlisted payee rejected
   `Error(Contract, #5)` PayeeNotAllowlisted — denials record nothing
-  (`spent_today` stayed 1_000_000, `decision_count` 1). Source + 3 unit
+  (`spent_today` stayed 1_000_000, `decision_count` 1). Source + unit
   tests in [`contracts/orbit-guard-policy`](contracts/orbit-guard-policy),
   machine-readable proof: [`public/soroban-proof.json`](public/soroban-proof.json).
+  Honest note: the 26 Dec audit revision of the contract source (approval
+  path records nothing until admin-approved, TTL extension) is not yet
+  redeployed; the deployed contract is the previous revision.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
@@ -216,6 +219,19 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   exact 0.05 USDC leg), and `GET /api/bundle?tx=` joins indexer row,
   catalog entry, verification, retention checkpoint and classifier eval
   into one evidence bundle.
+- **Security audit 26 Dec 2026 #2:** a second full audit (server, UI,
+  indexer, facilitator, Soroban contract, scripts) fixed, with regression
+  tests: CSRF/DNS-rebinding guards (loopback Host check, cross-origin POST
+  rejection, JSON content-type required on state-changing POSTs), CSP with
+  no inline handlers + https-only explorer hrefs (imported/state strings
+  cannot break out), strict boolean approval (`"false"` never approves),
+  spent-today aggregate that ledger eviction cannot reset, network-specific
+  stablecoin issuer verification, evidence grading fails closed on missing
+  success/balance legs, payer-bound auth signature + short-lived expiry
+  enforced for VERIFIED, facilitator settle requires a real tx hash,
+  unknown agentId is 404 (never another agent's caps), SDK reserve path so
+  velocity caps bind, indexer rows whitelist-reconstructed on load, and
+  the Soroban approval path above.
 - **Not yet:** facilitator allowlist learned from observed settlements,
   mainnet settlement (testnet only by design — no real funds, no mainnet
   keys anywhere in this repo).
@@ -240,6 +256,10 @@ curl -X POST localhost:4177/api/agent/run -H "Authorization: Bearer $ORBIT_TOKEN
 No auto-generated token: the dashboard has no token prompt, so a generated
 one would either break local clicks or have to be served to the browser,
 defeating it. Token mode is for API clients / non-loopback exposure.
+Loopback-open is still CSRF/rebinding-guarded: requests must carry a
+loopback `Host`, cross-origin POSTs are rejected, and state-changing
+POSTs require `application/json` (a visited page's simple request can
+never set it).
 
 - **Rate limits** (per-IP token bucket, all `/api/*`, `429` + `Retry-After`):
   reads burst 120 / 120-per-min, POSTs burst 30 / 30-per-min, `/api/paid/*`

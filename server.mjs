@@ -12,15 +12,20 @@ import { verifySettlementTx } from './src/verify.js';
 import { loadKeys, settleReceipt, PROOF_FILE } from './src/settle.js';
 import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/stellar.js';
 import { rpcUsdcEvents } from './src/rpc.js';
-import { resolveAuthConfig, isAuthorized } from './src/auth.js';
+import { resolveAuthConfig, isAuthorized, isLoopbackHost } from './src/auth.js';
 import { createRateLimiter, classifyRequest, requestCost, clientIp } from './src/ratelimit.js';
-import { createStateStore, resolveStateFile } from './src/state.js';
+import { createStateStore, resolveStateFile, recordSpend, spentFloorUsdc } from './src/state.js';
 import { createSerialQueue } from './src/queue.js';
 import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } from './src/indexer.js';
 import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = (process.env.HOST || '127.0.0.1').trim();
+const PORT = process.env.PORT === undefined ? 4177 : Number(process.env.PORT);
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  console.error('[orbit] PORT must be an integer 0..65535');
+  process.exit(1);
+}
 
 // Fail closed before anything listens: a non-loopback bind without
 // ORBIT_TOKEN would expose unauthenticated policy/spend endpoints.
@@ -88,7 +93,9 @@ const spent = () => {
     .filter((x) => (x.decision === 'ALLOW' || x.decision === 'APPROVED')
       && String(x.at || '').slice(0, 10) === today)
     .reduce((a, x) => a + (Number.isFinite(Number(x.amountUsdc)) && Number(x.amountUsdc) > 0 ? Math.round(Number(x.amountUsdc) * 1e6) : 0), 0);
-  return micro / 1e6;
+  // Floor from the persistent per-day aggregate: ledger rows are
+  // capped/evictable, the aggregate is not.
+  return Math.max(micro / 1e6, spentFloorUsdc(state));
 };
 
 function send(res, code, obj, type = 'application/json', extraHeaders = {}) {
@@ -97,16 +104,24 @@ function send(res, code, obj, type = 'application/json', extraHeaders = {}) {
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'self'; script-src 'self'; "
+      + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+      + "connect-src 'self' https://horizon.stellar.org https://horizon-testnet.stellar.org "
+      + "https://soroban-testnet.stellar.org; object-src 'none'; base-uri 'none'; "
+      + "frame-ancestors 'none'; form-action 'self'",
     ...extraHeaders,
   });
   res.end(type === 'application/json' && typeof obj !== 'string' && !Buffer.isBuffer(obj) ? JSON.stringify(obj) : obj);
 }
 async function body(req) {
-  let d = '';
+  const chunks = []; let bytes = 0;
   for await (const c of req) {
-    d += c;
-    if (d.length > 65536) throw new Error('body too large');
+    bytes += c.length;
+    if (bytes > 65536) throw new Error('body too large');
+    chunks.push(c);
   }
+  const d = Buffer.concat(chunks).toString('utf8');
   if (!d) return {};
   const parsed = JSON.parse(d); // throws on malformed JSON -> 400 below
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -149,8 +164,59 @@ const server = http.createServer(async (req, res) => {
 
 const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync', '/api/control/agents', '/api/control/evaluate']);
 
+function hostnameOf(hostHeader) {
+  const h = String(hostHeader || '').trim().toLowerCase();
+  if (h.startsWith('[')) return h.slice(1, h.indexOf(']'));
+  return h.split(':')[0];
+}
+
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
+
+  // DNS-rebinding guard: a loopback bind must only answer requests
+  // addressed to a loopback Host. A rebinding site's Host is its own
+  // domain, so it never reaches the API or the dashboard.
+  if (isLoopbackHost(HOST) && !isLoopbackHost(hostnameOf(req.headers.host))) {
+    return send(res, 403, { error: 'forbidden host' });
+  }
+  // CSRF guard: cross-origin browser POSTs carry an Origin that does
+  // not match Host. Same-origin dashboard fetches match; non-browser
+  // API clients send no Origin and rely on the token/content-type.
+  if (req.method === 'POST') {
+    const origin = req.headers.origin;
+    if (origin) {
+      let originHost = null;
+      try { originHost = new URL(origin).host.toLowerCase(); } catch { /* malformed */ }
+      if (!originHost || originHost !== String(req.headers.host || '').toLowerCase()) {
+        return send(res, 403, { error: 'cross-origin POST forbidden' });
+      }
+    }
+  }
+  // Method routing: state-changing routes are POST-only, everything
+  // else is read-only GET (HEAD for static files). A POST to a read
+  // endpoint must not trigger its upstream work.
+  if (u.pathname.startsWith('/api/')) {
+    if (req.method === 'POST' && !AUTH_POSTS.has(u.pathname)) {
+      return send(res, 405, { error: 'method not allowed' });
+    }
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return send(res, 405, { error: 'method not allowed' });
+    }
+    if (req.method === 'GET' && AUTH_POSTS.has(u.pathname)) {
+      return send(res, 405, { error: 'method not allowed' });
+    }
+    // JSON content-type on state-changing POSTs: a cross-origin
+    // simple request (form/text-plain, no preflight) can never set
+    // it, so loopback-open mode is not CSRF-able from a visited page.
+    if (req.method === 'POST' && AUTH_POSTS.has(u.pathname)) {
+      const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (ct !== 'application/json') {
+        return send(res, 415, { error: 'content-type must be application/json' });
+      }
+    }
+  } else if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return send(res, 405, { error: 'method not allowed' });
+  }
 
   if (u.pathname.startsWith('/api/')) {
     // Rate limit first (all API, stricter buckets for POSTs and the paid
@@ -176,8 +242,10 @@ async function handle(req, res) {
   }
 
   if (u.pathname === '/api/state') {
+    store.prune();
     return send(res, 200, {
-      policy: state.policy, catalog, ledger: state.ledger, approvals: state.approvals,
+      policy: state.policy, catalog, ledger: state.ledger,
+      approvals: state.approvals.map(({ result, ...a }) => a),
       spentToday: +spent().toFixed(2),
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
@@ -328,7 +396,11 @@ async function handle(req, res) {
     return send(res, sim.error ? 400 : 200, sim);
   }
   if (u.pathname === '/api/history') {
-    const bm = Number(u.searchParams.get('bucketMinutes'));
+    const rawBm = u.searchParams.get('bucketMinutes');
+    if (rawBm !== null && ![5, 15, 60, 360, 1440].includes(Number(rawBm))) {
+      return send(res, 400, { error: 'bucketMinutes must be 5, 15, 60, 360 or 1440' });
+    }
+    const bm = Number(rawBm);
     return send(res, 200, { source: 'horizon-indexer', network: indexNetwork,
       generatedAt: new Date().toISOString(), ...indexer.history({ bucketMinutes: bm || null }) });
   }
@@ -417,19 +489,37 @@ async function handle(req, res) {
   }
   if (u.pathname === '/api/control/evaluate' && req.method === 'POST') {
     const b = await body(req);
-    const agent = state.agents.find((x) => x.id === b.agentId) || state.agents[0];
-    if (!agent) return send(res, 404, { error: 'no agent configured' });
+    // Unknown agentId is a 404, never a silent evaluation against a
+    // different agent's caps.
+    const agent = b.agentId === undefined
+      ? state.agents[0] : state.agents.find((x) => x.id === b.agentId);
+    if (!agent) return send(res, 404, { error: 'agent not found' });
     const verdict = evaluateAgent(agent, usageFromLedger(state.ledger, agent.id),
       { host: b.host, category: b.category, amountUsdc: b.amountUsdc, evidenceScore: b.evidenceScore });
-    const rec = { at: new Date().toISOString(), agentId: agent.id, api: b.api || b.host || 'dry-run',
-      host: b.host || null, amountUsdc: Number(b.amountUsdc), decision: verdict.decision, reasons: verdict.reasons, dryRun: true };
+    const reserve = b.reserve === true && verdict.decision === 'ALLOW';
+    const rec = { at: new Date().toISOString(), agentId: agent.id,
+      api: String(b.api || b.host || 'dry-run').slice(0, 120),
+      host: typeof b.host === 'string' ? b.host.slice(0, 253) : null,
+      amountUsdc: Number(b.amountUsdc), decision: verdict.decision,
+      reasons: verdict.reasons, dryRun: !reserve, ...(reserve ? { reservation: true } : {}) };
     rec.receipt = receiptHash(rec);
+    if (reserve) {
+      // SDK path: an ALLOW reserves budget in the ledger so velocity
+      // caps bind across calls. UI dry-runs send no reserve flag.
+      state.ledger.unshift(rec);
+      recordSpend(state, rec.amountUsdc);
+      persist();
+    }
     return send(res, 200, { agentId: agent.id, ...verdict, receipt: rec.receipt,
+      reserved: reserve,
       usage: usageFromLedger(state.ledger, agent.id),
       alert: alertPayload({ ...rec, decision: verdict.decision }, 'telegram') });
   }
   if (u.pathname === '/api/backtest') {
-    const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+    const agentId = u.searchParams.get('agentId');
+    const agent = agentId === null ? state.agents[0]
+      : state.agents.find((x) => x.id === agentId);
+    if (!agent) return send(res, 404, { error: 'agent not found' });
     const rows = indexer.snapshot().recent.filter((r) => r.amountUsdc > 0);
     return send(res, 200, { agentId: agent.id, source: 'indexed candidate-or-better + possible payments',
       rows: rows.length, ...backtest(agent, rows) });
@@ -442,20 +532,31 @@ async function handle(req, res) {
     return send(res, plan.error ? 400 : 200, plan);
   }
   if (u.pathname === '/api/alerts/preview') {
-    const channel = u.searchParams.get('channel') === 'webhook' ? 'webhook' : 'telegram';
+    const channelParam = u.searchParams.get('channel');
+    if (channelParam !== null && !['telegram', 'webhook'].includes(channelParam)) {
+      return send(res, 400, { error: 'channel must be telegram or webhook' });
+    }
+    const channel = channelParam === 'webhook' ? 'webhook' : 'telegram';
     const last = state.ledger[0] || { decision: 'DENY', api: 'Unknown API', amountUsdc: 0.08,
       reasons: ['host not allowlisted'], receipt: 'preview' };
     return send(res, 200, alertPayload(last, channel));
   }
   if (u.pathname === '/api/sdk') {
-    const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+    const agentId = u.searchParams.get('agentId');
+    const agent = agentId === null ? state.agents[0]
+      : state.agents.find((x) => x.id === agentId);
+    if (!agent) return send(res, 404, { error: 'agent not found' });
     return send(res, 200, sdkSnippet(agent), 'text/javascript; charset=utf-8');
   }
   // Watch-only wallet: live Horizon portfolio + activity + risk + backtest.
   // Read-only public data; address strictly validated, fixed Horizon origins.
   if (u.pathname === '/api/wallet') {
     const id = u.searchParams.get('address') || '';
-    const network = u.searchParams.get('network') === 'testnet' ? 'testnet' : 'mainnet';
+    const networkParam = u.searchParams.get('network');
+    if (networkParam !== null && !['mainnet', 'testnet'].includes(networkParam)) {
+      return send(res, 400, { error: 'network must be mainnet or testnet' });
+    }
+    const network = networkParam === 'testnet' ? 'testnet' : 'mainnet';
     if (!STELLAR_ACCOUNT_RE.test(id)) return send(res, 400, { error: 'address must be a Stellar G… public key' });
     const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
     try {
@@ -478,7 +579,10 @@ async function handle(req, res) {
       const balances = (acct.balances || []).map((b) => ({
         asset: b.asset_code || 'XLM', issuer: b.asset_issuer || null,
         balance: Number(b.balance), limit: b.limit || null }));
-      const agent = state.agents.find((x) => x.id === u.searchParams.get('agentId')) || state.agents[0];
+      const walletAgentId = u.searchParams.get('agentId');
+      const agent = walletAgentId === null ? state.agents[0]
+        : state.agents.find((x) => x.id === walletAgentId);
+      if (!agent) return send(res, 404, { error: 'agent not found' });
       const outRows = payments.filter((p) => p.direction === 'out')
         .map((p) => ({ at: p.at, amountUsdc: p.asset === 'USDC' ? p.amount : null })).filter((r) => r.amountUsdc > 0);
       return send(res, 200, {
@@ -486,7 +590,7 @@ async function handle(req, res) {
         subentryCount: acct.subentry_count, balances,
         thresholds: acct.thresholds, signers: (acct.signers || []).map((s) => ({ key: s.key, weight: s.weight, type: s.type })),
         payments: payments.slice(0, 25),
-        risk: walletRisk(payments, acct.balances || []),
+        risk: walletRisk(payments, acct.balances || [], network),
         backtest: { agentId: agent.id, rows: outRows.length, ...backtest(agent, outRows) },
         explorer: network === 'testnet'
           ? 'https://horizon-testnet.stellar.org/accounts/' + id
@@ -518,6 +622,7 @@ async function handle(req, res) {
     // insert is one atomic step, so concurrent runs cannot both pass the
     // daily cap, and the decision is persisted even if we die mid-settle.
     state.ledger.unshift(rec);
+    if (verdict.decision === 'ALLOW') recordSpend(state, rec.amountUsdc);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, category: item.category, id: rec.receipt, result: item.result, expiresAt: Date.now() + 10 * 60 * 1000 });
     persist();
     if (verdict.decision === 'ALLOW') { await maybeSettle(rec); persist(); }
@@ -526,6 +631,11 @@ async function handle(req, res) {
 
   if (u.pathname === '/api/approve' && req.method === 'POST') {
     const { id, ok } = await body(req);
+    // Strict boolean: Boolean('false') is true, so a stringly-typed
+    // reject must never approve a payment.
+    if (typeof ok !== 'boolean' || typeof id !== 'string') {
+      return send(res, 400, { error: 'id (string) and ok (boolean) required' });
+    }
     store.prune(); // drop expired approvals
     const a = state.approvals.find((x) => x.id === id);
     if (!a) { persist(); return send(res, 404, { error: 'not found or expired' }); }
@@ -533,7 +643,7 @@ async function handle(req, res) {
     // Re-check policy at approval time: budget may have been spent (or the
     // allowlist changed) while the request waited. Approval only waives the
     // approval threshold, never the caps or allowlist.
-    let approveOk = Boolean(ok);
+    let approveOk = ok;
     let denyReason = null;
     if (approveOk) {
       const recheck = evaluate(state.policy, spent(), { host: a.host, category: a.category, amountUsdc: a.amountUsdc });
@@ -545,6 +655,7 @@ async function handle(req, res) {
     // Same reserve-before-settle as /api/agent/run: approval consumed and
     // decision persisted before any settlement await.
     state.ledger.unshift(rec);
+    if (approveOk) recordSpend(state, rec.amountUsdc);
     persist();
     if (approveOk) { await maybeSettle(rec); persist(); }
     return send(res, 200, { rec, result: approveOk ? a.result : null });
@@ -587,8 +698,8 @@ async function handle(req, res) {
         url = next && new URL(next).origin === net ? next : null;
       }
       ops = ops.slice(0, limit);
-      const rows = ops.map((op) => ({ id: op.id, type: op.type, at: op.created_at, source: op.source_account, tx: op.transaction_hash, ...classifyOp(op) }));
       const network = net.includes('testnet') ? 'testnet' : 'mainnet';
+      const rows = ops.map((op) => ({ id: op.id, type: op.type, at: op.created_at, source: op.source_account, tx: op.transaction_hash, ...classifyOp(op, network) }));
       // Grade the strongest candidates' envelopes (bounded: 12 txs).
       const candidates = rows.filter((r) => r.label === 'CANDIDATE_AGENT_PAYMENT')
         .sort((a, b) => b.score - a.score).slice(0, 12);
@@ -608,7 +719,7 @@ async function handle(req, res) {
           });
         } catch { row.evidenceStatus = 'error'; }
       }));
-      const summary = aggregate(ops);
+      const summary = aggregate(ops, network);
       const catalogTiers = new Set(['VERIFIED_PROTOCOL_SHAPE', 'STRONG_SAC_TRANSFER', 'CANDIDATE']);
       summary.verified = rows.filter((r) => r.evidenceTier === 'VERIFIED_PROTOCOL_SHAPE').length;
       summary.strong = rows.filter((r) => r.evidenceTier === 'STRONG_SAC_TRANSFER').length;
@@ -637,16 +748,26 @@ async function handle(req, res) {
   if (realFp) {
     const fp2 = realFp;
     const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
-    const type = types[path.extname(fp2)] || 'text/plain';
+    const type = types[path.extname(fp2).toLowerCase()];
+    if (!type) return send(res, 404, { error: 'not found' });
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'content-type': type, 'x-content-type-options': 'nosniff',
+        'content-length': fs.statSync(fp2).size });
+      return res.end();
+    }
     return send(res, 200, type.startsWith('image/') ? fs.readFileSync(fp2) : fs.readFileSync(fp2, 'utf8'), type);
   }
   return send(res, 404, { error: 'not found' });
 }
 
+server.headersTimeout = 15000;
+server.requestTimeout = 60000;
+server.keepAliveTimeout = 5000;
+
 // Bind loopback by default. Exposing beyond loopback requires ORBIT_TOKEN
 // (enforced fail-closed at startup above); with a token set, the POST
 // endpoints require it from every client, loopback included.
-server.listen(process.env.PORT || 4177, HOST, () => {
+server.listen(PORT, HOST, () => {
   const { port } = server.address();
   console.log('Orbit Lens http://' + HOST + ':' + port);
   console.log(auth.required

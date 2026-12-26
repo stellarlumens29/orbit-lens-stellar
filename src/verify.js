@@ -5,7 +5,7 @@
 // issuer-verified stablecoin leg of the expected amount actually
 // reached the expected payee. Works for mainnet and testnet; only the
 // two public Horizon origins are ever fetched (SSRF guard).
-import { KNOWN_STABLE_ISSUERS } from './classify.js';
+import { KNOWN_STABLE_ISSUERS, KNOWN_STABLE_ISSUERS_BY_NETWORK, parseAmount } from './classify.js';
 
 export const HORIZONS = {
   mainnet: 'https://horizon.stellar.org',
@@ -14,26 +14,33 @@ export const HORIZONS = {
 const TX_RE = /^[0-9a-f]{64}$/;
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
-export function stableLegs(ops) {
+export function stableLegs(ops, network = null) {
+  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  const issuersFor = (code) => table[String(code || '').toUpperCase()] || [];
   const legs = [];
   for (const op of Array.isArray(ops) ? ops : []) {
+    if (!op || typeof op !== 'object') continue;
+    const opLegs = [];
     for (const c of Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : []) {
-      const issuers = KNOWN_STABLE_ISSUERS[String(c.asset_code || '').toUpperCase()] || [];
-      if (!issuers.includes(c.asset_issuer || '')) continue;
-      const amount = Math.abs(parseFloat(c.amount || '0'));
-      if (Number.isFinite(amount) && amount > 0) {
-        legs.push({ code: c.asset_code, issuer: c.asset_issuer, amount, from: c.from || null, to: c.to || null, opType: op.type });
+      if (!c || typeof c !== 'object') continue;
+      if (!issuersFor(c.asset_code).includes(c.asset_issuer || '')) continue;
+      const amount = parseAmount(c.amount);
+      if (amount > 0) {
+        opLegs.push({ code: c.asset_code, issuer: c.asset_issuer, amount, from: c.from || null, to: c.to || null, opType: op.type });
       }
     }
-    if (op.type === 'payment') {
-      const issuers = KNOWN_STABLE_ISSUERS[String(op.asset_code || '').toUpperCase()] || [];
-      if (issuers.includes(op.asset_issuer || '')) {
-        const amount = Math.abs(parseFloat(op.amount || '0'));
-        if (Number.isFinite(amount) && amount > 0) {
-          legs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account || null, to: op.to || null, opType: op.type });
-        }
+    if (op.type === 'payment' && issuersFor(op.asset_code).includes(op.asset_issuer || '')) {
+      const amount = parseAmount(op.amount);
+      // A classic payment's balance-change leg is the same movement;
+      // counting both would double the leg list.
+      const dup = opLegs.some((l) => l.code === op.asset_code && l.amount === amount
+        && l.to === (op.to || null));
+      if (amount > 0 && !dup) {
+        opLegs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account || null, to: op.to || null, opType: op.type });
       }
     }
+    legs.push(...opLegs);
   }
   return legs;
 }
@@ -42,7 +49,7 @@ export function stableLegs(ops) {
 // never throws for a well-formed hash — failures are data, not crashes.
 export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = fetch, expected = null } = {}) {
   if (!TX_RE.test(String(hash || ''))) return { ok: false, error: 'tx hash must be 64 lowercase hex chars' };
-  const horizon = HORIZONS[network];
+  const horizon = Object.hasOwn(HORIZONS, network) ? HORIZONS[network] : null;
   if (!horizon) return { ok: false, error: 'network must be mainnet or testnet' };
   let tx; let ops;
   try {
@@ -56,7 +63,7 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
   } catch (e) {
     return { ok: false, network, txHash: hash, error: 'horizon fetch failed: ' + String(e.message || e).slice(0, 140) };
   }
-  const legs = stableLegs(ops);
+  const legs = stableLegs(ops, network);
   const checks = [
     { id: 'successful', pass: tx.successful === true, detail: tx.successful ? 'transaction successful on Horizon' : 'transaction not successful' },
     { id: 'ledger', pass: Number.isSafeInteger(tx.ledger), detail: 'ledger ' + tx.ledger },
@@ -68,7 +75,7 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
   }
   if (expected?.amountUsdc != null) {
     const want = Number(expected.amountUsdc);
-    const ok = Number.isFinite(want) && legs.some((l) => Math.abs(l.amount - want) < 1e-9
+    const ok = Number.isFinite(want) && want > 0 && legs.some((l) => Math.abs(l.amount - want) < 1e-9
       && (!expected.payTo || l.to === expected.payTo));
     checks.push({ id: 'amount', pass: ok, detail: ok ? 'exact amount leg present' : 'no exact-amount leg' });
   }

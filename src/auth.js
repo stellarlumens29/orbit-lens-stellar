@@ -24,8 +24,8 @@ export const MIN_TOKEN_LENGTH = 16;
 
 export function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h === '::1' || h === '::ffff:127.0.0.1') return true;
-  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (h === 'localhost' || h === 'localhost.' || h === '::1') return true;
+  const m = /^(?:::ffff:)?127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   return Boolean(m) && m.slice(1).every((o) => Number(o) <= 255 && String(Number(o)) === o);
 }
 

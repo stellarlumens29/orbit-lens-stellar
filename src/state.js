@@ -37,12 +37,30 @@ export function resolveStateFile(env, root) {
 function defaults() {
   return {
     version: STATE_VERSION,
-    policy: { ...DEFAULT_POLICY },
+    policy: structuredClone(DEFAULT_POLICY),
     ledger: [],
     approvals: [],
     replay: [], // [{ fp: sha256 hex of PAYMENT-SIGNATURE header, at: epoch ms }]
     agents: structuredClone(DEFAULT_AGENTS),
+    // Spend aggregate per UTC day (micro-USDC). The ledger is capped at
+    // LEDGER_CAP rows, so deriving spent-today from it alone would let
+    // a flood of DENY rows evict ALLOW rows and reset the daily cap.
+    // This aggregate only ever grows within a day and is the floor.
+    spentDays: {},
   };
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export function recordSpend(data, amountUsdc, at = new Date()) {
+  const amt = Number(amountUsdc);
+  if (!Number.isFinite(amt) || amt <= 0) return;
+  const day = at.toISOString().slice(0, 10);
+  if (!data.spentDays || typeof data.spentDays !== 'object') data.spentDays = {};
+  data.spentDays[day] = (Number(data.spentDays[day]) || 0) + Math.round(amt * 1e6);
+}
+export function spentFloorUsdc(data, day = new Date().toISOString().slice(0, 10)) {
+  const micro = Number(data?.spentDays?.[day]);
+  return Number.isFinite(micro) && micro > 0 ? micro / 1e6 : 0;
 }
 
 function normalise(parsed, now) {
@@ -72,10 +90,17 @@ function normalise(parsed, now) {
     const rec = { at: x.at, api: str(x.api) || 'unknown', host: str(x.host, 253),
       amountUsdc: amount, decision: x.decision,
       reasons: Array.isArray(x.reasons) ? x.reasons.filter((r) => typeof r === 'string').slice(0, 20).map((r) => r.slice(0, 300)) : [] };
-    for (const k of ['x402', 'receipt', 'agentId', 'settlement', 'txHash', 'explorer', ...extra]) {
+    for (const k of ['x402', 'receipt', 'agentId', 'settlement', ...extra]) {
       const v = str(x[k], 500); if (v != null) rec[k] = v;
     }
+    // Explorer links are rendered as hrefs: https only, never
+    // javascript:/data: from a hand-edited state file.
+    if (typeof x.explorer === 'string' && /^https:\/\//.test(x.explorer)) {
+      rec.explorer = x.explorer.slice(0, 500);
+    }
+    if (typeof x.txHash === 'string' && /^[0-9a-f]{64}$/.test(x.txHash)) rec.txHash = x.txHash;
     if (typeof x.dryRun === 'boolean') rec.dryRun = x.dryRun;
+    if (typeof x.reservation === 'boolean') rec.reservation = x.reservation;
     return rec;
   };
   if (Array.isArray(parsed.ledger)) {
@@ -95,8 +120,30 @@ function normalise(parsed, now) {
     data.replay = parsed.replay
       .filter((x) => x && typeof x.fp === 'string' && FP_RE.test(x.fp)
         && Number.isFinite(x.at) && x.at > now - REPLAY_MAX_AGE_MS
+        && x.at <= now + 5 * 60e3
         && !seen.has(x.fp) && seen.add(x.fp))
       .slice(-REPLAY_CAP);
+  }
+  if (parsed.spentDays && typeof parsed.spentDays === 'object'
+    && !Array.isArray(parsed.spentDays)) {
+    for (const [day, micro] of Object.entries(parsed.spentDays)) {
+      if (DAY_RE.test(day) && Number.isSafeInteger(micro) && micro >= 0 && micro <= 1e12) {
+        data.spentDays[day] = micro;
+      }
+    }
+  }
+  // Floor from the retained ledger too, so a state file written before
+  // spentDays existed still cannot under-report today's spend.
+  for (const rec of data.ledger) {
+    if (rec.decision === 'ALLOW' || rec.decision === 'APPROVED') {
+      const day = String(rec.at).slice(0, 10);
+      if (DAY_RE.test(day)) {
+        data.spentDays[day] = Math.max(data.spentDays[day] || 0,
+          data.ledger.filter((x) => String(x.at).slice(0, 10) === day
+            && (x.decision === 'ALLOW' || x.decision === 'APPROVED'))
+            .reduce((a, x) => a + Math.round(x.amountUsdc * 1e6), 0));
+      }
+    }
   }
   if (Array.isArray(parsed.agents)) {
     const seen = new Set(); const agents = [];
@@ -121,9 +168,15 @@ export function createStateStore(file, { now = Date.now, logger = console } = {}
       .slice(0, APPROVALS_CAP);
     data.approvals.length = 0; data.approvals.push(...approvals);
     const replay = data.replay
-      .filter((x) => x.at > t - REPLAY_MAX_AGE_MS)
+      .filter((x) => x.at > t - REPLAY_MAX_AGE_MS && x.at <= t + 5 * 60e3)
       .slice(-REPLAY_CAP);
     data.replay.length = 0; data.replay.push(...replay);
+    if (data.spentDays) {
+      const cutoff = new Date(t - 14 * 24 * 3600e3).toISOString().slice(0, 10);
+      for (const day of Object.keys(data.spentDays)) {
+        if (day < cutoff) delete data.spentDays[day];
+      }
+    }
   }
 
   function load() {
