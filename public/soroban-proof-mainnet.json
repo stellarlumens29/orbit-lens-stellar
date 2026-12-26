@@ -1,0 +1,104 @@
+{
+  "contract": "orbit-guard-policy-opt-noevents",
+  "network": "mainnet",
+  "revision": "optimized no-events variant deployed to Stellar mainnet 26 Dec 2026, user ACC 22:39 WIB, funded 21.996 XLM",
+  "wasm": {
+    "bytes": 7193,
+    "sha256": "cd8e4f7772f37a57e6ce99aa79268bbd596b7dccc1ebdabb7faf276a7163a2f9"
+  },
+  "contract_id": "CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I",
+  "admin": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "funding_tx": "5309c9e810b512ee49ce0beff6bbd17ce775eeb9f3a824c3b33db81ddef90da8",
+  "steps": {
+    "fund_agent": {
+      "hash": "96cdd98cbb2049f6f94e05fd82f6eaef35d1862edad07a60c612dcc379bdccd6",
+      "amount_xlm": "2",
+      "fee_charged_stroops": "100",
+      "fee_charged_xlm": "0.0000100",
+      "successful": true,
+      "ledger": 66201811
+    },
+    "upload": {
+      "hash": "c9a14de5c546cb3bff526d46d1486503c3e3b7652b8de235ec7cccd3c7dcca04",
+      "ledger": 66201813,
+      "sim_min_resource_fee_stroops": "127672946",
+      "fee_charged_stroops": "111018135",
+      "fee_charged_xlm": "11.1018135",
+      "successful": true
+    },
+    "create": {
+      "hash": "ad6a1e7e105b035b15874e7f7a1594c76d2e06328c702d557290a17cb0e4d888",
+      "ledger": 66201818,
+      "sim_min_resource_fee_stroops": "209017",
+      "fee_charged_stroops": "178108",
+      "fee_charged_xlm": "0.0178108",
+      "successful": true
+    },
+    "init": {
+      "hash": "a8843f6809c444ce15bf2fe464d862b8e02e4f82067aa072d5d40e92181a4747",
+      "ledger": 66201820,
+      "sim_min_resource_fee_stroops": "222631",
+      "fee_charged_stroops": "189926",
+      "fee_charged_xlm": "0.0189926",
+      "successful": true
+    },
+    "set_policy": {
+      "hash": "aadeb343b97e44d3524f0141162f53523b6af0aeecd95d5b06480bdeb539e299",
+      "ledger": 66201822,
+      "sim_min_resource_fee_stroops": "716180",
+      "fee_charged_stroops": "619284",
+      "fee_charged_xlm": "0.0619284",
+      "successful": true
+    },
+    "allow": {
+      "hash": "55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f",
+      "ledger": 66201824,
+      "sim_min_resource_fee_stroops": "597415",
+      "fee_charged_stroops": "516327",
+      "fee_charged_xlm": "0.0516327",
+      "successful": true
+    },
+    "approved": {
+      "hash": "24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f",
+      "ledger": 66201826,
+      "sim_min_resource_fee_stroops": "418500",
+      "fee_charged_stroops": "267065",
+      "fee_charged_xlm": "0.0267065",
+      "successful": true
+    }
+  },
+  "allow_result": "authorize 1000000 stroops nonce 1 returned false (straight allow)",
+  "needs_approval": "authorize 3000000 nonce 2 above threshold rejected at simulation: HostError: Error(Contract, #11); spent/count after attempt: OK:1000000 / OK:1 (nothing recorded, nonce not burned)",
+  "approved_result": "authorize_approved 3000000 same nonce 2 returned true",
+  "deny_over_cap": "authorize 6000000 nonce 3 rejected at simulation: HostError: Error(Contract, #6)",
+  "deny_stranger_payee": "authorize 1000000 nonce 4 to non-allowlisted payee rejected at simulation: HostError: Error(Contract, #5)",
+  "state_after": {
+    "spent_today": "OK:4000000",
+    "decision_count": "OK:2"
+  },
+  "balances_end_xlm": {
+    "deployer": "8.7688382",
+    "agent": "1.9484673"
+  },
+  "checks": {
+    "allow_returned_false": true,
+    "needs_approval_error_11": true,
+    "spent_after_needs_1000000": true,
+    "count_after_needs_1": true,
+    "approved_returned_true": true,
+    "deny_cap_error_6": true,
+    "deny_stranger_error_5": true,
+    "spent_final_4000000": true,
+    "count_final_2": true
+  },
+  "all_checks_pass": true,
+  "policy": {
+    "per_call_cap": "5000000",
+    "daily_cap": "50000000",
+    "approval_above": "2500000"
+  },
+  "explorer": "https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I",
+  "verified_at": "2026-12-26T15:56:37.041Z"
+}

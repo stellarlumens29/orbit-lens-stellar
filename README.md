@@ -13,7 +13,7 @@ testnet**, with the receipt hash anchored in the transaction memo.
 
 **Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/
 
-## Proof it runs on Stellar (testnet)
+## Proof it runs on Stellar (mainnet contract + testnet settlement)
 
 Proof links point to the official Horizon testnet API
 (`horizon-testnet.stellar.org/transactions/<hash>`, JSON with
@@ -56,6 +56,23 @@ currently returns "Transaction not found" for these transactions.
   tests in [`contracts/orbit-guard-policy`](contracts/orbit-guard-policy),
   machine-readable proof: [`public/soroban-proof.json`](public/soroban-proof.json).
   Redeploy script: `scripts/soroban-redeploy.mjs`.
+
+- **Orbit Guard policy contract, deployed + invoked on Stellar MAINNET
+  (26 Dec 2026):** optimized no-events variant (7,193-byte wasm) live at
+  contract [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I).
+  Same proof as testnet, with real funds: ALLOW `authorize(1_000_000)` settled
+  (tx [`55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f`](https://horizon.stellar.org/transactions/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f));
+  above-threshold `authorize(3_000_000)` rejected `Error(Contract, #11)`
+  NeedsApproval recording nothing, then `authorize_approved(3_000_000)` same
+  nonce settled (tx `24c796bd…`); over-cap rejected `Error(Contract, #6)`;
+  non-allowlisted payee rejected `Error(Contract, #5)`; final
+  `spent_today` 4_000_000, `decision_count` 2. Upload fee charged
+  11.1018135 XLM. Machine-readable proof:
+  [`public/soroban-proof-mainnet.json`](public/soroban-proof-mainnet.json).
+  Source variant: `contracts/orbit-guard-policy-opt`, deploy script:
+  `scripts/soroban-deploy-mainnet.mjs`. Honest note: this variant emits no
+  contract events (fee optimization); payment settlement itself remains
+  testnet-labelled below.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
@@ -230,9 +247,10 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   unknown agentId is 404 (never another agent's caps), SDK reserve path so
   velocity caps bind, indexer rows whitelist-reconstructed on load, and
   the Soroban approval path above.
-- **Not yet:** facilitator allowlist learned from observed settlements,
-  mainnet settlement (testnet only by design — no real funds, no mainnet
-  keys anywhere in this repo).
+- **Not yet:** facilitator allowlist learned from observed settlements and
+  mainnet payment settlement. The Orbit Guard policy contract itself is
+  deployed and invoked on mainnet (proof above); x402/USDC settlement
+  proofs remain testnet and are labelled as such.
 
 ## Security, rate limits & persistence
 

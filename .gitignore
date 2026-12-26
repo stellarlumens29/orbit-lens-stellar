@@ -12,3 +12,4 @@ demo/
 # Rust build artifacts
 contracts/*/target/
 contracts/*/test_snapshots/
+.mainnet-progress.json

@@ -1,0 +1,48 @@
+{
+  "contract": "orbit-guard-policy-opt-noevents",
+  "network": "testnet",
+  "revision": "optimized no-events variant end-to-end testnet proof (26 Dec 2026), same wasm intended for mainnet",
+  "wasm": {
+    "bytes": 7193,
+    "sha256": "cd8e4f7772f37a57e6ce99aa79268bbd596b7dccc1ebdabb7faf276a7163a2f9",
+    "simulated_mainnet_upload_fee_xlm": "12.7672946"
+  },
+  "contract_id": "CBCL5VSNBGYWZ2CLT3ZGLFGFU356OBDZNSNRKMOUXBUQNR2J62RMEIK3",
+  "admin": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "upload_tx": "9b3caa7490bd726435f0cffc99ba252e1e82401af14c66ff937e6354c7786c4f",
+  "deploy_tx": "e472496ad44f9bccff4122f86e38fce22956e1afbe0a9a69f4fef3fc654332ed",
+  "init_tx": "c9c1b89aaea6d94ff6f9e83c39f5e86c87f1562d776051eb02e4fc3342215a27",
+  "set_policy_tx": "23df938dc6e691d86c4aca0347f6c4b8ff95ee16ae860f6c02147cd68ea9bb89",
+  "allow_tx": "7a390e69562106d175e03b275b91668c47f205650a270d83ce132d1239a75dc1",
+  "allow_result": "authorize 1000000 stroops nonce 1 returned false (straight allow)",
+  "needs_approval": "authorize 3000000 nonce 2 above threshold rejected at simulation: HostError: Error(Contract, #11); spent/count after attempt: OK:1000000 / OK:1 (nothing recorded, nonce not burned)",
+  "approved_tx": "bdfbbe14e1587fa329f0b0479ab40bd7b26ab80d0aecfadab34aa9579db745c5",
+  "approved_result": "authorize_approved 3000000 same nonce 2 returned true",
+  "deny_over_cap": "authorize 6000000 nonce 3 rejected at simulation: HostError: Error(Contract, #6)",
+  "deny_stranger_payee": "authorize 1000000 nonce 4 to non-allowlisted payee rejected at simulation: HostError: Error(Contract, #5)",
+  "state_after": {
+    "spent_today": "OK:4000000",
+    "decision_count": "OK:2"
+  },
+  "checks": {
+    "allow_returned_false": true,
+    "needs_approval_error_11": true,
+    "spent_after_needs_1000000": true,
+    "count_after_needs_1": true,
+    "approved_returned_true": true,
+    "deny_cap_error_6": true,
+    "deny_stranger_error_5": true,
+    "spent_final_4000000": true,
+    "count_final_2": true
+  },
+  "all_checks_pass": true,
+  "policy": {
+    "per_call_cap": "5000000",
+    "daily_cap": "50000000",
+    "approval_above": "2500000"
+  },
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CBCL5VSNBGYWZ2CLT3ZGLFGFU356OBDZNSNRKMOUXBUQNR2J62RMEIK3",
+  "verified_at": "2026-12-26T15:34:41.100Z"
+}

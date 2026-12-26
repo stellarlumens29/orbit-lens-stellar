@@ -67,8 +67,9 @@ USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
 6444574) and rejected a forged PAYMENT-SIGNATURE, reproducible with
 npm run x402-selftest. The classifier is issuer-verified and envelope-graded (a spoofed "USDC"
 code from an unknown issuer is counter-evidence). Honest scope: indexer retention is two-tier (scored rows kept long-term,
-unscored operations in a rolling window, backfill on demand) and settlement is testnet-only, labelled
-as such in the README.
+unscored operations in a rolling window, backfill on demand) and x402/USDC settlement proofs are testnet-labelled in the README, while
+the Orbit Guard policy contract is deployed and invoked on Stellar mainnet
+(contract CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I, proof public/soroban-proof-mainnet.json).
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
@@ -77,7 +78,14 @@ as such in the README.
 - Tests: npm test
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)
 
-## On-chain proof (Stellar testnet)
+## On-chain proof (Stellar mainnet contract + testnet settlement)
+- Orbit Guard mainnet contract: CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
+  https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
+  allow tx 55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f,
+  needs-approval Error(Contract,#11) records nothing, authorize_approved tx
+  24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f,
+  deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5),
+  spent_today 4000000, decision_count 2
 - Tx: de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   successful, ledger 6311726, memo orbitlens:33329be4
