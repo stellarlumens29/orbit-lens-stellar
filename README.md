@@ -30,6 +30,21 @@ currently returns "Transaction not found" for these transactions.
   official x402 demo endpoint, facilitator-settled, tx
   [`631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d`](https://horizon-testnet.stellar.org/transactions/631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d)
   (ledger 6314071) — [`public/x402-proof.json`](public/x402-proof.json)
+
+- **On-chain enforcement proof (multisig threshold):** Orbit Guard is a
+  required co-signer on the agent account (master weight 1 + guard signer
+  weight 1, medium threshold 2), so a payment the policy denies **cannot
+  settle** — the network itself rejects an agent-only payment
+  (`tx_failed / op_bad_auth`), proven live on testnet 26 Dec 2026. The
+  co-signed ALLOW payment settled with the receipt hash in the memo:
+  tx [`3638261e2fb427dfd1d2ac868a83f26cbdbabf475b2f3774f3f5472cc9684ce6`](https://horizon-testnet.stellar.org/transactions/3638261e2fb427dfd1d2ac868a83f26cbdbabf475b2f3774f3f5472cc9684ce6)
+  (ledger 6446736), enforcement armed in tx `6d048219…` (ledger 6446735).
+  Machine-readable: [`public/enforcement-proof.json`](public/enforcement-proof.json),
+  reproduce with `npm run enforcement`. Honest scope: this is classic
+  multisig threshold enforcement, not a custom Soroban contract; Soroban
+  is exercised through the SEP-41 USDC SAC transfer + facilitator auth
+  entries above.
+
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
   [`public/usdc-proof.json`](public/usdc-proof.json)
@@ -43,6 +58,7 @@ npm test      # policy/classifier/facilitator/auth/rate-limit/state/queue/indexe
 npm run usdc    # USDC trustlines + buy 1 testnet USDC via path payment
 npm run x402-pay # pay Stellar's official x402 demo (0.01 testnet USDC, capped)
 npm run x402-selftest # pay our own paid endpoint; self-hosted facilitator verifies + settles, forged signature rejected
+npm run enforcement # multisig enforcement proof: agent-only payment rejected on-chain, guard co-sign settles
 npm run settle  # real testnet settlement: creates a fresh hackathon-only
                 # keypair in .keys/ (gitignored, chmod 600), funds it via
                 # friendbot, pays the merchant, anchors the receipt memo

@@ -679,6 +679,18 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(appJs, /indexedDB\.open\('orbit-lens'/);
   assert.match(appJs, /sanitizeLocalIndex/);
   assert.match(appJs, /impIndexFile/);
+  // On-chain enforcement model: agent alone can never settle.
+  const { canSettle, guardDecision } = await import('../src/enforcement.js');
+  assert.equal(canSettle({ agentSigned: true, guardSigned: false }), false);
+  assert.equal(canSettle({ agentSigned: false, guardSigned: true }), false);
+  assert.equal(canSettle({ agentSigned: true, guardSigned: true }), true);
+  assert.equal(guardDecision('ALLOW'), true);
+  assert.equal(guardDecision('APPROVED'), true);
+  assert.equal(guardDecision('DENY'), false);
+  assert.equal(guardDecision('NEEDS_APPROVAL'), false);
+  const enf = JSON.parse(fs.readFileSync(new URL('../public/enforcement-proof.json', import.meta.url), 'utf8'));
+  assert.match(enf.denyCase.agentOnlyResult, /op_bad_auth/);
+  assert.match(enf.allowCase.txHash, /^[0-9a-f]{64}$/);
 }
 
 

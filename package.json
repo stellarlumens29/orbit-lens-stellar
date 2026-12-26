@@ -10,7 +10,8 @@
     "x402-selftest": "node scripts/x402-selftest.mjs",
     "index:sync": "node scripts/index-sync.mjs",
     "build:public": "node scripts/build-public.mjs",
-    "eval": "node scripts/eval.mjs"
+    "eval": "node scripts/eval.mjs",
+    "enforcement": "node scripts/enforcement-proof.mjs"
   },
   "type": "module",
   "version": "1.0.0",
