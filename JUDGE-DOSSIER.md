@@ -23,7 +23,7 @@ npm run x402-selftest          # own facilitator: forged signature rejected, rea
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
 - /api/analytics — concentration (HHI/top shares), payer-payee graph, amount distribution, evidence funnel, temporal + anomaly signals, all derived from indexed rows
-- contracts/orbit-guard-policy — custom Soroban policy contract DEPLOYED testnet CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H, allow tx 0df9dd06, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), proof public/soroban-proof.json
+- contracts/orbit-guard-policy — custom Soroban policy contract DEPLOYED testnet CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK, fixed revision, allow tx ba6c4354, needs-approval #11 records nothing, authorize_approved tx d66b280e, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), proof public/soroban-proof.json
 
 ## Why this is deep, not a demo shell
 Observe: persistent indexer with paging cursor, dedupe, evidence-graded

@@ -45,19 +45,17 @@ currently returns "Transaction not found" for these transactions.
 - **Custom Soroban policy contract, deployed + invoked on testnet:**
   `orbit-guard-policy` (soroban-sdk 25, caps + payee allowlist +
   pause/kill + nonce replay guard, cap 0 = deny-all) is live at contract
-  [`CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H`](https://stellar.expert/explorer/testnet/contract/CBUUJJ6ALHHFWV47C6C6VHI2TCLYVBIEEJBLW2AODQWBS422ZL25FD5H),
-  deployed 26 Dec 2026 (tx `4c9c0414…`). Live invoke proof: ALLOW
+  [`CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK`](https://stellar.expert/explorer/testnet/contract/CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK),
+  redeployed 26 Dec 2026 fixed revision (tx `0f3cadd9…`). Live invoke proof: ALLOW
   `authorize(1_000_000)` settled (tx
-  [`0df9dd06e4dc9bd1869d2eb52de3313ed5712d860fa888eb634ac8f75080f42b`](https://stellar.expert/explorer/testnet/tx/0df9dd06e4dc9bd1869d2eb52de3313ed5712d860fa888eb634ac8f75080f42b));
-  over-cap `authorize(6_000_000)` rejected `Error(Contract, #6)`
+  [`ba6c43545e1fe8f57a1404c4855b8026f664ef96f9df25dffedfcac0cd0017c2`](https://stellar.expert/explorer/testnet/tx/ba6c43545e1fe8f57a1404c4855b8026f664ef96f9df25dffedfcac0cd0017c2));
+  above-threshold `authorize(3_000_000)` rejected `Error(Contract, #11)` NeedsApproval recording nothing (spent/count stayed 1_000_000/1, nonce not burned), then `authorize_approved(3_000_000)` same nonce settled (tx `d66b280e…`); over-cap `authorize(6_000_000)` rejected `Error(Contract, #6)`
   PerCallCapExceeded; non-allowlisted payee rejected
   `Error(Contract, #5)` PayeeNotAllowlisted — denials record nothing
-  (`spent_today` stayed 1_000_000, `decision_count` 1). Source + unit
+  (final `spent_today` 4_000_000, `decision_count` 2). Source + unit
   tests in [`contracts/orbit-guard-policy`](contracts/orbit-guard-policy),
   machine-readable proof: [`public/soroban-proof.json`](public/soroban-proof.json).
-  Honest note: the 26 Dec audit revision of the contract source (approval
-  path records nothing until admin-approved, TTL extension) is not yet
-  redeployed; the deployed contract is the previous revision.
+  Redeploy script: `scripts/soroban-redeploy.mjs`.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
