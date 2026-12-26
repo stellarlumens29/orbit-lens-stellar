@@ -13,3 +13,6 @@ demo/
 contracts/*/target/
 contracts/*/test_snapshots/
 .mainnet-progress.json
+
+# Worker bundle (rebuilt by esbuild, see worker/README.md)
+worker/dist/

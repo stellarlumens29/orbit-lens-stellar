@@ -42,7 +42,9 @@ settlement verification against Horizon (issuer-verified leg, exact payee/amount
 Classifier grades protocol shape, not agent intent. The Orbit Guard policy
 contract and x402/USDC settlement are both deployed/proven on Stellar
 mainnet (soroban-proof-mainnet.json + usdc-mainnet-proof.json, optimized
-no-events contract variant); the local server paid endpoint still defaults
-to testnet terms, mainnet settlement is script-driven under a budget cap. Competitors with mainnet wallets (Veil) and deeper dossiers
+no-events contract variant), and the paid endpoint is public on mainnet at
+https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot (402 pubnet terms, 0.01 USDC payment verified+settled by Orbit's
+facilitator, settle tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8, forged rejected, replay rejected 409,
+proof paid-endpoint-proof.json). Competitors with mainnet wallets (Veil) and deeper dossiers
 (Stellar Policy Pay) remain ahead on those axes; Orbit Lens leads on the
 combined observe+guard+facilitate+receipt loop with measured evidence.

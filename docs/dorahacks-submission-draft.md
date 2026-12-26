@@ -75,9 +75,11 @@ proof public/soroban-proof-mainnet.json) and x402/USDC settlement are proven
 on Stellar mainnet: the agent DEX-bought 0.10 Circle USDC and paid the
 merchant 0.05 USDC twice through Orbit's own facilitator (settle txs
 af762e7d + 4f17c372), forged and replayed payloads rejected, proof
-public/usdc-mainnet-proof.json. Honest remainder: the local server paid
-endpoint still defaults to testnet terms; mainnet settlement is
-script-driven under a hard budget cap.
+public/usdc-mainnet-proof.json. The paid endpoint is public on mainnet:
+https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot returns 402 with pubnet USDC terms (0.01 USDC), verifies and settles
+payment via Orbit's own facilitator, then serves 200 — proven end to end
+(settle tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8, forged rejected, replay rejected 409, proof
+public/paid-endpoint-proof.json).
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
@@ -100,7 +102,11 @@ script-driven under a hard budget cap.
   (txs af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690 and
   4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28, fee
   0.0012104 XLM each), forged PAYMENT-SIGNATURE + replay rejected, merchant
-  holds 0.10 mainnet USDC, proof public/usdc-mainnet-proof.json
+  holds 0.11 mainnet USDC after the public-endpoint payment, proof
+  public/usdc-mainnet-proof.json
+- Public paid endpoint (mainnet): https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot
+  402 without payment, 0.01 USDC exact-scheme payment settled tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8,
+  forged rejected, replay rejected 409, proof public/paid-endpoint-proof.json
 - Tx: de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   successful, ledger 6311726, memo orbitlens:33329be4

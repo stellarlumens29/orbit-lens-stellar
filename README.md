@@ -91,8 +91,20 @@ currently returns "Transaction not found" for these transactions.
   Machine-readable proof:
   [`public/usdc-mainnet-proof.json`](public/usdc-mainnet-proof.json),
   reproduce with `node scripts/usdc-mainnet-settle.mjs` (hard budget guard).
-  Honest remainder: the local server's paid endpoint still defaults to
-  testnet terms; mainnet settlement runs through the explicit script.
+- **Public paid endpoint (mainnet, live):** [https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot](https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot)
+  on Cloudflare Workers free tier — GET without payment returns 402 with
+  pubnet USDC terms (0.01 USDC), a valid PAYMENT-SIGNATURE is verified and
+  settled on mainnet by Orbit's facilitator (secret in the Cloudflare
+  secret store, daily settle cap, KV-persisted replay guard, per-IP rate
+  limit), then 200. Proven end to end 26 Dec 2026: agent paid 0.01 USDC
+  through the public endpoint, settle tx
+  [`c1b92314…`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8),
+  forged payload rejected 402, replay of the same header rejected 409.
+  Proof: [`public/paid-endpoint-proof.json`](public/paid-endpoint-proof.json),
+  source `worker/src/index.js`, reproduce `node scripts/pay-public-endpoint.mjs`.
+  The local server paid endpoint still defaults to testnet terms by design
+  (a laptop server must never silently spend real funds); the public
+  mainnet endpoint is the Worker above.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —
@@ -270,8 +282,8 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   the Soroban approval path above.
 - **Not yet:** facilitator allowlist learned from observed settlements.
   The Orbit Guard policy contract and x402/USDC settlement are both proven
-  on mainnet (proofs above); the local server paid endpoint still defaults
-  to testnet terms, mainnet settlement is script-driven under a budget cap.
+  on mainnet (proofs above), and the paid endpoint is public on mainnet:
+  https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot (402 -> pay 0.01 USDC -> 200, replay/forged rejected).
 
 ## Security, rate limits & persistence
 
