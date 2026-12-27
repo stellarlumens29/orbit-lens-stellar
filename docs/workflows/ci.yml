@@ -1,0 +1,34 @@
+name: ci
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests + supply-chain contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Runtime versions (runner-preinstalled Node, no extra action)
+        run: node --version && npm --version
+      - name: Install exact lockfile tree
+        run: npm ci
+      - name: Supply-chain contract (pins, lockfile integrity, workflow, tracked secrets)
+        run: node scripts/check-supply-chain.mjs
+      - name: Test suite (offline, no credentials, no spend)
+        run: npm test
+      - name: Dependency vulnerability gate
+        run: npm audit --audit-level=high

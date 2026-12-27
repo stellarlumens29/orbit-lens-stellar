@@ -16,3 +16,8 @@ contracts/*/test_snapshots/
 
 # Worker bundle (rebuilt by esbuild, see worker/README.md)
 worker/dist/
+
+# Key material + python scratch
+*.pem
+*.key
+scripts/__pycache__/
