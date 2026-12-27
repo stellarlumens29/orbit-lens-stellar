@@ -11,8 +11,8 @@ Status: READY, NOT submitted. Deadline 29 Dec 2026 20:00 UTC. Submit/upload/post
   guard co-signed ALLOW settled tx 3638261e2fb427dfd1d2ac868a83f26cbdbabf475b2f3774f3f5472cc9684ce6 ledger 6446736; armed tx 6d0482195031ccdc991c7efc8bdc65c7a950a41094fe5bbcde08fb7c36c19762
 - Facilitator: 0.05 testnet USDC settled tx 8bbe635ecc272bc6e630195618cd6c9b2dd0ffcec43359c44864b8ffe4bc38f9, forged signature rejected
 - Official x402 demo paid 0.01 USDC tx 631c28aedb70f0eaf3acc88226b15e398bc7f04c9c166998aa4ff02c73ff808d
-- Indexer: 203,954 mainnet ops, 169 catalog payees (measured 26 Dec)
-- Classifier eval: F1 1.0, 22 golden fixtures, gate in npm test
+- Indexer snapshot 26 Dec 02:35 UTC: 233,154 mainnet ops seen cumulative, 12,478 retained, 211 envelopes graded (0 verified/1 strong/210 counter-evidence demotions + 46 triage), 2,267 possible, 1 catalog payee (public/indexer-proof.json)
+- Classifier eval: F1 1.000 on 22 synthetic golden fixtures (6 pos/16 neg, tp6 fp0 fn0 tn16, Wilson 95% CI [0.610,1] on P/R), gate in npm test — regression harness, not field accuracy
 - Reproduce: npm install && npm test && npm start; npm run enforcement; npm run x402-selftest
 
 ## Judging map

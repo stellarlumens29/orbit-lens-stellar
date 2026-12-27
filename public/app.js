@@ -746,6 +746,10 @@ function idxSnapshotLocal(d) {
       strong: d.rows.filter((r) => tierOf(r) === 'STRONG_SAC_TRANSFER').length,
       candidate: d.rows.filter((r) => tierOf(r) === 'CANDIDATE').length,
       counterevidence: d.rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE').length,
+      counterevidenceGraded: d.rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE' && r.evidenceStatus === 'graded').length,
+      counterevidenceTriage: d.rows.filter((r) => tierOf(r) === 'COUNTEREVIDENCE' && r.evidenceStatus !== 'graded').length,
+      other: d.rows.filter((r) => tierOf(r) === 'OTHER').length,
+      scoredRetained: d.rows.filter((r) => r.label !== 'OTHER').length,
       evidenceGraded: d.rows.filter((r) => r.evidenceStatus === 'graded').length,
       evidencePending: d.rows.filter((r) => r.evidenceStatus === 'pending').length,
       possible: d.rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT').length,
@@ -867,8 +871,8 @@ function renderHistory(snap) {
     </svg></div>
     <p class="hint chartLegend"><span class="legendDot likely"></span> candidate-or-better &nbsp;<span class="legendDot possible"></span> possible (classic/path) &nbsp;<span class="legendLine"></span> candidate-or-better volume (right axis) · hover a bar for tier breakdown + median</p>
     <details class="histTable"><summary>History data table</summary>
-      <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Candidate+</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Signal</th></tr></thead>
-      <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${esc(b.ops)}</td><td>${esc(b.likely)}</td><td>${esc(b.possible)}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${esc(b.uniquePayers)}</td><td>${esc(b.uniquePayees)}</td><td>${esc(b.avgConfidencePct ?? '—')}%</td></tr>`).join('')}</tbody></table></div>
+      <div class="tableScroll"><table><thead><tr><th>Bucket</th><th>Ops</th><th>Candidate+</th><th>Possible</th><th>Volume</th><th>Median</th><th>Payers</th><th>Payees</th><th>Avg triage score</th></tr></thead>
+      <tbody>${buckets.map((b) => `<tr><td>${esc(fmtTime(b.start))}</td><td>${esc(b.ops)}</td><td>${esc(b.likely)}</td><td>${esc(b.possible)}</td><td>${money(b.volumeUsdc)}</td><td>${b.medianUsdc != null ? money(b.medianUsdc) : '—'}</td><td>${esc(b.uniquePayers)}</td><td>${esc(b.uniquePayees)}</td><td>${esc(b.avgConfidencePct ?? '—')}/100</td></tr>`).join('')}</tbody></table></div>
     </details>`;
 }
 function filteredCatalog(snap) {
@@ -893,13 +897,14 @@ function renderIndexer(snap) {
     + ` · last sync ${st.lastSyncAt ? fmtTime(st.lastSyncAt) : 'never'}`
     + ` · window ${st.oldestAt ? fmtTime(st.oldestAt) : '—'} → ${st.newestAt ? fmtTime(st.newestAt) : '—'}`
     + (SERVER ? ' · persisted on disk, auto-syncing' : ' · persisted in your browser');
-  const lo = $('loopObserve'); if (lo) lo.textContent = Number(st.indexedTotal).toLocaleString() + ' ops indexed · ' + st.catalogSize + ' catalog payees';
+  const lo = $('loopObserve'); if (lo) lo.textContent = Number(st.indexedTotal).toLocaleString() + ' ops seen cumulative · ' + Number(st.retained ?? 0).toLocaleString() + ' retained · ' + st.catalogSize + ' catalog payees';
   $('idxStats').innerHTML = `<div class="scanSummary">
-    <span class="sumChip"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations indexed</span>
+    <span class="sumChip" title="Cumulative operations ever indexed, including pruned rows"><b>${Number(st.indexedTotal).toLocaleString()}</b> operations seen (cumulative)</span>
+    <span class="sumChip" title="Tier counts below are over retained rows in the window above, not the cumulative total"><b>${Number(st.retained ?? 0).toLocaleString()}</b> rows retained</span>
     <span class="sumChip verified"><b>${esc(st.verified ?? 0)}</b> verified protocol shape</span>
     <span class="sumChip strong"><b>${esc(st.strong ?? 0)}</b> strong SAC transfers</span>
     <span class="sumChip candidate"><b>${esc(st.candidate ?? st.likely)}</b> candidates</span>
-    <span class="sumChip counter"><b>${esc(st.counterevidence ?? 0)}</b> counter-evidence</span>
+    <span class="sumChip counter" title="Envelope-graded demotions + triage-level counter-evidence (self/path conversions, never envelope-graded)"><b>${esc(st.counterevidence ?? 0)}</b> counter-evidence${st.counterevidenceGraded != null ? ` (${esc(st.counterevidenceGraded)} graded + ${esc(st.counterevidenceTriage ?? 0)} triage)` : ''}</span>
     <span class="sumChip possible"><b>${esc(st.possible)}</b> possible</span>
     <span class="sumChip"><b>${esc(st.catalogSize)}</b> catalog payees</span>
     <span class="sumChip"><b>${money(st.likelyVolumeUsdc)}</b> candidate-or-better volume</span>

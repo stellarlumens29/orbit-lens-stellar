@@ -187,8 +187,16 @@ export function classifyOp(opIn, network = null) {
     if (amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
     else if (amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
     score = Math.min(10, score);
-    return done(score >= 6 ? 'CANDIDATE_AGENT_PAYMENT' : 'POSSIBLE_AGENT_PAYMENT',
-      score, score >= 6 ? 'CANDIDATE' : 'POSSIBLE');
+    // A candidate needs distinct payer AND payee in the legs: an invoke
+    // moving stablecoin with no identifiable parties (missing/truncated
+    // balance changes) is POSSIBLE at best, never envelope-graded as a
+    // payment between parties we cannot name.
+    const candidate = score >= 6 && payer && payee && payer !== payee;
+    if (!candidate && score >= 6) {
+      counterevidence.push('invoke legs do not name distinct payer and payee');
+    }
+    return done(candidate ? 'CANDIDATE_AGENT_PAYMENT' : 'POSSIBLE_AGENT_PAYMENT',
+      score, candidate ? 'CANDIDATE' : 'POSSIBLE');
   }
   let score = 4;
   if (op.type === 'payment') reasons.push('classic stablecoin payment (not a SAC transfer invocation)');

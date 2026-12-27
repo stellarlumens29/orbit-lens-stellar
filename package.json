@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/run.mjs",
+    "test": "node test/run.mjs && node test/client-worker-hardening.mjs",
     "settle": "node scripts/settle.mjs",
     "usdc": "node scripts/usdc-testnet.mjs",
     "usdc-mainnet": "node scripts/usdc-mainnet-settle.mjs",
@@ -13,7 +13,10 @@
     "build:public": "node scripts/build-public.mjs",
     "eval": "node scripts/eval.mjs",
     "enforcement": "node scripts/enforcement-proof.mjs",
-    "verify:mainnet": "node scripts/verify-mainnet.mjs"
+    "verify:mainnet": "node scripts/verify-mainnet.mjs",
+    "smoke": "node scripts/judge-smoke.mjs",
+    "demo:intent": "node scripts/intent-demo.mjs",
+    "test:hardening": "node test/client-worker-hardening.mjs"
   },
   "type": "module",
   "version": "1.0.0",
@@ -22,7 +25,7 @@
     "@x402/fetch": "2.35.0",
     "@x402/stellar": "2.35.0"
   },
-  "description": "Agent payments observatory + persistent Horizon indexer + live payee catalog + policy firewall + self-hosted x402 facilitator for Stellar, with real mainnet contract + USDC settlement proof",
+  "description": "Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator \u2014 with a receipt for every decision.",
   "license": "MIT",
   "overrides": {
     "axios": "1.23.0"

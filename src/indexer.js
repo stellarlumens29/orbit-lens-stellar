@@ -694,9 +694,30 @@ export function createIndexer({
       retained: rows.length,
       rowCap: INDEX_ROW_CAP, scoredCap: INDEX_SCORED_CAP,
       prunedTotal: data.prunedTotal, pruneChain: data.pruneChain,
-      scoredRetained: likely.length + possible.length,
+      // Scored = retained rows triaged above OTHER (candidate label,
+      // including envelope-demoted counter-evidence, plus possible).
+      // likely+possible alone understated it by the demoted rows.
+      scoredRetained: rows.filter((r) => r.label !== 'OTHER').length,
       verified: verified.length, strong: strong.length, candidate: candidate.length,
       counterevidence: counter.length,
+      // Counter-evidence has two sources that must never be summed
+      // against the envelope-graded denominator: rows demoted by
+      // envelope grading (evidenceStatus graded) and rows triaged
+      // COUNTEREVIDENCE at Horizon-shape level, never envelope-graded
+      // (self/path conversions). counterevidenceGraded +
+      // counterevidenceTriage == counterevidence, always; only the
+      // graded part belongs in any "envelopes graded" breakdown.
+      counterevidenceGraded: counter.filter((r) => r.evidenceStatus === 'graded').length,
+      counterevidenceTriage: counter.filter((r) => r.evidenceStatus !== 'graded').length,
+      other: rows.filter((r) => tierOf(r) === 'OTHER').length,
+      // Denominators, stated once so no surface has to guess:
+      // indexedTotal is cumulative operations ever seen (incl. pruned);
+      // every tier/label count above is over retained rows only.
+      denominators: {
+        indexedTotal: 'cumulative operations ever indexed, including pruned rows',
+        tierCounts: 'retained rows only (retained field), window oldestAt..newestAt',
+        evidenceGraded: 'retained candidate-label rows whose envelope was decoded and graded',
+      },
       likely: likely.length,
       possible: possible.length,
       likelyVolumeUsdc: +likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,

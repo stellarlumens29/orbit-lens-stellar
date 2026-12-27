@@ -1,14 +1,16 @@
 # DoraHacks submission draft — Stellar Hacks: Full Orbit
-# Status: DRAFT ONLY. Not submitted. Needs stellar ACC before final submit.
+# Status: SUBMITTED 27 Dec 2026 (DoraHacks build 56747). This file is the
+# paste-ready wording for any description edit — edit only on stellar ACC.
 
 ## Project name
 Orbit Lens — Agent Payments Observatory for Stellar
 
 ## One-liner
-See agent payments on Stellar, then guard them: a live x402/MPP observatory
-plus a policy firewall whose allowed payments settle for real on Stellar
-mainnet (x402 USDC, self-hosted facilitator) with the receipt hash anchored
-in the transaction memo.
+Orbit Lens is the evidence-and-policy layer for agent payments on Stellar:
+it grades live x402/MPP-shaped payments check by check, gates an agent's
+spend behind allowlists, caps and human approval, and settles exact-scheme
+USDC payments on mainnet through its own facilitator — with a receipt for
+every decision.
 
 ## Description (paste-ready)
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
@@ -33,9 +35,12 @@ search/sort/filter, free CSV/JSON export and a per-transaction evidence API
 (GET /api/evidence) sit on the same index. On-chain data verifies protocol
 shape; it cannot distinguish x402 exact from MPP sponsored charge, and
 Orbit Lens labels that honestly instead of guessing. Measured 26 Dec
-02:35 UTC: 233,154 operations indexed, 211 candidate envelopes graded —
-0 verified, 1 strong SAC transfer ($20.00, evidence 92/100), 256
-counter-evidence, 2,267 possible classic/path payments, 1 catalog payee.
+02:35 UTC: 233,154 operations seen cumulative, tier counts over
+12,478 retained rows — 211 candidate envelopes envelope-graded
+(0 verified, 1 strong SAC transfer $20.00 evidence 92/100, 210 demoted
+to counter-evidence) plus 46 triage-level counter-evidence never
+envelope-graded (256 tier total), 2,267 possible classic/path
+payments, 1 catalog payee.
 Agent-payment-shaped mainnet traffic is rare in this window; the product
 shows the evidence rather than inflating it. Orbit's own testnet
 facilitator settlement grades VERIFIED_PROTOCOL_SHAPE at 100/100.
@@ -44,9 +49,15 @@ Orbit Guard: before an agent pays a 402 challenge, a policy firewall checks
 allowlist, per-call cap, daily cap and human-approval threshold. Every
 decision gets a receipt. Allowed payments settle for real on Stellar mainnet
 (x402 exact-scheme USDC through Orbit's own facilitator) and on testnet,
-with the receipt hash anchored in the transaction memo, so the policy
-decision and the on-chain payment verify each other. A paid endpoint demo
-(GET /api/paid/weather) answers a real HTTP 402 with x402-style payment
+with the receipt hash anchored in the transaction memo on the testnet
+settlement proof, so the policy decision and the on-chain payment verify
+each other there. Honest scope: the mainnet Orbit Guard contract authorize
+records spend and burns a nonce — it is a policy ledger, not bound to the
+USDC transfer itself; enforcement proof (co-signer op_bad_auth) is testnet
+multisig. The public paid endpoint's replay/cap/rate guard is an atomic
+Cloudflare Durable Object, live and verified (402 pubnet terms). External
+traction is still zero — all traffic so far is our own, labelled as such. A paid endpoint demo
+(GET /api/paid/orbit-snapshot) answers a real HTTP 402 with x402-style payment
 requirements.
 
 Control plane (non-custodial): multi-agent registry with velocity caps
@@ -84,7 +95,7 @@ public/paid-endpoint-proof.json).
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
 - Repo (public, MIT): https://github.com/stellarlumens29/orbit-lens-stellar
-- Run: npm install && npm start  ->  http://localhost:4177
+- Run: npm ci && npm start  ->  http://localhost:4177
 - Tests: npm test
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)
 

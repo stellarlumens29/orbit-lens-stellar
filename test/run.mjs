@@ -18,6 +18,11 @@ import { verifySettlementTx, stableLegs } from '../src/verify.js';
 import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
 import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
 import { emptyGuardState, guardRate, guardReserve, guardRelease, guardCommit, fingerprintMaterial } from '../worker/src/guard.js';
+import { attestIntent, verifyIntentBinding, createNonceRegistry, normalizeIntent } from '../src/intent.js';
+import { checkKeySeparation, assertKeySeparation, auditAppend, auditVerify, AUDIT_CAP } from '../src/audit.js';
+import { runDemo } from '../scripts/intent-demo.mjs';
+import { unitEconomics, LIVE_PRICE_USDC } from '../src/pricing.js';
+import { OrbitLensClient, mcpManifest, MCP_TOOLS } from '../src/client.js';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -916,6 +921,15 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   try {
     const stateRes = await fetch(s.base + '/api/state');
     assert.match(stateRes.headers.get('content-security-policy') || '', /script-src 'self'/);
+    assert.equal(stateRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(stateRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(stateRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(stateRes.headers.get('permissions-policy') || '', /camera=\(\)/);
+    assert.equal(stateRes.headers.get('cross-origin-opener-policy'), 'same-origin');
+    assert.equal(stateRes.headers.get('cache-control'), 'no-store');
+    const headRes = await fetch(s.base + '/index.html', { method: 'HEAD' });
+    assert.equal(headRes.headers.get('x-frame-options'), 'DENY');
+    assert.match(headRes.headers.get('permissions-policy') || '', /payment=\(\)/);
     // Cross-origin POST (CSRF from a visited page) forbidden
     const csrf = await post(s.base, '/api/policy', { dailyCapUsdc: 1 },
       { origin: 'https://evil.example' });
@@ -1104,6 +1118,23 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   const noGuard = await paidWorker.fetch(
     new Request('https://x.example/api/paid/orbit-snapshot'), {});
   assert.equal(noGuard.status, 503);
+  // Machine discovery: free, no guard needed, terms + honest scope
+  {
+    const d = await paidWorker.fetch(new Request('https://x.example/.well-known/x402'), {});
+    assert.equal(d.status, 200);
+    const dj = await d.json();
+    assert.equal(dj.resources[0].priceUsdc, 0.01);
+    assert.equal(dj.resources[0].network, 'stellar:pubnet');
+    assert.match(dj.honestScope, /does not itself move USDC/);
+    assert.match(dj.honestScope, /External users claimed: none yet/);
+    assert.equal(d.headers.get('x-content-type-options'), 'nosniff');
+    const oa = await paidWorker.fetch(new Request('https://x.example/openapi.json'), {});
+    assert.equal(oa.status, 200);
+    const oj = await oa.json();
+    assert.equal(oj.openapi, '3.1.0');
+    assert.ok(oj.paths['/api/paid/orbit-snapshot'].get.responses['402']);
+    assert.match(oj.info['x-honest-scope'], /does not itself move USDC/);
+  }
 
   // README: judge path first, mainnet before testnet, 64-char ALLOW hash
   const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
@@ -1134,6 +1165,244 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     assert.equal(r.status, 503);
     assert.equal((await r.json()).code, 'persist_failed');
   } finally { await stopServer(s.child); }
+}
+
+// Positioning + traction honesty: one canonical sentence everywhere,
+// no stale deployment/indexer claims, self-traffic never sold as users
+{
+  const norm = (s) => s.replace(/\s+/g, ' ');
+  const pos = "evidence-and-policy layer for agent payments on Stellar";
+  const dossier = fs.readFileSync(new URL('../JUDGE-DOSSIER.md', import.meta.url), 'utf8');
+  const indexHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const docsHtml = fs.readFileSync(new URL('../docs/index.html', import.meta.url), 'utf8');
+  const readme2 = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  for (const doc of [readme2, dossier, indexHtml]) assert.ok(norm(doc).includes(pos));
+  assert.equal(docsHtml, indexHtml); // Pages copy never drifts
+  assert.ok(!readme2.includes('Not yet deployed'));
+  assert.ok(!dossier.includes('169 payees'));
+  assert.ok(readme2.includes('External users/customers claimed: none yet'));
+  assert.ok(norm(dossier).includes('No external users or customers are claimed'));
+  assert.ok(norm(indexHtml).includes('No external users are claimed yet'));
+  assert.ok(readme2.indexOf('Traction, honestly') < readme2.indexOf('## Proof it runs on Stellar'));
+  assert.ok(dossier.indexOf('Verify in 60 seconds') < dossier.indexOf('Verify deeper in 5 minutes'));
+  assert.ok(readme2.includes('https://youtu.be/2lbDqJd0lBI'));
+}
+
+// Classifier + indexer stats honesty: denominators, intervals and
+// snapshot arithmetic must reconcile on every surface, forever.
+{
+  const ev = evaluateClassifier();
+  assert.equal(ev.positives + ev.negatives, ev.cases);
+  assert.equal(ev.tp + ev.fp + ev.fn + ev.tn, ev.cases);
+  assert.deepEqual(
+    [ev.cases, ev.positives, ev.negatives, ev.tp, ev.fp, ev.fn, ev.tn],
+    [34, 9, 25, 9, 0, 0, 25]);
+  assert.equal(ev.precision, 1); assert.equal(ev.recall, 1); assert.equal(ev.f1, 1);
+  // Perfect on 9 positives is [0.701, 1] at 95%, never certainty.
+  assert.equal(ev.wilson95.precision.low, 0.7009);
+  assert.equal(ev.wilson95.recall.low, 0.7009);
+  assert.equal(ev.wilson95.exactLabelAccuracy.low, 0.8985);
+  assert.equal(ev.gate.pass, true); assert.equal(ev.gate.f1Min, 0.95);
+  const confusionTotal = Object.values(ev.confusion)
+    .reduce((a, row) => a + Object.values(row).reduce((x, y) => x + y, 0), 0);
+  assert.equal(confusionTotal, ev.cases);
+  assert.equal(ev.confusion.CANDIDATE_AGENT_PAYMENT.CANDIDATE_AGENT_PAYMENT, 9);
+  // Indexer snapshot proof: internal arithmetic + docs mirror + the
+  // graded/triage counter-evidence split that README/dossier cite.
+  const proof = JSON.parse(fs.readFileSync(new URL('../public/indexer-proof.json', import.meta.url), 'utf8'));
+  const proofDocs = JSON.parse(fs.readFileSync(new URL('../docs/indexer-proof.json', import.meta.url), 'utf8'));
+  assert.deepEqual(proofDocs, proof);
+  assert.equal(proof.counterevidenceGraded + proof.counterevidenceTriage, proof.counterevidence);
+  assert.equal(proof.evidenceGraded,
+    proof.verified + proof.strong + proof.candidate + proof.counterevidenceGraded);
+  assert.equal(proof.verified + proof.strong + proof.candidate + proof.counterevidence
+    + proof.possible + proof.otherRetained, proof.retained);
+  assert.equal(proof.history.buckets.reduce((a, b) => a + b.ops, 0), proof.retained);
+  assert.equal(proof.history.buckets.reduce((a, b) => a + b.counterevidence, 0),
+    proof.counterevidenceGraded);
+  assert.ok(proof.indexedTotal > proof.retained); // cumulative vs retained window
+  assert.ok(proof.denominators && proof.denominators.tierCounts.includes('retained'));
+  // No surface may resurrect the pre-grading 169-payee claim or sum
+  // triage counter-evidence against the envelope-graded denominator.
+  for (const rel of ['../README.md', '../JUDGE-DOSSIER.md', '../SUBMIT-PACK-20261226.md',
+    '../docs/dorahacks-submission-draft.md']) {
+    const doc = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.ok(!doc.includes('169 catalog payees') && !doc.includes('169 payees'), rel);
+    assert.ok(!/211[^.]*256 counter/.test(doc.replace(/\s+/g, ' ')), rel);
+    assert.ok(doc.includes('233,154'), rel);
+  }
+  // Live stats() carries the same split + denominators as the proof.
+  const stIdx = createIndexer({ file: null, fetchFn: async () => { throw new Error('offline'); }, logger: { warn() {} } });
+  const st = stIdx.snapshot().stats;
+  assert.equal(st.counterevidenceGraded + st.counterevidenceTriage, st.counterevidence);
+  assert.ok(st.denominators.indexedTotal.includes('cumulative'));
+}
+
+// ---- Upgrade: intent attestation + counterfactual (innovation),
+// payment binding + key separation + audit chain (security),
+// SDK/MCP/pricing surface (market). Local only, honest scope. ----
+{
+  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55), C = 'G' + 'C'.repeat(55);
+  const base = { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
+    resource: '/api/paid/weather', nonce: 'nonce-0001', evidenceScore: 92 };
+  const out = attestIntent(base, { now: 1_700_000_000_000, payeeSeen: true });
+  assert.equal(out.decision.decision, 'ALLOW');
+  assert.match(out.intentId, /^[0-9a-f]{64}$/);
+  assert.equal(out.risk.band, 'low');
+  assert.ok(out.counterfactual.rows.some((r) => r.name === 'strict'));
+  assert.ok(out.counterfactual.rows.some((r) => r.name === 'permissive'));
+  assert.match(out.honestScope, /does not move USDC/);
+  // Binding: any field drift after attestation fails closed
+  assert.equal(verifyIntentBinding(out.intent, out.intentId, { now: 1_700_000_100_000 }).ok, true);
+  assert.equal(verifyIntentBinding({ ...out.intent, amountUsdc: 5 }, out.intentId, { now: 1_700_000_100_000 }).ok, false);
+  assert.equal(verifyIntentBinding({ ...out.intent, payee: C }, out.intentId, { now: 1_700_000_100_000 }).ok, false);
+  assert.equal(verifyIntentBinding({ ...out.intent, resource: '/other' }, out.intentId, { now: 1_700_000_100_000 }).ok, false);
+  assert.equal(verifyIntentBinding(out.intent, out.intentId, { now: 1_700_000_000_000 + 301_000 }).ok, false); // expired
+  // Validation: self-pay, excess precision, bad nonce/host all rejected
+  assert.ok(normalizeIntent({ ...base, payee: A }).error);
+  assert.ok(normalizeIntent({ ...base, amountUsdc: 0.12345678 }).error);
+  assert.ok(normalizeIntent({ ...base, nonce: 'x' }).error);
+  assert.ok(normalizeIntent({ ...base, host: 'not a host' }).error);
+  assert.ok(normalizeIntent({ ...base, amountUsdc: true }).error);
+  // Counterfactual flip is named, not left to binary search
+  const denied = attestIntent({ ...base, amountUsdc: 2, nonce: 'nonce-0002' },
+    { now: 1_700_000_000_000 });
+  assert.equal(denied.decision.decision, 'DENY');
+  assert.match(denied.counterfactual.smallestFlip, /perCallCapUsdc/);
+  assert.equal(denied.counterfactual.rows.find((r) => r.name === 'permissive').decision, 'ALLOW');
+  // Risk factors are named and weighted
+  const risky = attestIntent({ ...base, nonce: 'nonce-0003', evidenceScore: 10 },
+    { now: 1_700_000_000_000, velocityLastHour: 25 });
+  assert.ok(risky.risk.score >= 50);
+  assert.ok(risky.risk.factors.some((f) => f.name === 'evidence-weak'));
+  // Nonce one-shot
+  const reg = createNonceRegistry();
+  assert.equal(reg.claim(A, 'n1', out.intent.expiresAt, 1_700_000_000_000), true);
+  assert.equal(reg.claim(A, 'n1', out.intent.expiresAt, 1_700_000_000_000), false);
+  assert.equal(reg.claim(B, 'n1', out.intent.expiresAt, 1_700_000_000_000), true);
+
+  // Key separation: reuse across roles is detected, required = throws
+  assert.equal(checkKeySeparation({ facilitator: A, contractAdmin: B, deployer: C }).ok, true);
+  const shared = checkKeySeparation({ facilitator: A, contractAdmin: A });
+  assert.equal(shared.ok, false);
+  assert.deepEqual(shared.shared[0].roles.sort(), ['contractAdmin', 'facilitator']);
+  assert.throws(() => assertKeySeparation({ facilitator: A, deployer: A }, { required: true }),
+    /key separation/);
+  assert.equal(checkKeySeparation({ facilitator: 'nope' }).ok, false);
+  assert.match(checkKeySeparation({}).scope, /unknown, not proven separate/);
+
+  // Audit chain: append, verify, edit/delete breaks at the link
+  const chain = [];
+  auditAppend(chain, { kind: 'intent', intentId: out.intentId, secret: 'never-stored' });
+  auditAppend(chain, { kind: 'decision', decision: 'ALLOW' });
+  assert.equal(auditVerify(chain).ok, true);
+  assert.ok(!JSON.stringify(chain).includes('never-stored'));
+  const edited = JSON.parse(JSON.stringify(chain)); edited[0].kind = 'forged';
+  assert.equal(auditVerify(edited).ok, false);
+  const deleted = [chain[1]];
+  assert.equal(auditVerify(deleted).ok, false);
+
+  // Pricing model: arithmetic reconciles, tiers labelled, no fake traction
+  const eco = unitEconomics({ callsPerDay: 1000, expectedMonthlyLossUsdc: 100 });
+  assert.equal(eco.daily.grossUsdc, 1000 * LIVE_PRICE_USDC);
+  assert.ok(Math.abs(eco.daily.sellerNetUsdc
+    - (eco.daily.grossUsdc - eco.daily.facilitatorUsdc - eco.daily.networkFeesUsdc)) < 1e-6);
+  assert.equal(eco.monthly.guardBreaksEven, true); // 80 avoided > 49 cost
+  assert.match(eco.honestScope, /external users claimed: none yet/);
+  assert.ok(eco.tiers.some((t) => /not live/.test(t.status)));
+  assert.ok(unitEconomics({ callsPerDay: -1 }).error);
+  assert.ok(unitEconomics({ facilitatorFeePct: 101 }).error);
+
+  // SDK client + MCP manifest: decision/read only, no signing surface
+  const calls = [];
+  const client = new OrbitLensClient({ guardUrl: 'https://guard.example', token: 't',
+    fetchFn: async (url, init) => { calls.push([url, init]);
+      return { status: 200, headers: new Headers(), text: async () => '{"ok":true}' }; } });
+  await client.evaluateSpend({ host: 'api.weather.example', amountUsdc: 0.05 });
+  assert.match(calls[0][0], /\/api\/control\/evaluate$/);
+  assert.equal(calls[0][1].headers.authorization, 'Bearer t');
+  const manifest = mcpManifest();
+  assert.equal(manifest.tools.length, MCP_TOOLS.length);
+  assert.ok(manifest.tools.every((t) => !/sign|spend_funds|pay_now/.test(t.name)));
+  assert.match(manifest.description, /no signing, no custody/);
+}
+
+// ---- Layer 2: persistence, classifier hardening, docs drift guard ----
+{
+  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55);
+  // Deep secret strip: nested token/authorization never enter the chain
+  const chain = [];
+  auditAppend(chain, { kind: 'x', auth: { token: 'nested-secret', ok: 1 },
+    list: [{ password: 'p', v: 2 }], authorization: 'Bearer nope' });
+  const ser = JSON.stringify(chain);
+  assert.ok(!ser.includes('nested-secret') && !ser.includes('Bearer nope'));
+  assert.ok(ser.includes('"ok":1') && ser.includes('"v":2'));
+  assert.equal(auditVerify(chain).ok, true);
+  // Full chain fails closed, never evicts history
+  const full = Array.from({ length: AUDIT_CAP }, (_, i) => ({ seq: i }));
+  assert.throws(() => auditAppend(full, { kind: 'x' }), /audit chain full/);
+  // Boolean evidence/ttl rejected, not coerced
+  const base = { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
+    resource: '/r', nonce: 'nonce-1001' };
+  assert.ok(normalizeIntent({ ...base, evidenceScore: true }).error);
+  assert.ok(normalizeIntent({ ...base, ttlSec: true }).error);
+  // Nonce registry snapshot/restore: restart cannot resurrect a nonce
+  const reg = createNonceRegistry();
+  const exp = new Date(Date.now() + 300_000).toISOString();
+  assert.equal(reg.claim(A, 'nonce-1001', exp), true);
+  const restored = createNonceRegistry({ initial: reg.entries() });
+  assert.equal(restored.claim(A, 'nonce-1001', exp), false);
+  assert.equal(createNonceRegistry({ initial: [{ key: 'junk', exp: Date.now() + 9e9 }] }).size(), 0);
+  // State persistence roundtrip: audit chain + nonces survive, tamper visible
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-layer2-'));
+  const file = path.join(dir, 'state.json');
+  const store = createStateStore(file); const data = store.load();
+  auditAppend(data.auditChain, { kind: 'intent-attestation', intentId: 'a'.repeat(64) });
+  data.intentNonces = reg.entries();
+  store.save();
+  const reloaded = createStateStore(file).load();
+  assert.equal(auditVerify(reloaded.auditChain).ok, true);
+  assert.equal(reloaded.intentNonces.length, 1);
+  assert.equal(createNonceRegistry({ initial: reloaded.intentNonces })
+    .claim(A, 'nonce-1001', exp), false);
+  const tampered = JSON.parse(fs.readFileSync(file, 'utf8'));
+  tampered.auditChain[0].kind = 'forged';
+  fs.writeFileSync(file, JSON.stringify(tampered));
+  const afterTamper = createStateStore(file).load();
+  assert.equal(afterTamper.auditChain.length, 1); // kept, not silently reset
+  assert.equal(auditVerify(afterTamper.auditChain).ok, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+  // Classifier: unnamed parties cannot be a candidate; eval grew to 34
+  assert.equal(GOLDEN_CASES.length, 34);
+  const ev = evaluateClassifier();
+  assert.equal(ev.f1, 1); assert.equal(ev.exactLabelAccuracy, 1);
+  assert.ok(ev.wilson95.precision.low > 0.6);
+  // Offline demo runs with no network/keys and proves its own claims
+  const demo = runDemo(1_700_000_000_000);
+  assert.equal(demo.decision.decision, 'ALLOW');
+  assert.equal(demo.nonceClaimedOnce, true);
+  assert.equal(demo.nonceReplayAccepted, false);
+  assert.equal(demo.amountDriftAccepted, false);
+  assert.equal(demo.audit.ok, true);
+  assert.equal(demo.classifierEval.cases, 34);
+  // Docs drift guard: every /api/ route named in docs/API.md exists in
+  // server.mjs or worker source; SECURITY.md keeps limitations honest
+  const apiDoc = fs.readFileSync(new URL('../docs/API.md', import.meta.url), 'utf8');
+  const serverSrc = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  const workerSrc = fs.readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
+  const routes = [...new Set([...apiDoc.matchAll(/\/api\/[a-z][a-z/-]*/g)].map((m) => m[0].replace(/\/$/, '')))];
+  assert.ok(routes.length >= 20);
+  for (const r of routes) {
+    // Exact route, or a documented child of a prefix route (/api/paid/*)
+    const parent = r.slice(0, r.lastIndexOf('/') + 1);
+    assert.ok(serverSrc.includes(r) || workerSrc.includes(r)
+      || serverSrc.includes("startsWith('" + parent + "')"),
+      'docs/API.md route not in code: ' + r);
+  }
+  const secDoc = fs.readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  assert.match(secDoc, /not payment\s+enforcement/);
+  assert.match(secDoc, /No external users yet/);
+  assert.ok(!/S[A-Z2-7]{55}/.test(apiDoc + secDoc), 'no secret-shaped strings in docs');
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

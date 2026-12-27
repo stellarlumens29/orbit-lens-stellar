@@ -47,20 +47,52 @@ export const GOLDEN_CASES = [
   { name: 'trustline change', op: { type: 'change_trust', source_account: A, asset_code: 'USDC', asset_issuer: ISSUER }, expected: 'OTHER' },
   { name: 'invoke zero amount legs', op: invoke(A, B, '0.0000000'), expected: 'OTHER' },
   { name: 'invoke garbage amount', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: ISSUER, amount: 'NaN', from: A, to: B, type: 'transfer' }] }, expected: 'OTHER' },
+  // Adversarial batch (audit layer 2): parser junk, issuer/network
+  // confusion, boundary amounts, unnamed parties.
+  { name: 'invoke negative amount', op: invoke(A, B, '-5.0000000'), expected: 'OTHER' },
+  { name: 'invoke amount junk suffix', op: invoke(A, B, '0.05evil'), expected: 'OTHER' },
+  { name: 'invoke lowercase usdc code verified issuer', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'usdc', asset_issuer: ISSUER, amount: '0.0500000', from: A, to: B, type: 'transfer' }] }, expected: 'CANDIDATE_AGENT_PAYMENT' },
+  { name: 'invoke EURC unverified issuer', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'EURC', asset_issuer: SPOOF, amount: '0.0500000', from: A, to: B, type: 'transfer' }] }, expected: 'OTHER' },
+  { name: 'invoke exactly $1000 boundary', op: invoke(A, B, '1000.0000000'), expected: 'CANDIDATE_AGENT_PAYMENT' },
+  { name: 'invoke just over $1000 treasury', op: invoke(A, B, '1000.0000001'), expected: 'OTHER' },
+  { name: 'classic dust payment', op: { type: 'payment', source_account: A, to: B, asset_code: 'USDC', asset_issuer: ISSUER, amount: '0.0000001' }, expected: 'POSSIBLE_AGENT_PAYMENT' },
+  { name: 'classic self payment', op: { type: 'payment', source_account: A, to: A, asset_code: 'USDC', asset_issuer: ISSUER, amount: '1.0000000' }, expected: 'OTHER' },
+  { name: 'invoke mint plus transfer legs', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: [...legs(A, B, '0.0500000'), ...legs(A, B, '0.0500000', ISSUER, 'mint')] }, expected: 'CANDIDATE_AGENT_PAYMENT' },
+  { name: 'invoke unnamed parties not candidate', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: ISSUER, amount: '0.0500000', type: 'transfer' }] }, expected: 'POSSIBLE_AGENT_PAYMENT' },
+  { name: 'testnet issuer on mainnet is spoof', network: 'mainnet', op: { type: 'invoke_host_function', source_account: A, asset_balance_changes: legs(A, B, '0.0500000', TESTNET_ISSUER) }, expected: 'OTHER' },
+  { name: 'mainnet issuer on testnet is spoof', network: 'testnet', op: invoke(A, B, '0.0500000'), expected: 'OTHER' },
 ];
+
+// Wilson score interval (95%): with only a handful of positive fixtures
+// a perfect point estimate is weak evidence, so every headline rate
+// ships with its interval instead of letting "F1 1.0" imply certainty.
+export function wilson95(k, n) {
+  if (!n) return null;
+  const z = 1.959964, p = k / n, d = 1 + (z * z) / n;
+  const c = p + (z * z) / (2 * n);
+  const m = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+  return { k, n, low: +Math.max(0, (c - m) / d).toFixed(4), high: +Math.min(1, (c + m) / d).toFixed(4) };
+}
+
+export const EVAL_F1_GATE = 0.95;
 
 export function evaluateClassifier(cases = GOLDEN_CASES) {
   let tp = 0, fp = 0, fn = 0, tn = 0, exact = 0;
   const failures = [];
   const buckets = new Map();
+  // Full per-label confusion (expected -> predicted): the binary
+  // candidate triage numbers alone hide POSSIBLE vs OTHER swaps.
+  const confusion = {};
   for (const c of cases) {
-    const r = classifyOp(c.op);
+    const r = classifyOp(c.op, c.network || null);
     const predCand = r.label === 'CANDIDATE_AGENT_PAYMENT';
     const trueCand = c.expected === 'CANDIDATE_AGENT_PAYMENT';
     if (predCand && trueCand) tp++; else if (predCand) fp++;
     else if (trueCand) fn++; else tn++;
     if (r.label === c.expected) exact++;
     else failures.push({ name: c.name, expected: c.expected, got: r.label, score: r.score });
+    confusion[c.expected] = confusion[c.expected] || {};
+    confusion[c.expected][r.label] = (confusion[c.expected][r.label] || 0) + 1;
     const b = Math.min(90, Math.floor(r.confidencePct / 10) * 10);
     const e = buckets.get(b) || { bucket: `${b}-${b + 10}`, n: 0, candidate: 0 };
     e.n++; if (trueCand) e.candidate++;
@@ -70,12 +102,26 @@ export function evaluateClassifier(cases = GOLDEN_CASES) {
   const recall = tp + fn ? tp / (tp + fn) : (cases.length ? 1 : 0);
   const f1 = precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
   return {
-    cases: cases.length, tp, fp, fn, tn,
+    cases: cases.length,
+    positives: tp + fn, negatives: tn + fp,
+    tp, fp, fn, tn,
     precision: +precision.toFixed(4), recall: +recall.toFixed(4), f1: +f1.toFixed(4),
     exactLabelAccuracy: cases.length ? +(exact / cases.length).toFixed(4) : 0,
-    calibration: [...buckets.values()].sort((a, b) => a.bucket.localeCompare(b.bucket))
+    exactLabel: { correct: exact, cases: cases.length },
+    // Denominators + uncertainty: precision is tp/(tp+fp), recall is
+    // tp/(tp+fn); on the golden set both denominators are single-digit.
+    wilson95: {
+      precision: wilson95(tp, tp + fp),
+      recall: wilson95(tp, tp + fn),
+      exactLabelAccuracy: wilson95(exact, cases.length),
+    },
+    confusion,
+    calibration: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([, e]) => e)
       .map((e) => ({ ...e, candidateRate: +(e.candidate / e.n).toFixed(3) })),
+    calibrationNote: 'buckets with n<5 are anecdotes, not calibration evidence; empty buckets omitted',
+    gate: { f1Min: EVAL_F1_GATE, pass: f1 >= EVAL_F1_GATE && failures.length === 0 },
     failures,
-    scope: 'hand-labeled protocol-shape fixtures; measures triage, not agent intent',
+    scope: 'synthetic hand-labeled protocol-shape fixtures (same-author labels); measures triage shape, not agent intent and not field accuracy on mainnet traffic',
+    reproduce: 'npm run eval  (offline, deterministic; exit 1 below the F1 gate)',
   };
 }

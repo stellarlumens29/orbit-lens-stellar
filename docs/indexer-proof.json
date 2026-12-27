@@ -12,11 +12,15 @@
   "strong": 1,
   "candidate": 0,
   "counterevidence": 256,
+  "counterevidenceGraded": 210,
+  "counterevidenceTriage": 46,
   "evidenceGraded": 211,
   "evidencePending": 0,
   "avgEvidenceScore": 59,
   "likely": 1,
   "possible": 2267,
+  "scoredRetained": 2478,
+  "otherRetained": 9954,
   "likelyVolumeUsdc": 20,
   "catalogSize": 1,
   "cursor": "284292161724710915",
@@ -229,5 +233,11 @@
       "sampleTx": "768ebcc230fd82729355daa8974aaa801391ee48c65bfd6604d06739a7b1d3e6"
     }
   ],
-  "note": "Snapshot of the local persistent index at syncedAt. Horizon rows are triage; candidate envelopes are decoded and graded against the x402 exact / MPP charge protocol shape (verified / strong / candidate / counter-evidence). Catalog entries are payees of candidate-or-better SAC transfers only; classic/path payments never mint entries. On-chain shape cannot distinguish x402 exact from MPP sponsored charge. sampleTx verifiable."
+  "note": "Snapshot of the local persistent index at syncedAt. Horizon rows are triage; candidate envelopes are decoded and graded against the x402 exact / MPP charge protocol shape (verified / strong / candidate / counter-evidence). Catalog entries are payees of candidate-or-better SAC transfers only; classic/path payments never mint entries. On-chain shape cannot distinguish x402 exact from MPP sponsored charge. sampleTx verifiable.",
+  "denominators": {
+    "indexedTotal": "cumulative operations ever indexed, including pruned rows",
+    "tierCounts": "retained rows only (retained field), window oldestAt..newestAt",
+    "evidenceGraded": "retained candidate-label rows whose envelope was decoded and graded; equals verified+strong+candidate+counterevidenceGraded in this snapshot",
+    "counterevidence": "counterevidenceGraded (envelope demotions) + counterevidenceTriage (Horizon-shape self/path conversions, never envelope-graded)"
+  }
 }

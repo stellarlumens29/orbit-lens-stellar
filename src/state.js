@@ -24,6 +24,8 @@ export const LEDGER_CAP = 1000;
 export const APPROVALS_CAP = 100;
 export const REPLAY_CAP = 1000;
 export const REPLAY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const AUDIT_CHAIN_CAP = 5000;
+export const INTENT_NONCE_CAP = 10000;
 
 const FP_RE = /^[0-9a-f]{64}$/;
 
@@ -54,6 +56,11 @@ function defaults() {
     // minute buckets are not evictable by ledger churn, persist across
     // restarts, and are pruned only by age (8 days > weekly window).
     agentUsage: {},
+    // Tamper-evident audit chain (src/audit.js) + claimed intent nonces:
+    // both survive restart, so a reboot cannot resurrect a nonce inside
+    // its TTL or silently reset the decision history.
+    auditChain: [],
+    intentNonces: [], // [{ key: 'G...:nonce', exp: epoch ms }]
   };
 }
 
@@ -217,6 +224,26 @@ function normalise(parsed, now) {
       recordAgentSpend(data, rec.agentId, rec.amountUsdc, new Date(rec.at));
     }
   }
+  if (Array.isArray(parsed.auditChain)) {
+    // Shape-filter only, deliberately NOT re-verified-and-dropped here:
+    // a tampered chain must stay visible as auditVerify ok:false on
+    // /api/security, not be silently reset to a clean-looking empty one.
+    data.auditChain = parsed.auditChain
+      .filter((x) => x && typeof x === 'object' && !Array.isArray(x)
+        && Number.isInteger(x.seq) && typeof x.prev === 'string'
+        && typeof x.hash === 'string')
+      .slice(0, AUDIT_CHAIN_CAP);
+  }
+  if (Array.isArray(parsed.intentNonces)) {
+    const seenNonce = new Set();
+    data.intentNonces = parsed.intentNonces
+      .filter((x) => x && typeof x.key === 'string'
+        && /^[GC][A-Z2-7]{55}:[A-Za-z0-9_-]{8,128}$/.test(x.key)
+        && Number.isFinite(x.exp) && x.exp > now && x.exp <= now + 3900e3
+        && !seenNonce.has(x.key) && seenNonce.add(x.key))
+      .map((x) => ({ key: x.key, exp: x.exp }))
+      .slice(0, INTENT_NONCE_CAP);
+  }
   if (Array.isArray(parsed.agents)) {
     const seen = new Set(); const agents = [];
     for (const raw of parsed.agents.slice(0, 50)) {
@@ -250,6 +277,11 @@ export function createStateStore(file, { now = Date.now, logger = console } = {}
         }
         if (!Object.keys(buckets).length) delete data.agentUsage[agentId];
       }
+    }
+    if (Array.isArray(data.intentNonces)) {
+      const live = data.intentNonces.filter((x) => x && x.exp > t)
+        .slice(0, INTENT_NONCE_CAP);
+      data.intentNonces.length = 0; data.intentNonces.push(...live);
     }
     if (data.spentDays) {
       const cutoff = new Date(t - 14 * 24 * 3600e3).toISOString().slice(0, 10);

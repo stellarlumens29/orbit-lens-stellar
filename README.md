@@ -2,6 +2,8 @@
 
 Built for **Stellar Hacks: Full Orbit** by [@stellarlumens29](https://github.com/stellarlumens29).
 
+> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every decision.**
+
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
 hackathon's own Ideas page says so. Orbit Lens indexes live Stellar operations
 from Horizon, triages candidate agent payments and then decodes their
@@ -12,7 +14,7 @@ receipts for every decision). Allowed payments **settle for real on Stellar
 mainnet** (x402 exact-scheme USDC, self-hosted facilitator) and on testnet;
 the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
-**Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/
+**Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/ · **Demo video:** https://youtu.be/2lbDqJd0lBI · **Launch post:** https://x.com/stellarlumens29/status/2136880679199940973
 
 ## Judge path (60 seconds, read-only, no keys)
 
@@ -34,14 +36,83 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 3. **402 terms, unpaid:**
    `curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot`
    answers `402` with `stellar:pubnet` USDC terms; forged payloads are
-   rejected and replayed payloads get `409`.
+   rejected and replayed payloads get `409`. Replay, daily-cap and
+   rate-limit claims are atomic in a Cloudflare Durable Object
+   (`worker/src/guard.js`, live since 27 Dec 2026); without the DO
+   binding the worker fails closed `503` instead of racing KV checks.
 4. **One-command verify:** `node scripts/verify-mainnet.mjs` re-checks
    the ALLOW + settle transactions on Horizon mainnet and the 402 terms.
    Read-only: no keys, nothing signed, nothing spent.
-5. **Demo:** the live demo above is read-only in the browser (mainnet
+5. **Integrate:** [`docs/INTEGRATION.md`](docs/INTEGRATION.md) — buy
+   evidence as an agent (x402 discovery at `/.well-known/x402`, code
+   ready; live status checked by `node scripts/judge-smoke.mjs`, never
+   claimed before deploy), gate spend with Orbit Guard, verify read-only.
+6. **Demo:** the live demo above is read-only in the browser (mainnet
    Horizon scan + policy gate, no wallet, no keys). `npm start` runs
    the full local server; its paid endpoint defaults to testnet terms
    by design so a laptop never silently spends real funds.
+
+
+## Upgrade (local, not yet pushed/deployed — honest status)
+
+Three surfaces added after the audit, all covered by `npm test` and
+smoke-tested locally; none is live on the public endpoint/site until a
+push/deploy the owner approves:
+
+- **Payment Intent Attestation + counterfactual policy replay**
+  (`src/intent.js`, `POST /api/intent`, operator-gated): binds agent,
+  payee, amount, asset, network, host, resource, category, nonce,
+  evidence score and expiry into one sha256 `intentId`; explains risk
+  factor by factor; replays the same intent under current/strict/
+  balanced/permissive/custom policies and names the smallest change
+  that flips the decision. Field drift after attestation, expiry and
+  nonce replay all fail closed. Off-chain simulation: it does not move
+  USDC and a hash binding is not a signature.
+- **Key-separation guard + audit chain** (`src/audit.js`,
+  `GET /api/security`): declared facilitator/contractAdmin/deployer/
+  merchant public keys must not be reused across roles;
+  `ORBIT_REQUIRE_KEY_SEPARATION=1` fails startup closed on reuse.
+  Every intent decision hash-links into a tamper-evident audit chain
+  (secret-shaped fields stripped). Undeclared roles are unknown, not
+  proven separate — rotating the live facilitator key away from the
+  contract admin still needs the owner.
+- **SDK + MCP manifest + pricing model** (`src/client.js`,
+  `src/pricing.js`, `GET /api/mcp`, `GET /api/pricing`): zero-dependency
+  client and MCP-shaped decision/read tools (no signing, no custody),
+  plus a transparent unit-economics calculator at the live
+  0.01 USDC/call price. Proposed tiers stay labelled proposed;
+  external users claimed: none yet.
+- **Persistence + classifier hardening (layer 2):** audit chain and
+  claimed intent nonces persist across restarts (a reboot cannot
+  resurrect a nonce or reset decision history; a tampered chain is
+  reported, never silently reset; full chain fails closed), secret
+  fields strip at every depth, classifier candidates now require
+  distinct named payer and payee, and the golden eval grew 22 -> 34
+  adversarial fixtures (issuer/network confusion, boundary amounts,
+  parser junk) with Wilson intervals. Offline proof, no keys:
+  `npm run demo:intent`. API map: [`docs/API.md`](docs/API.md),
+  threat model: [`SECURITY.md`](SECURITY.md), runnable integration:
+  [`examples/agent-integration.mjs`](examples/agent-integration.mjs).
+
+## Traction, honestly (no fake users)
+
+What exists today, what it proves, and what it does not — so a judge
+never has to guess which numbers are customers:
+
+| Signal | Evidence | What it proves / does not prove |
+| --- | --- | --- |
+| Public paid endpoint, live on mainnet | `GET https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` answers `402` to anyone, no signup | The product is callable by third parties today. The one settled payment through it (0.01 USDC, tx `c1b92314…`) was **our own agent** — self-traffic that proves the rail, not a customer |
+| Mainnet policy contract invoked | `decision_count` 2, `spent_today` 4_000_000 on `CCK5PKUX…FWTC4I` | Real policy decisions recorded on mainnet. Both were ours; no third-party agent is gated by it yet |
+| Market evidence from the indexer | 233,154 mainnet operations seen cumulative; over 12,478 retained rows, 211 candidate envelopes graded (0 verified, 1 strong SAC transfer $20.00 92/100, 210 counter-evidence demotions) + 46 triage counter-evidence, 2,267 possible, 1 catalog payee (snapshot 26 Dec 2026 02:35 UTC, `public/indexer-proof.json`) | Agent-payment-shaped traffic on Stellar mainnet is real but rare in this window — which is exactly why an evidence layer, not another inflated tracker, is the wedge. These are observed payments, not Orbit Lens users |
+| Public surface | Live demo, demo video and launch post linked at the top; MIT repo; full test suite (`npm test`) | Anyone can run, fork and verify it in minutes. No waitlist, stars or download counts are claimed |
+
+**External users/customers claimed: none yet.** No third-party payer
+has settled through the public endpoint that we can attribute, and we
+will not dress self-traffic up as adoption. The first traction step
+after the hackathon is one external API seller pricing an endpoint
+through the facilitator and one agent builder gating spend with Orbit
+Guard — both measurable on-chain, in the open, by the same evidence
+grading this product ships.
 
 ## Proof it runs on Stellar
 
@@ -224,15 +295,20 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   verifiable sample tx (`GET /api/indexer`, `GET /api/catalog`,
   `POST /api/indexer/sync` for forward/backfill). Possible-only payees never
   mint a catalog entry, counter-evidence rows are removed, and
-  self-payments are excluded. Measured 26 Dec 2026 02:35 UTC: 233,154
-  mainnet operations indexed; 211 candidate envelopes graded — 0 verified,
-  1 strong SAC transfer ($20.00, evidence 92/100), 256 counter-evidence
-  (swaps, trades, deposits, self-conversions), 2,267 possible classic/path
-  payments, 1 catalog payee. Agent-payment-shaped mainnet traffic is rare
-  in the retained window, and Orbit Lens shows the evidence instead of
-  inflating it —
-  [`public/indexer-proof.json`](public/indexer-proof.json) (reproduce/refresh
-  with `npm run index:sync`). Honest
+  self-payments are excluded. Measured snapshot 26 Dec 2026 02:35 UTC
+  ([`public/indexer-proof.json`](public/indexer-proof.json), denominators
+  stated in the file): 233,154 mainnet operations seen cumulatively
+  (including pruned rows); tier counts are over the 12,478 retained rows
+  in the 01:22:53–02:11:24 UTC window only — 211 candidate envelopes
+  envelope-graded (0 verified, 1 strong SAC transfer $20.00 evidence
+  92/100, 210 demoted to counter-evidence: swaps, trades, deposits,
+  self-conversions), plus 46 triage-level counter-evidence rows that
+  were never envelope-graded (256 counter-evidence tier total),
+  2,267 possible classic/path payments, 1 catalog payee.
+  Agent-payment-shaped mainnet traffic is rare in the retained window,
+  and Orbit Lens shows the evidence instead of inflating it —
+  (refresh with `npm run index:sync`; numbers move as the index syncs,
+  the dated snapshot is the citable one). Honest
   limit: retention is two-tier — scored rows (candidate/possible) are kept
   long-term (cap 10,000) while unscored operations roll in a 10,000-row
   recent window, because mainnet volume is mostly DEX offers; backfill
@@ -288,12 +364,20 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   upstream failure to 502, loopback host validation rejects bad octets.
 - **Measured classifier + independent verification:** the triage
   classifier ships a golden-fixture evaluation harness (`npm run eval`,
-  `GET /api/eval`) — 22 hand-labeled protocol-shape cases, precision /
-  recall / F1 and score-calibration buckets, F1 gate asserted in tests.
-  It already caught a real bug: self-transfer invokes were triaged as
-  candidates because party extraction never returns payer == payee; raw
-  self-legs are now counter-evidence. Scope is honest: fixtures measure
-  shape triage, not agent intent. Settlement claims are independently
+  offline and deterministic, `GET /api/eval`) — 22 synthetic hand-labeled
+  protocol-shape cases (6 candidate-positive, 16 negative), measured
+  precision 1.000 / recall 1.000 / F1 1.000 (tp 6, fp 0, fn 0, tn 16;
+  exact-label 22/22), F1 ≥ 0.95 gate asserted in tests. Small-n honesty:
+  the Wilson 95% interval on 6/6 precision/recall is [0.610, 1.000] and
+  on 22/22 exact-label [0.851, 1.000] — the harness proves the triage
+  rules do what the labels say and catches regressions, it does not
+  prove field accuracy on mainnet traffic. The eval JSON ships the
+  full per-label confusion matrix, denominators and intervals so nobody
+  has to take "F1 1.0" on faith. It already caught a real bug:
+  self-transfer invokes were triaged as candidates because party
+  extraction never returns payer == payee; raw self-legs are now
+  counter-evidence. Scope is honest: fixtures measure shape triage,
+  not agent intent. Settlement claims are independently
   re-verified against Horizon (`GET /api/verify?tx=&network=&payTo=&amountUsdc=`
   checks success, ledger and issuer-verified stablecoin legs — spoofed
   issuers never count; verified live on the facilitator tx `8bbe635e…`,
@@ -436,6 +520,11 @@ endorsed by the Stellar Development Foundation.
   fail-closed validation, cap 0 = deny-all, no payment made.
 - `contracts/orbit-guard-policy/` — custom Soroban policy contract source +
   unit tests (per-agent caps, allowlist, pause/kill, nonce replay guard,
-  typed errors, events). Not yet deployed (build VM has no Rust toolchain;
-  free-CI file included) — live enforcement remains the multisig proof above.
+  typed errors, events), deployed on testnet
+  (`CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK`); the
+  optimized no-events variant is deployed and invoked on mainnet
+  (`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`, proofs
+  above). Live payment enforcement (a denied payment cannot settle)
+  remains the testnet multisig proof above; the mainnet contract is a
+  policy-decision ledger, honestly scoped in the Judge path.
 - `JUDGE-DOSSIER.md` — 5-minute verification, proof index, honest limitations.

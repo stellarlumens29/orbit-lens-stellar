@@ -18,6 +18,10 @@ import { createStateStore, resolveStateFile, recordSpend, spentFloorUsdc, record
 import { createSerialQueue } from './src/queue.js';
 import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } from './src/indexer.js';
 import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
+import { attestIntent, createNonceRegistry } from './src/intent.js';
+import { unitEconomics } from './src/pricing.js';
+import { checkKeySeparation, assertKeySeparation, auditAppend, auditVerify, AUDIT_CAP } from './src/audit.js';
+import { mcpManifest } from './src/client.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const HOST = (process.env.HOST || '127.0.0.1').trim();
@@ -37,12 +41,37 @@ try {
   process.exit(1);
 }
 
+// Key separation: declared role public keys must not be reused across
+// facilitator/contractAdmin/deployer/merchant. Report-only by default;
+// ORBIT_REQUIRE_KEY_SEPARATION=1 fails startup closed on reuse.
+const keyRoles = {
+  facilitator: process.env.ORBIT_FACILITATOR_PUBKEY,
+  contractAdmin: process.env.ORBIT_CONTRACT_ADMIN_PUBKEY,
+  deployer: process.env.ORBIT_DEPLOYER_PUBKEY,
+  merchant: process.env.ORBIT_MERCHANT_PUBKEY,
+};
+try {
+  assertKeySeparation(keyRoles,
+    { required: process.env.ORBIT_REQUIRE_KEY_SEPARATION === '1' });
+} catch (e) { console.error('[orbit] ' + e.message); process.exit(1); }
+
 // Policy, ledger, approvals and the facilitator replay guard persist across
 // restarts (.orbit-state.json, atomic writes; ORBIT_STATE_FILE=none for
 // pure in-memory). `state` is the store's live object — mutate it, then
 // persist().
 const store = createStateStore(resolveStateFile(process.env, root));
 const state = store.load();
+// Audit chain + intent nonces live in persisted state: restart neither
+// resets decision history nor resurrects a nonce inside its TTL. A
+// chain that fails verification at boot is kept and reported loudly
+// (tamper-evidence), never silently reset.
+const auditChain = state.auditChain;
+const auditBoot = auditVerify(auditChain);
+if (!auditBoot.ok) {
+  console.error('[orbit] WARNING: persisted audit chain fails verification at seq '
+    + auditBoot.at + ' (' + auditBoot.reason + '); kept as-is, see /api/security');
+}
+const intentNonces = createNonceRegistry({ initial: state.intentNonces });
 const rateLimiter = createRateLimiter();
 // One serial queue for every settlement (Orbit Guard receipts + x402
 // facilitator): local accounts never race their sequence numbers, and the
@@ -127,18 +156,25 @@ const spent = () => {
 const agentUsage = (agentId) => mergeUsage(
   usageFromLedger(state.ledger, agentId), agentUsageFloor(state, agentId));
 
+export const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'cache-control': 'no-store',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-resource-policy': 'same-origin',
+  'x-permitted-cross-domain-policies': 'none',
+  'content-security-policy': "default-src 'self'; script-src 'self'; "
+    + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    + "connect-src 'self' https://horizon.stellar.org https://horizon-testnet.stellar.org "
+    + "https://soroban-testnet.stellar.org; object-src 'none'; base-uri 'none'; "
+    + "frame-ancestors 'none'; form-action 'self'",
+};
 function send(res, code, obj, type = 'application/json', extraHeaders = {}) {
   res.writeHead(code, {
     'content-type': type,
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
-    'referrer-policy': 'no-referrer',
-    'cache-control': 'no-store',
-    'content-security-policy': "default-src 'self'; script-src 'self'; "
-      + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-      + "connect-src 'self' https://horizon.stellar.org https://horizon-testnet.stellar.org "
-      + "https://soroban-testnet.stellar.org; object-src 'none'; base-uri 'none'; "
-      + "frame-ancestors 'none'; form-action 'self'",
+    ...SECURITY_HEADERS,
     ...extraHeaders,
   });
   res.end(type === 'application/json' && typeof obj !== 'string' && !Buffer.isBuffer(obj) ? JSON.stringify(obj) : obj);
@@ -199,7 +235,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync', '/api/control/agents', '/api/control/evaluate']);
+const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync', '/api/control/agents', '/api/control/evaluate', '/api/intent']);
 // Reads that expose operator state (policy, ledger, approvals, agent
 // policies + usage): token-required whenever ORBIT_TOKEN is set. Public
 // observatory reads (catalog, scan, evidence, proof) stay open.
@@ -293,7 +329,7 @@ async function handle(req, res) {
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
       auth: auth.required
-        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
+        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate, /api/intent and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
         : 'loopback-open (no ORBIT_TOKEN set; POSTs unauthenticated on this machine only)',
       persistence: store.file ? 'state persisted to .orbit-state.json (atomic)' : 'in-memory only (ORBIT_STATE_FILE=none)',
       settleQueuePending: settleQueue.pending,
@@ -559,6 +595,65 @@ async function handle(req, res) {
       usage: agentUsage(agent.id),
       alert: alertPayload({ ...rec, decision: verdict.decision }, 'telegram') });
   }
+
+  // Payment Intent Attestation + counterfactual policy replay.
+  // Operator-gated POST: binds intent fields, explains risk, replays
+  // alternative policies, claims the nonce once, hash-links the
+  // decision into the audit chain. Simulation only: moves no funds.
+  if (u.pathname === '/api/intent' && req.method === 'POST') {
+    const b = await body(req);
+    const agent = b.agentId === undefined
+      ? state.agents[0] : state.agents.find((x) => x.id === b.agentId);
+    if (b.agentId !== undefined && !agent) return send(res, 404, { error: 'agent not found' });
+    const policy = b.agentId !== undefined && agent ? agent : state.policy;
+    const out = attestIntent(b.intent || b, {
+      policy, spentToday: spent(),
+      payeeSeen: Boolean(b.payeeSeen), velocityLastHour: Number(b.velocityLastHour) || 0,
+      variants: b.variants || {},
+    });
+    if (out.error) return send(res, 400, { error: out.error });
+    if (auditChain.length >= AUDIT_CAP) {
+      return send(res, 503, { error: 'audit chain full; archive and rotate before new attestations' });
+    }
+    if (!intentNonces.claim(out.intent.agent, out.intent.nonce, out.intent.expiresAt)) {
+      return send(res, 409, { error: 'nonce already attested for this agent (replay)' });
+    }
+    const rec = auditAppend(auditChain, {
+      at: new Date().toISOString(), kind: 'intent-attestation',
+      intentId: out.intentId, decision: out.decision.decision,
+      amountUsdc: out.intent.amountUsdc, host: out.intent.host,
+      riskScore: out.risk.score,
+    });
+    // Persist nonce burn + audit link before answering, fail closed:
+    // a restart must not resurrect this nonce or lose this decision.
+    state.intentNonces = intentNonces.entries();
+    persist();
+    return send(res, 200, { ...out, audit: { seq: rec.seq, hash: rec.hash,
+      verify: auditVerify(auditChain) } });
+  }
+  // Transparent unit-economics model (public, read-only).
+  if (u.pathname === '/api/pricing') {
+    const params = {};
+    for (const k of ['callsPerDay','priceUsdc','facilitatorFeePct',
+      'stellarFeeUsdcPerCall','guardMonthlyUsdc','expectedMonthlyLossUsdc',
+      'lossReductionPct']) {
+      const v = u.searchParams.get(k);
+      if (v !== null) params[k] = Number(v);
+    }
+    const out = unitEconomics(params);
+    return send(res, out.error ? 400 : 200, out);
+  }
+  // MCP tool manifest for agent frameworks (read/decision tools only).
+  if (u.pathname === '/api/mcp') return send(res, 200, mcpManifest());
+  // Declared key-separation posture + audit-chain head (public keys only).
+  if (u.pathname === '/api/security') {
+    return send(res, 200, {
+      keySeparation: checkKeySeparation(keyRoles),
+      requireKeySeparation: process.env.ORBIT_REQUIRE_KEY_SEPARATION === '1',
+      auditChain: auditVerify(auditChain),
+      honestScope: 'undeclared roles are unknown, not proven separate; live facilitator/admin rotation still needs the owner',
+    });
+  }
   if (u.pathname === '/api/backtest') {
     const agentId = u.searchParams.get('agentId');
     const agent = agentId === null ? state.agents[0]
@@ -809,7 +904,7 @@ async function handle(req, res) {
     const type = types[path.extname(fp2).toLowerCase()];
     if (!type) return send(res, 404, { error: 'not found' });
     if (req.method === 'HEAD') {
-      res.writeHead(200, { 'content-type': type, 'x-content-type-options': 'nosniff',
+      res.writeHead(200, { 'content-type': type, ...SECURITY_HEADERS,
         'content-length': fs.statSync(fp2).size });
       return res.end();
     }
@@ -829,7 +924,7 @@ server.listen(PORT, HOST, () => {
   const { port } = server.address();
   console.log('Orbit Lens http://' + HOST + ':' + port);
   console.log(auth.required
-    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
+    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate, /api/intent and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
     : '[orbit] auth: loopback-open (no ORBIT_TOKEN) — POSTs unauthenticated on this machine only; set ORBIT_TOKEN to expose');
   console.log(store.file
     ? '[orbit] state: persisting policy/ledger/approvals/replay to ' + store.file

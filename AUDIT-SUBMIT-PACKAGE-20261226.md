@@ -231,10 +231,15 @@ comparison, no push/submit without ACC.
   persists tier/checks/sponsor/function; catalog/history/stats count
   candidate-or-better only; v1 rows migrated honestly. Static Pages
   grades with the same code via generated bundle (npm run build:public).
-- Live measured 02:35 UTC: 233,154 ops indexed, 211 candidate envelopes
-  graded — 0 verified, 1 strong ($20.00, evidence 92/100, tx 768ebcc2…),
-  256 counter-evidence, 2,267 possible, 1 catalog payee. Honest mainnet
-  picture: agent-payment-shaped traffic is rare in the retained window.
+- Live measured 02:35 UTC: 233,154 ops seen cumulative; tier counts
+  over 12,478 retained rows — 211 candidate envelopes envelope-graded
+  (0 verified, 1 strong $20.00 evidence 92/100 tx 768ebcc2…, 210
+  counter-evidence demotions) + 46 triage counter-evidence (256 tier
+  total), 2,267 possible, 1 catalog payee. This supersedes the
+  pre-evidence-grading snapshots above (01:34/01:40/02:08 UTC, incl.
+  "169 catalog payees"), which counted ungraded candidates. Honest
+  mainnet picture: agent-payment-shaped traffic is rare in the
+  retained window.
 - Demo v10: demo/orbit-lens-demo-stellar-hacks-v10.mp4 86.5s 1920x1080
   24fps 2076 frames (delta 0.041666-0.041667), real localhost capture,
   evidence checks + counter-evidence on screen, indexer sync click,

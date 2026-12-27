@@ -1,25 +1,55 @@
 # Orbit Lens — Judge Dossier (Stellar Hacks: Full Orbit)
 
-One screen that observes, guards, facilitates and receipts x402/MPP agent
-payments on Stellar. Live: https://stellarlumens29.github.io/orbit-lens-stellar/
+> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every decision.**
+
+Live: https://stellarlumens29.github.io/orbit-lens-stellar/ ·
+Video: https://youtu.be/2lbDqJd0lBI ·
 Repo: https://github.com/stellarlumens29/orbit-lens-stellar
 
-## Verify in 5 minutes
+## Verify in 60 seconds (read-only, no keys, nothing spent)
+```bash
+node scripts/verify-mainnet.mjs   # ALLOW + settle txs on Horizon mainnet, 402 terms live
+curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot  # 402 pubnet USDC terms
+```
+Then open the live demo and run the 30-second judge tour, or eyeball the
+mainnet contract:
+https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
+Honest scope up front: mainnet `authorize` records the policy decision
+(spend + nonce) after caps/allowlist/pause checks; it does not itself
+move USDC and is not bound to a transfer — payment enforcement (denied
+cannot settle, `op_bad_auth`) is proven on testnet via the multisig
+co-signer, and mainnet USDC settlement is proven via the facilitator.
+
+## Traction, honestly
+No external users or customers are claimed. The public paid endpoint is
+live and callable by anyone (402 unpaid); its one settled payment was
+our own agent — self-traffic proving the rail, not adoption. The
+indexer measured the market instead of inflating it: 233,154 mainnet
+operations seen cumulative, tier counts over 12,478 retained rows —
+211 envelopes graded (0 verified, 1 strong $20.00 92/100, 210
+counter-evidence demotions) + 46 triage counter-evidence, 2,267
+possible, 1 catalog payee (snapshot 26 Dec 2026 02:35 UTC). Rare
+agent-payment traffic is the wedge: evidence grading first, then the
+policy gate and facilitator on the same loop. Full table in README.
+
+## Verify deeper in 5 minutes (local)
 ```bash
 npm install && npm test        # full suite incl. classifier F1 gate + audit regressions
 npm start                      # http://localhost:4177
 curl localhost:4177/api/analytics
 curl "localhost:4177/api/policy/simulate?perCallCapUsdc=0.5&approvalAboveUsdc=0.25"
-curl localhost:4177/api/eval   # classifier precision/recall/F1 on 22 golden fixtures
+curl localhost:4177/api/eval   # classifier precision/recall/F1 on 34 golden fixtures (incl. adversarial issuer/network/boundary cases)
 npm run enforcement            # multisig: agent-only payment rejected on-chain, co-sign settles
 npm run x402-selftest          # own facilitator: forged signature rejected, real payment settles
+npm run demo:intent            # OFFLINE: intent attestation + counterfactual + audit + pricing, no keys
 ```
 
 ## Proof index (all machine-readable in public/)
 - enforcement-proof.json — guard co-signer required; DENY cannot settle (op_bad_auth), ALLOW settles, receipt in memo
 - facilitator-proof.json — self-hosted x402 facilitator verify+settle, forged rejected
 - x402-proof.json — paid Stellar official x402 demo endpoint, exact scheme USDC
-- indexer-proof.json — persistent mainnet Horizon indexer (200k+ ops, 169 payees at last sync)
+- indexer-proof.json — persistent mainnet Horizon indexer snapshot 26 Dec 2026 02:35 UTC (233,154 ops seen cumulative; 12,478 retained; 211 envelopes graded = 0 verified / 1 strong / 210 counter-evidence demotions, +46 triage counter-evidence, 2,267 possible, 1 catalog payee; denominators in file)
+- paid-endpoint-proof.json — public mainnet paid endpoint (Cloudflare Worker, Durable Object atomic replay/cap/rate guard live 27 Dec 2026, fails closed 503 without the DO binding): 402 unpaid, 0.01 USDC settle tx c1b92314, forged rejected, replay 409
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
 - /api/analytics — concentration (HHI/top shares), payer-payee graph, amount distribution, evidence funnel, temporal + anomaly signals, all derived from indexed rows
@@ -38,8 +68,24 @@ canonical replay fingerprint, serial settle queue.
 Receipt: SHA-256 canonical receipt hash anchored in tx memo, independent
 settlement verification against Horizon (issuer-verified leg, exact payee/amount).
 
+## Upgrade surfaces (local, tested, not pushed/deployed)
+Payment Intent Attestation + counterfactual policy replay
+(`POST /api/intent`: hash-bound agent/payee/amount/resource/expiry/
+nonce, explainable risk, smallest flipping policy change, one-shot
+nonce + persisted audit chain — simulation, not a signature, moves
+no USDC), key-separation guard + tamper-evident audit chain
+(`GET /api/security`, `ORBIT_REQUIRE_KEY_SEPARATION=1` fails startup
+on role-key reuse), zero-dependency SDK + MCP decision/read manifest
++ transparent pricing model (`src/client.js`, `GET /api/mcp`,
+`GET /api/pricing`, `examples/agent-integration.mjs`). Full map:
+`docs/API.md`; threat model + known limitations: `SECURITY.md`.
+None of this is live on the public endpoint/site until the owner
+approves push/deploy, and external users claimed remain: none yet.
+
 ## Honest limitations
-Classifier grades protocol shape, not agent intent. The Orbit Guard policy
+Classifier grades protocol shape, not agent intent. No external users
+or customers yet (see Traction); every settled payment so far is our
+own agent proving the rails. The Orbit Guard policy
 contract and x402/USDC settlement are both deployed/proven on Stellar
 mainnet (soroban-proof-mainnet.json + usdc-mainnet-proof.json, optimized
 no-events contract variant), and the paid endpoint is public on mainnet at

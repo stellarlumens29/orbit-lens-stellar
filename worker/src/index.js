@@ -39,18 +39,43 @@ const AMOUNT = String(Math.round(PRICE_USDC * 1e7)); // 7 decimals
 const DAILY_SETTLE_CAP = 25; // fee exposure ~0.0012 XLM/settle
 const IP_RATE_PER_MIN = 30;
 
+const SECURITY = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'cache-control': 'no-store',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'cross-origin-resource-policy': 'cross-origin',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+};
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, OPTIONS',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
   'access-control-allow-headers': 'content-type, payment-signature',
-  'access-control-expose-headers': 'payment-required, payment-response',
+  'access-control-expose-headers': 'payment-required, payment-response, x-request-id',
 };
 
 function json(status, body, extra = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', ...CORS, ...extra },
+    headers: {
+      'content-type': 'application/json', ...SECURITY, ...CORS,
+      'x-request-id': crypto.randomUUID(), ...extra,
+    },
   });
+}
+
+// Facilitator reasons are untrusted strings: they can carry RPC URLs,
+// account ids or secret-shaped material from deep in the stack. Only a
+// short, plain, code-like reason is ever echoed; anything else becomes
+// a generic classified error. Raw exception messages never leave.
+function sanitizeReason(reason, fallback) {
+  if (typeof reason !== 'string') return fallback;
+  const clean = reason.trim();
+  if (!clean || clean.length > 120) return fallback;
+  if (!/^[A-Za-z0-9][A-Za-z0-9 _.:/-]*$/.test(clean)) return fallback;
+  if (/S[A-Z2-7]{55}/.test(clean) || /[A-Za-z0-9+/=_-]{40,}/.test(clean)) return fallback;
+  return clean;
 }
 
 function terms(resourceUrl) {
@@ -70,6 +95,244 @@ function terms(resourceUrl) {
       maxTimeoutSeconds: 120,
       extra: { areFeesSponsored: true },
     }],
+  };
+}
+
+const HONEST_SCOPE = 'authorize records policy decisions on mainnet; it does not itself move USDC or bind a transfer. Enforcement proof is testnet multisig. External users claimed: none yet.';
+
+// x402 discovery manifest (/.well-known/x402). Machine terms first:
+// price, asset, payTo, facilitator, and the honest scope.
+function discoveryManifest(origin) {
+  return {
+    x402Version: 2,
+    service: 'orbit-lens',
+    description: 'Evidence-and-policy layer for agent payments on Stellar',
+    network: NETWORK,
+    resources: [{
+      url: origin + '/api/paid/orbit-snapshot', method: 'GET', scheme: 'exact', network: NETWORK,
+      priceUsdc: PRICE_USDC, amount: AMOUNT, asset: USDC_SAC,
+      usdcIssuer: USDC_ISSUER, payTo: MERCHANT,
+      facilitator: FACILITATOR, feesSponsored: true,
+      unpaid: '402 with PAYMENT-REQUIRED header',
+      replay: '409', rateLimited: '429', dailyCapReached: '503',
+    }],
+    guardContract: GUARD_CONTRACT,
+    honestScope: HONEST_SCOPE,
+    docs: 'https://github.com/stellarlumens29/orbit-lens-stellar',
+    live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
+  };
+}
+
+// Real OpenAPI 3.1 document (/openapi.json) so generic agent tooling
+// and API catalogues can consume the endpoint without x402 knowledge.
+// The x402 manifest stays at /.well-known/x402; this describes the
+// same surface in OpenAPI terms, including the payment header scheme
+// and every classified failure status the paid route can return.
+function openApiDoc(origin) {
+  const errorSchema = {
+    type: 'object', required: ['error'],
+    properties: { error: { type: 'string' } },
+  };
+  const jsonContent = (schema) => ({ 'application/json': { schema } });
+  const requestIdHeader = {
+    description: 'Per-response correlation id',
+    schema: { type: 'string', format: 'uuid' },
+  };
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'Orbit Lens paid endpoint',
+      version: '1.0.0',
+      description: 'Evidence-and-policy layer for agent payments on Stellar. '
+        + 'One x402 exact paid resource on Stellar pubnet USDC; discovery and health are free.',
+      'x-honest-scope': HONEST_SCOPE,
+    },
+    servers: [{ url: origin }],
+    paths: {
+      '/.well-known/x402': {
+        get: {
+          operationId: 'x402Discovery',
+          summary: 'x402 discovery manifest (price, asset, payTo, facilitator, honest scope)',
+          responses: {
+            200: {
+              description: 'Discovery manifest',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent({ $ref: '#/components/schemas/DiscoveryManifest' }),
+            },
+          },
+        },
+      },
+      '/health': {
+        get: {
+          operationId: 'health',
+          summary: 'Service identity and live mainnet terms',
+          responses: {
+            200: {
+              description: 'Service is up; terms for the paid resource',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent({ $ref: '#/components/schemas/Health' }),
+            },
+          },
+        },
+      },
+      '/api/paid/orbit-snapshot': {
+        get: {
+          operationId: 'paidOrbitSnapshot',
+          summary: 'Paid evidence snapshot (x402 exact, Stellar pubnet USDC)',
+          description: 'Unpaid: 402 with PAYMENT-REQUIRED terms for your own x402 signer. '
+            + 'Paid: send PAYMENT-SIGNATURE (base64 x402 v2 payload); the facilitator '
+            + 'verifies and settles on pubnet, then returns the snapshot.',
+          security: [{}, { paymentSignature: [] }],
+          responses: {
+            200: {
+              description: 'Payment settled; snapshot unlocked',
+              headers: {
+                'x-request-id': requestIdHeader,
+                'payment-response': {
+                  description: 'Base64 x402 settlement receipt (success, transaction, network, payer)',
+                  schema: { type: 'string' },
+                },
+              },
+              content: jsonContent({ $ref: '#/components/schemas/PaidSnapshot' }),
+            },
+            400: {
+              description: 'Malformed PAYMENT-SIGNATURE or terms do not match issued requirements',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent(errorSchema),
+            },
+            402: {
+              description: 'Payment required (unpaid probe) or facilitator verify failed',
+              headers: {
+                'x-request-id': requestIdHeader,
+                'payment-required': {
+                  description: 'Base64 x402 v2 payment requirements',
+                  schema: { type: 'string' },
+                },
+              },
+              content: jsonContent({ $ref: '#/components/schemas/PaymentRequired' }),
+            },
+            409: {
+              description: 'Payment payload already used (replay)',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent(errorSchema),
+            },
+            429: {
+              description: 'Rate limited',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent(errorSchema),
+            },
+            502: {
+              description: 'Facilitator settle failed (classified, no raw upstream error)',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent(errorSchema),
+            },
+            503: {
+              description: 'Daily settle cap reached, guard storage unavailable, or facilitator not configured (fails closed)',
+              headers: { 'x-request-id': requestIdHeader },
+              content: jsonContent(errorSchema),
+            },
+          },
+        },
+      },
+    },
+    components: {
+      securitySchemes: {
+        paymentSignature: {
+          type: 'apiKey', in: 'header', name: 'PAYMENT-SIGNATURE',
+          description: 'Base64-encoded x402 v2 exact-scheme payment payload for Stellar pubnet USDC. '
+            + 'Omit it to receive 402 terms; signing stays in the payer wallet.',
+        },
+      },
+      schemas: {
+        DiscoveryManifest: {
+          type: 'object',
+          properties: {
+            x402Version: { type: 'integer', const: 2 },
+            service: { type: 'string' },
+            description: { type: 'string' },
+            network: { type: 'string', const: NETWORK },
+            resources: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  url: { type: 'string', format: 'uri' },
+                  method: { type: 'string', const: 'GET' },
+                  scheme: { type: 'string', const: 'exact' },
+                  network: { type: 'string', const: NETWORK },
+                  priceUsdc: { type: 'number', const: PRICE_USDC },
+                  amount: { type: 'string', description: 'Atomic units (7 decimals)' },
+                  asset: { type: 'string', const: USDC_SAC },
+                  usdcIssuer: { type: 'string', const: USDC_ISSUER },
+                  payTo: { type: 'string', const: MERCHANT },
+                  facilitator: { type: 'string', const: FACILITATOR },
+                  feesSponsored: { type: 'boolean' },
+                },
+              },
+            },
+            guardContract: { type: 'string', const: GUARD_CONTRACT },
+            honestScope: { type: 'string' },
+          },
+        },
+        Health: {
+          type: 'object',
+          properties: {
+            service: { type: 'string' },
+            network: { type: 'string', const: NETWORK },
+            paidResource: { type: 'string', const: '/api/paid/orbit-snapshot' },
+            priceUsdc: { type: 'number', const: PRICE_USDC },
+            asset: { type: 'string', const: USDC_SAC },
+            usdcIssuer: { type: 'string', const: USDC_ISSUER },
+            payTo: { type: 'string', const: MERCHANT },
+            facilitator: { type: 'string', const: FACILITATOR },
+            guardContract: { type: 'string', const: GUARD_CONTRACT },
+          },
+        },
+        PaymentRequired: {
+          type: 'object',
+          properties: {
+            error: { type: 'string' },
+            x402Version: { type: 'integer', const: 2 },
+            accepts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  scheme: { type: 'string', const: 'exact' },
+                  network: { type: 'string', const: NETWORK },
+                  amount: { type: 'string' },
+                  asset: { type: 'string', const: USDC_SAC },
+                  payTo: { type: 'string', const: MERCHANT },
+                  maxTimeoutSeconds: { type: 'integer' },
+                },
+              },
+            },
+            resource: {
+              type: 'object',
+              properties: {
+                url: { type: 'string', format: 'uri' },
+                description: { type: 'string' },
+                mimeType: { type: 'string' },
+              },
+            },
+          },
+        },
+        PaidSnapshot: {
+          type: 'object',
+          properties: {
+            paid: { type: 'boolean', const: true },
+            network: { type: 'string', const: NETWORK },
+            amountUsdc: { type: 'number', const: PRICE_USDC },
+            payer: { type: ['string', 'null'] },
+            payTo: { type: 'string', const: MERCHANT },
+            facilitator: { type: 'string', const: FACILITATOR },
+            txHash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+            explorer: { type: 'string', format: 'uri' },
+            snapshot: { type: 'object' },
+          },
+        },
+      },
+    },
   };
 }
 
@@ -178,11 +441,40 @@ async function rateLimited(env, ip) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
-    if (request.method !== 'GET') return json(405, { error: 'method not allowed' });
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...SECURITY, ...CORS, 'x-request-id': crypto.randomUUID() },
+      });
+    }
+    // HEAD mirrors GET (same status/headers, no body) on the free
+    // read-only routes only. HEAD on the paid route is 405: it must
+    // never consume a guard slot or settle.
+    const isHead = request.method === 'HEAD';
+    if (request.method !== 'GET'
+      && !(isHead && url.pathname !== '/api/paid/orbit-snapshot')) {
+      return json(405, { error: 'method not allowed' });
+    }
+    const respond = async (res) => {
+      if (!isHead) return res;
+      const text = await res.text();
+      const headers = new Headers(res.headers);
+      headers.set('content-length', String(new TextEncoder().encode(text).byteLength));
+      return new Response(null, { status: res.status, headers });
+    };
 
+    // Machine discovery: an agent should find price, terms and the
+    // honest scope without reading a README or signing up. Free,
+    // read-only, no guard slot consumed. /.well-known/x402 is the
+    // x402 manifest; /openapi.json is a real OpenAPI 3.1 document.
+    if (url.pathname === '/.well-known/x402') {
+      return respond(json(200, discoveryManifest(url.origin)));
+    }
+    if (url.pathname === '/openapi.json') {
+      return respond(json(200, openApiDoc(url.origin)));
+    }
     if (url.pathname === '/' || url.pathname === '/health') {
-      return json(200, {
+      return respond(json(200, {
         service: 'orbit-lens-paid-endpoint',
         network: NETWORK,
         paidResource: '/api/paid/orbit-snapshot',
@@ -193,9 +485,9 @@ export default {
         facilitator: FACILITATOR,
         guardContract: GUARD_CONTRACT,
         live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
-      });
+      }));
     }
-    if (url.pathname !== '/api/paid/orbit-snapshot') return json(404, { error: 'not found' });
+    if (url.pathname !== '/api/paid/orbit-snapshot') return respond(json(404, { error: 'not found' }));
 
     const ip = request.headers.get('cf-connecting-ip') || 'unknown';
     try {
@@ -259,13 +551,14 @@ export default {
     let verified;
     try {
       verified = await scheme.verify(payload, requirements);
-    } catch (e) {
+    } catch {
       await release(); // nothing settled; payload may be retried
-      return json(402, { error: 'facilitator verify failed: ' + String(e.message || e).slice(0, 160) });
+      return json(402, { error: 'facilitator verify failed', code: 'verify_failed' });
     }
     if (!verified?.isValid) {
       await release();
-      return json(402, { error: 'facilitator verify failed: ' + (verified?.invalidReason || 'invalid payment') });
+      return json(402, { error: 'facilitator verify failed: '
+        + sanitizeReason(verified?.invalidReason, 'invalid payment'), code: 'verify_failed' });
     }
 
     // Burn before settle (persisted): a landed transfer must never be
@@ -286,11 +579,12 @@ export default {
     let settled;
     try {
       settled = await scheme.settle(payload, requirements);
-    } catch (e) {
-      return json(502, { error: 'facilitator settle failed: ' + String(e.message || e).slice(0, 160) });
+    } catch {
+      return json(502, { error: 'facilitator settle failed', code: 'settle_failed' });
     }
     if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
-      return json(502, { error: 'facilitator settle failed: ' + (settled?.errorReason || 'no transaction hash returned') });
+      return json(502, { error: 'facilitator settle failed: '
+        + sanitizeReason(settled?.errorReason, 'no transaction hash returned'), code: 'settle_failed' });
     }
 
     const paymentResponse = b64encode(JSON.stringify({
