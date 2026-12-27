@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluate, DEFAULT_POLICY, validatePolicyPatch, receiptHash } from '../src/policy.js';
 import { classifyOp, aggregate } from '../src/classify.js';
 import { paymentRequired, paymentRequiredHeader, TESTNET } from '../src/stellar.js';
-import { decodePaymentSignature, verifyAndSettle, paymentFingerprint } from '../src/facilitator.js';
+import { decodePaymentSignature, verifyAndSettle, paymentFingerprint, canonicalTransaction as facilitatorCanonicalTx } from '../src/facilitator.js';
 import { isLoopbackHost, resolveAuthConfig, tokenMatches, extractToken, isAuthorized } from '../src/auth.js';
 import { createRateLimiter, classifyRequest, requestCost, DEFAULT_LIMITS } from '../src/ratelimit.js';
 import { createStateStore, resolveStateFile } from '../src/state.js';
@@ -17,8 +18,8 @@ import { evaluateClassifier, GOLDEN_CASES } from '../src/evaluate.js';
 import { verifySettlementTx, stableLegs } from '../src/verify.js';
 import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
 import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
-import { emptyGuardState, guardRate, guardReserve, guardRelease, guardCommit, fingerprintMaterial } from '../worker/src/guard.js';
-import { attestIntent, verifyIntentBinding, createNonceRegistry, normalizeIntent } from '../src/intent.js';
+import { emptyGuardState, guardRate, guardReserve, guardRelease, guardCommit, fingerprintMaterial, canonicalJson, canonicalTransaction as workerCanonicalTx } from '../worker/src/guard.js';
+import { attestIntent, verifyIntentBinding, createNonceRegistry, normalizeIntent, intentId } from '../src/intent.js';
 import { checkKeySeparation, assertKeySeparation, auditAppend, auditVerify, AUDIT_CAP } from '../src/audit.js';
 import { runDemo } from '../scripts/intent-demo.mjs';
 import { unitEconomics, LIVE_PRICE_USDC } from '../src/pricing.js';
@@ -1039,7 +1040,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.equal(paymentFingerprint(base), paymentFingerprint(mutated));
   assert.notEqual(paymentFingerprint(base),
     paymentFingerprint({ ...base, payload: { transaction: 'other-xdr' } }));
-  assert.deepEqual(fingerprintMaterial(mutated), { transaction: 'signed-xdr' });
+  assert.deepEqual(fingerprintMaterial(mutated), { transaction: 'signed+xdg==' }); // urlsafe-shaped tx canonicalised
 
   // Per-agent velocity floor survives ledger eviction + restart
   const { recordAgentSpend, agentUsageFloor } = await import('../src/state.js');
@@ -1403,6 +1404,188 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(secDoc, /not payment\s+enforcement/);
   assert.match(secDoc, /No external users yet/);
   assert.ok(!/S[A-Z2-7]{55}/.test(apiDoc + secDoc), 'no secret-shaped strings in docs');
+}
+
+// ---- Audit highs regression: fingerprint re-encoding replay, crafted
+// intent self-computed id, key-separation fail-open, audit override ----
+{
+  // 1. Same signed XDR re-encoded (whitespace/newlines, missing
+  // padding, urlsafe alphabet) must collide on ONE fingerprint in
+  // both the facilitator (Buffer) and the worker guard (atob/btoa).
+  const txBytes = Buffer.from([0xfb, 0xff, 0xfe, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+  const canonicalTx = txBytes.toString('base64'); // standard alphabet, padded
+  const urlsafeTx = txBytes.toString('base64url'); // -_ alphabet, unpadded
+  assert.ok(canonicalTx.includes('+') && canonicalTx.includes('/') && canonicalTx.endsWith('=='));
+  assert.ok(urlsafeTx.includes('-') && urlsafeTx.includes('_') && !urlsafeTx.endsWith('='));
+  const variants = [
+    canonicalTx,
+    urlsafeTx,
+    canonicalTx.replace(/=+$/, ''), // missing padding
+    urlsafeTx + '==', // urlsafe with padding restored
+    canonicalTx.replace(/(.{4})/g, '$1\n'), // newlines
+    '  ' + canonicalTx.slice(0, 6) + ' \t\r\n' + canonicalTx.slice(6) + '  ',
+    urlsafeTx.slice(0, 5) + '\n' + urlsafeTx.slice(5),
+  ];
+  const fpOf = (tx) => paymentFingerprint({ payload: { transaction: tx } });
+  for (const v of variants) {
+    assert.equal(facilitatorCanonicalTx(v), canonicalTx, 'facilitator canonical: ' + JSON.stringify(v));
+    assert.equal(workerCanonicalTx(v), canonicalTx, 'worker canonical: ' + JSON.stringify(v));
+    assert.equal(fpOf(v), fpOf(canonicalTx), 'variant must collide: ' + JSON.stringify(v));
+    assert.deepEqual(fingerprintMaterial({ payload: { transaction: v } }),
+      { transaction: canonicalTx });
+    // Worker hash input and facilitator fingerprint are the same bytes.
+    assert.equal(
+      createHash('sha256').update(canonicalJson(fingerprintMaterial({ payload: { transaction: v } }))).digest('hex'),
+      fpOf(v));
+  }
+  // A different transaction still differs.
+  const otherTx = Buffer.from([0xfb, 0xff, 0xfe, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x07]).toString('base64');
+  assert.notEqual(fpOf(otherTx), fpOf(canonicalTx));
+  assert.notDeepEqual(fingerprintMaterial({ payload: { transaction: otherTx } }),
+    { transaction: canonicalTx });
+  // Non-base64 strings hash raw and stay distinct (fail-safe): bad
+  // alphabet, internal/excess padding, core length % 4 === 1.
+  for (const raw of ['not!base64', 'not!base64 ', 'ab=c', 'abcd=', 'abcde', '', '   ']) {
+    assert.equal(facilitatorCanonicalTx(raw), raw, 'raw kept: ' + JSON.stringify(raw));
+    assert.equal(workerCanonicalTx(raw), raw, 'worker raw kept: ' + JSON.stringify(raw));
+  }
+  assert.notEqual(fpOf('not!base64'), fpOf('not!base64 '));
+  assert.notEqual(fpOf('abcd='), fpOf('abcd'));
+
+  // 2. Crafted intent with a self-computed id must not verify: fields
+  // and TTL window are re-validated, because a hash is not a signature.
+  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55),
+    C = 'G' + 'C'.repeat(55), D = 'G' + 'D'.repeat(55);
+  const now0 = 1_700_000_000_000;
+  const attested = attestIntent(
+    { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
+      resource: '/api/paid/weather', nonce: 'nonce-crafted-1', evidenceScore: 92 },
+    { now: now0 });
+  const crafted = (patch) => {
+    const intent = { ...attested.intent, ...patch };
+    return verifyIntentBinding(intent, intentId(intent), { now: now0 + 1000 });
+  };
+  assert.equal(crafted({}).ok, true); // honest intent still verifies
+  assert.equal(crafted({ evidenceScore: null }).ok, true);
+  const iso = (ms) => new Date(ms).toISOString();
+  assert.equal(crafted({ expiresAt: iso(now0 + 3600_000) }).ok, true); // TTL boundary
+  for (const [label, patch] of [
+    ['expiry years out', { expiresAt: iso(now0 + 10 * 365 * 86400_000) }],
+    ['ttl over max', { expiresAt: iso(now0 + 3601_000) }],
+    ['ttl zero', { expiresAt: iso(now0) }],
+    ['expiry before issued', { expiresAt: iso(now0 - 1000) }],
+    ['amount string', { amountUsdc: '0.05' }],
+    ['amount negative', { amountUsdc: -1 }],
+    ['amount zero', { amountUsdc: 0 }],
+    ['amount over cap', { amountUsdc: 1_000_001 }],
+    ['amount >7dp', { amountUsdc: 0.12345678 }],
+    ['amount boolean', { amountUsdc: true }],
+    ['agent == payee', { payee: A }],
+    ['agent invalid', { agent: 'not-an-account' }],
+    ['payee invalid', { payee: 'G' + 'a'.repeat(55) }],
+    ['wrong asset', { asset: 'XLM' }],
+    ['wrong network', { network: 'stellar:testnet' }],
+    ['extra key', { admin: true }],
+    ['host uppercase', { host: 'API.WEATHER.EXAMPLE' }],
+    ['host invalid', { host: 'not a host' }],
+    ['resource whitespace', { resource: '/api paid' }],
+    ['resource padded', { resource: ' /api/paid/weather' }],
+    ['nonce short', { nonce: 'x' }],
+    ['category uppercase', { category: 'API' }],
+    ['category too long', { category: 'a'.repeat(65) }],
+    ['evidence over 100', { evidenceScore: 101 }],
+    ['evidence string', { evidenceScore: '92' }],
+    ['issuedAt non-canonical', { issuedAt: '2023-11-14T22:13:20Z' }],
+    ['expiresAt garbage', { expiresAt: 'tomorrow' }],
+  ]) {
+    const r = crafted(patch);
+    assert.equal(r.ok, false, 'crafted intent must fail: ' + label);
+    assert.match(r.reason, /invalid intent/, label + ' reason: ' + r.reason);
+  }
+  const missingKey = { ...attested.intent }; delete missingKey.nonce;
+  assert.equal(verifyIntentBinding(missingKey, intentId(missingKey), { now: now0 + 1000 }).ok, false);
+  assert.equal(verifyIntentBinding([attested.intent], attested.intentId, { now: now0 }).ok, false);
+
+  // 3. Key separation required mode fails closed when unproven;
+  // report-only mode is unchanged.
+  for (const [label, roles] of [
+    ['empty', {}], ['undefined', undefined], ['null', null],
+    ['only facilitator', { facilitator: A }],
+    ['missing merchant', { facilitator: A, contractAdmin: B }],
+    ['merchant invalid', { facilitator: A, contractAdmin: B, merchant: 'nope' }],
+    ['facilitator == merchant', { facilitator: A, contractAdmin: B, merchant: A }],
+    ['deployer == facilitator', { facilitator: A, contractAdmin: B, merchant: C, deployer: A }],
+    ['deployer invalid', { facilitator: A, contractAdmin: B, merchant: C, deployer: 'nope' }],
+  ]) {
+    assert.throws(() => assertKeySeparation(roles, { required: true }),
+      (e) => e.code === 'key_separation_violation', 'required must fail: ' + label);
+  }
+  assert.match(
+    (() => { try { assertKeySeparation({}, { required: true }); } catch (e) { return e.message; } })(),
+    /undeclared required role\(s\): facilitator, contractAdmin, merchant/);
+  // Required passes only with the trio declared distinct; deployer
+  // optional, distinct when declared.
+  assert.equal(assertKeySeparation(
+    { facilitator: A, contractAdmin: B, merchant: C }, { required: true }).ok, true);
+  assert.equal(assertKeySeparation(
+    { facilitator: A, contractAdmin: B, merchant: C, deployer: D }, { required: true }).ok, true);
+  // Report-only: no throw, same report shape as before.
+  assert.equal(assertKeySeparation({}).ok, true);
+  assert.match(assertKeySeparation({}).scope, /unknown, not proven separate/);
+  assert.equal(assertKeySeparation({ facilitator: A, contractAdmin: A }).ok, false);
+  assert.equal(assertKeySeparation(undefined).ok, true);
+
+  // 4. Audit chain: entry cannot override seq/prev/hash, deep secrets
+  // are truncated (never raw), cyclic/deep/non-JSON entries are
+  // rejected with a classified error and leave the chain untouched.
+  const chain = [];
+  const rec0 = auditAppend(chain,
+    { kind: 'x', seq: 999, prev: 'forged-prev', hash: 'f'.repeat(64) });
+  assert.equal(rec0.seq, 0);
+  assert.notEqual(rec0.prev, 'forged-prev');
+  assert.notEqual(rec0.hash, 'f'.repeat(64));
+  const rec1 = auditAppend(chain, { kind: 'y', seq: 0, prev: 'forged-prev' });
+  assert.equal(rec1.seq, 1);
+  assert.equal(rec1.prev, rec0.hash);
+  assert.equal(auditVerify(chain).ok, true);
+
+  let deepSecret = { token: 'deep-secret-value', v: 1 };
+  for (let i = 0; i < 12; i++) deepSecret = { nest: deepSecret };
+  auditAppend(chain, { kind: 'deep', deep: deepSecret });
+  const ser = JSON.stringify(chain);
+  assert.ok(!ser.includes('deep-secret-value'), 'deep secret must not enter the chain');
+  assert.ok(ser.includes('[truncated:depth]'), 'beyond depth cap is truncated, not raw');
+  assert.equal(auditVerify(chain).ok, true);
+
+  const lenBefore = chain.length;
+  const cyclic = { kind: 'cyc' }; cyclic.self = cyclic;
+  assert.throws(() => auditAppend(chain, cyclic),
+    (e) => e.code === 'audit_entry_invalid' && /cyclic/.test(e.message));
+  let tooDeep = { v: 1 };
+  for (let i = 0; i < 40; i++) tooDeep = { nest: tooDeep };
+  assert.throws(() => auditAppend(chain, { kind: 'deep', deep: tooDeep }),
+    (e) => e.code === 'audit_entry_invalid' && /depth/.test(e.message));
+  assert.throws(() => auditAppend(chain, { kind: 'x', n: NaN }),
+    (e) => e.code === 'audit_entry_invalid');
+  assert.throws(() => auditAppend(chain, { kind: 'x', big: 1n }),
+    (e) => e.code === 'audit_entry_invalid');
+  assert.equal(chain.length, lenBefore, 'rejected entries leave the chain untouched');
+  // __proto__ keys are dropped, never assigned into the chain copy.
+  const protoRec = auditAppend(chain,
+    JSON.parse('{"kind":"proto","__proto__":{"polluted":1},"nested":{"__proto__":{"polluted":2}}}'));
+  assert.equal({}.polluted, undefined);
+  assert.ok(!Object.hasOwn(protoRec, '__proto__'));
+  assert.equal(auditVerify(chain).ok, true);
+  // Shared (non-cyclic) references are legitimate JSON and append fine.
+  const sharedRef = { v: 1 };
+  auditAppend(chain, { kind: 'dag', a: sharedRef, b: sharedRef });
+  assert.equal(auditVerify(chain).ok, true);
+  // A crafted persisted record nested beyond the cap fails verify
+  // instead of crashing canonical().
+  const craftedRec = { ...chain[0], deep: tooDeep };
+  const deepVerify = auditVerify([craftedRec]);
+  assert.equal(deepVerify.ok, false);
+  assert.match(deepVerify.reason, /too deep/);
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

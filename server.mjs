@@ -43,7 +43,11 @@ try {
 
 // Key separation: declared role public keys must not be reused across
 // facilitator/contractAdmin/deployer/merchant. Report-only by default;
-// ORBIT_REQUIRE_KEY_SEPARATION=1 fails startup closed on reuse.
+// ORBIT_REQUIRE_KEY_SEPARATION=1 fails startup closed unless
+// facilitator, contractAdmin and merchant are all declared, valid and
+// pairwise distinct (deployer optional, but distinct when declared) —
+// required mode with undeclared pubkeys proves nothing and must not
+// start up unproven.
 const keyRoles = {
   facilitator: process.env.ORBIT_FACILITATOR_PUBKEY,
   contractAdmin: process.env.ORBIT_CONTRACT_ADMIN_PUBKEY,

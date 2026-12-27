@@ -182,19 +182,105 @@ export function attestIntent(raw, opts = {}) {
   };
 }
 
+// Exact field set normalizeIntent emits. A presented intent with
+// extra/missing keys was never attested by normalizeIntent, whatever
+// id it carries.
+const INTENT_KEYS = ['version', 'agent', 'payee', 'amountUsdc', 'asset',
+  'network', 'host', 'resource', 'category', 'nonce', 'evidenceScore',
+  'issuedAt', 'expiresAt'];
+
+// Re-validate every field of a presented intent to the same shapes
+// normalizeIntent enforces (strict types, no coercion: the attested
+// form is already normalised, so a string amount, an uppercase host
+// or a padded resource is a crafted intent, not an attested one).
+// Returns a reason string, or null when the intent is well-formed.
+// This matters because the binding is a hash, not a signature:
+// anyone can self-compute an id over a crafted intent (expiry years
+// out, negative/string amount, agent == payee, wrong asset/network,
+// extra keys), so verify must not trust fields just because the id
+// matches them.
+function intentShapeError(intent) {
+  const keys = Object.keys(intent);
+  if (keys.length !== INTENT_KEYS.length
+    || !INTENT_KEYS.every((k) => Object.hasOwn(intent, k))) {
+    return 'intent must carry exactly the attested field set';
+  }
+  if (intent.version !== INTENT_VERSION) return 'unknown intent version';
+  if (typeof intent.agent !== 'string' || !ACCOUNT_RE.test(intent.agent)) {
+    return 'agent must be a Stellar G/C account';
+  }
+  if (typeof intent.payee !== 'string' || !ACCOUNT_RE.test(intent.payee)) {
+    return 'payee must be a Stellar G/C account';
+  }
+  if (intent.agent === intent.payee) return 'agent and payee must differ (self-payment)';
+  const amount = intent.amountUsdc;
+  if (typeof amount !== 'number' || !Number.isFinite(amount)
+    || amount <= 0 || amount > 1_000_000) {
+    return 'amountUsdc must be a finite number in (0, 1000000]';
+  }
+  if (Math.abs(amount * 1e7 - Math.round(amount * 1e7)) > 1e-6) {
+    return 'amountUsdc exceeds Stellar 7-decimal precision';
+  }
+  if (intent.asset !== 'USDC') return 'asset must be USDC';
+  if (intent.network !== 'stellar:pubnet') return 'network must be stellar:pubnet';
+  if (typeof intent.host !== 'string' || intent.host !== intent.host.toLowerCase()
+    || !HOST_RE.test(intent.host)) {
+    return 'host must be a valid lowercase hostname';
+  }
+  if (typeof intent.resource !== 'string' || intent.resource !== intent.resource.trim()
+    || !intent.resource || intent.resource.length > 512
+    || /[\s\u0000-\u001f]/.test(intent.resource)) {
+    return 'resource must be a non-empty string <=512 chars, no whitespace/control';
+  }
+  if (typeof intent.category !== 'string'
+    || !/^[a-z0-9_-]{1,64}$/.test(intent.category)) {
+    return 'category must be [a-z0-9_-] <=64 chars';
+  }
+  if (typeof intent.nonce !== 'string'
+    || !/^[A-Za-z0-9_-]{8,128}$/.test(intent.nonce)) {
+    return 'nonce must be 8..128 chars [A-Za-z0-9_-]';
+  }
+  if (intent.evidenceScore !== null
+    && (typeof intent.evidenceScore !== 'number'
+      || !Number.isFinite(intent.evidenceScore)
+      || intent.evidenceScore < 0 || intent.evidenceScore > 100)) {
+    return 'evidenceScore must be 0..100 or null';
+  }
+  for (const field of ['issuedAt', 'expiresAt']) {
+    const t = typeof intent[field] === 'string' ? Date.parse(intent[field]) : NaN;
+    // Canonical ISO only (what normalizeIntent emits via toISOString):
+    // loose date strings that parse differently across runtimes must
+    // not smuggle a different window than the one that was bound.
+    if (!Number.isFinite(t) || new Date(t).toISOString() !== intent[field]) {
+      return field + ' must be a canonical ISO timestamp';
+    }
+  }
+  const ttlMs = Date.parse(intent.expiresAt) - Date.parse(intent.issuedAt);
+  if (!(ttlMs > 0) || ttlMs > MAX_INTENT_TTL_SEC * 1000) {
+    return `intent window must be in (0, ${MAX_INTENT_TTL_SEC}] seconds`;
+  }
+  return null;
+}
+
 // Verify a presented intent still matches its attested id and window.
 // A settlement path calls this immediately before paying: if the amount,
 // payee, resource or expiry drifted since the decision, it fails closed.
+// Fields are re-validated first (see intentShapeError): a self-computed
+// id over a crafted intent proves nothing, because a hash binding is
+// tamper-evidence, not a signature.
 export function verifyIntentBinding(intent, claimedId, { now = Date.now() } = {}) {
-  if (!intent || typeof intent !== 'object') return { ok: false, reason: 'intent missing' };
-  if (intent.version !== INTENT_VERSION) return { ok: false, reason: 'unknown intent version' };
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)) {
+    return { ok: false, reason: 'intent missing' };
+  }
+  const shapeError = intentShapeError(intent);
+  if (shapeError) return { ok: false, reason: 'invalid intent: ' + shapeError };
   if (!/^[0-9a-f]{64}$/.test(String(claimedId || ''))) return { ok: false, reason: 'claimedId must be 64-hex' };
   const actual = intentId(intent);
   if (actual !== claimedId) return { ok: false, reason: 'binding mismatch: intent fields changed after attestation', actual };
   const exp = Date.parse(intent.expiresAt);
-  if (!Number.isFinite(exp) || now > exp) return { ok: false, reason: 'intent expired' };
+  if (now > exp) return { ok: false, reason: 'intent expired' };
   const issued = Date.parse(intent.issuedAt);
-  if (!Number.isFinite(issued) || issued > now + 60_000) return { ok: false, reason: 'intent issued in the future' };
+  if (issued > now + 60_000) return { ok: false, reason: 'intent issued in the future' };
   return { ok: true, intentId: actual };
 }
 

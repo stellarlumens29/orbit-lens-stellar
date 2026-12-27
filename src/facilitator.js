@@ -67,6 +67,35 @@ export function decodePaymentSignature(header) {
   } catch { return null; }
 }
 
+// Canonical form of a base64 transaction string. The SAME signed XDR
+// re-encoded — whitespace/newlines inserted, padding dropped, urlsafe
+// alphabet (-_) instead of standard (+/) — must not mint a fresh
+// replay fingerprint, so a string with valid base64 shape is decoded
+// and re-encoded canonically (standard alphabet, padded, zero
+// trailing bits). A string that is NOT valid base64 shape (bad
+// alphabet, internal/excess padding, core length % 4 === 1) is
+// returned raw and unchanged: fail-safe and distinct, never folded
+// into some other payment's fingerprint. worker/src/guard.js
+// canonicalTransaction must produce the identical form (atob/btoa
+// there, Buffer here); test/run.mjs cross-checks both.
+export function canonicalTransaction(tx) {
+  if (typeof tx !== 'string') return tx;
+  const stripped = tx.replace(/\s+/g, '');
+  const m = /^([A-Za-z0-9+/_\-]+)(=*)$/.exec(stripped);
+  if (!m) return tx;
+  const core = m[1].replace(/-/g, '+').replace(/_/g, '/');
+  const pads = m[2].length;
+  const rem = core.length % 4;
+  // Padding, when present, must be exactly what the core length needs:
+  // rem 2 -> '==', rem 3 -> '=', rem 0 -> none; rem 1 can never be a
+  // base64 encoding of whole bytes.
+  if (rem === 1 || pads > 2 || (pads > 0 && pads !== (4 - rem) % 4)) return tx;
+  const padded = core + '='.repeat((4 - rem) % 4);
+  const bytes = Buffer.from(padded, 'base64');
+  if (bytes.length === 0) return tx;
+  return bytes.toString('base64');
+}
+
 // Replay fingerprint over the signed auth material ONLY — for Stellar
 // exact that is payload.payload.transaction (the signed Soroban auth /
 // transaction XDR). Mutable, unbound wrapper fields (resource, accepted
@@ -77,7 +106,7 @@ export function decodePaymentSignature(header) {
 export function paymentFingerprint(payload) {
   const inner = isPlainObj(payload?.payload) ? payload.payload : payload;
   const material = typeof inner?.transaction === 'string'
-    ? { transaction: inner.transaction } : inner;
+    ? { transaction: canonicalTransaction(inner.transaction) } : inner;
   const canon = (v) => v === null || typeof v !== 'object' ? JSON.stringify(v)
     : Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
     : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';

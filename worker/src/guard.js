@@ -105,6 +105,32 @@ export function guardCommit(state, fp, day, cap, now = Date.now()) {
   return { ok: true };
 }
 
+// Canonical form of a base64 transaction string: whitespace/newlines
+// stripped, urlsafe alphabet (-_) normalised to standard (+/),
+// missing padding restored, then decode + re-encode so every
+// re-encoding of the same signed XDR collides on one fingerprint.
+// Non-base64 strings (bad alphabet, internal/excess padding, core
+// length % 4 === 1) are returned raw — fail-safe and distinct.
+// Cloudflare Workers have no Buffer, so this uses atob/btoa; it must
+// produce the identical form as src/facilitator.js
+// canonicalTransaction (test/run.mjs cross-checks both).
+export function canonicalTransaction(tx) {
+  if (typeof tx !== 'string') return tx;
+  const stripped = tx.replace(/\s+/g, '');
+  const m = /^([A-Za-z0-9+/_\-]+)(=*)$/.exec(stripped);
+  if (!m) return tx;
+  const core = m[1].replace(/-/g, '+').replace(/_/g, '/');
+  const pads = m[2].length;
+  const rem = core.length % 4;
+  if (rem === 1 || pads > 2 || (pads > 0 && pads !== (4 - rem) % 4)) return tx;
+  const padded = core + '='.repeat((4 - rem) % 4);
+  try {
+    const bytes = atob(padded);
+    if (bytes.length === 0) return tx;
+    return btoa(bytes);
+  } catch { return tx; }
+}
+
 // Signed auth material only (Stellar exact: payload.payload.transaction).
 // Mutable wrapper fields must not mint a fresh fingerprint — same rule
 // as src/facilitator.js paymentFingerprint.
@@ -113,7 +139,7 @@ export function fingerprintMaterial(payload) {
     && payload.payload && typeof payload.payload === 'object'
     && !Array.isArray(payload.payload) ? payload.payload : payload;
   return typeof inner?.transaction === 'string'
-    ? { transaction: inner.transaction } : inner;
+    ? { transaction: canonicalTransaction(inner.transaction) } : inner;
 }
 
 export function canonicalJson(v) {
