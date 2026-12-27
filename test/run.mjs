@@ -1588,5 +1588,44 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.match(deepVerify.reason, /too deep/);
 }
 
+// ---- Intent must go through evaluateAgent for registered agents ----
+// Regression: bare evaluate() ALLOWed killed/denylisted agents under
+// their evidence floor and ignored per-agent velocity usage.
+{
+  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55);
+  const base = { agent: A, payee: B, amountUsdc: 0.05,
+    host: 'api.weather.example', resource: '/api/paid/weather',
+    nonce: 'nonce-agent-1', evidenceScore: 92 };
+  const agent = structuredClone(DEFAULT_AGENTS[0]);
+  const okOut = attestIntent(base, { agent, usage: {}, payeeSeen: true });
+  assert.equal(okOut.decision.decision, 'ALLOW');
+  const killed = attestIntent({ ...base, nonce: 'nonce-agent-2' },
+    { agent: { ...agent, status: 'killed' }, usage: {} });
+  assert.equal(killed.decision.decision, 'DENY');
+  assert.ok(killed.decision.reasons.some((r) => /kill switch/.test(r)));
+  assert.equal(killed.counterfactual.rows[0].decision, 'DENY');
+  const deniedHost = attestIntent({ ...base, nonce: 'nonce-agent-3' },
+    { agent: { ...agent, denylist: ['api.weather.example'] }, usage: {} });
+  assert.equal(deniedHost.decision.decision, 'DENY');
+  assert.ok(deniedHost.decision.reasons.some((r) => /denylisted/.test(r)));
+  const lowEvidence = attestIntent(
+    { ...base, nonce: 'nonce-agent-4', evidenceScore: 10 },
+    { agent: { ...agent, minEvidenceScore: 90 }, usage: {} });
+  assert.equal(lowEvidence.decision.decision, 'DENY');
+  assert.ok(lowEvidence.decision.reasons.some((r) => /below floor/.test(r)));
+  const velocity = attestIntent({ ...base, nonce: 'nonce-agent-5' },
+    { agent, usage: { spentHour: 1.49, spentToday: 1.49, spentWeek: 1.49,
+      callsHour: 1, callsToday: 1 } });
+  assert.equal(velocity.decision.decision, 'DENY');
+  assert.ok(velocity.decision.reasons.some((r) => /hourly velocity/.test(r)));
+  // Pricing honesty: paid-snapshot is resource price, take-rate proposed.
+  const econ = unitEconomics({});
+  assert.ok(econ.tiers.some((t) => t.name === 'paid-snapshot'
+    && /no facilitator take-rate/.test(t.status)));
+  assert.ok(econ.tiers.some((t) => t.name === 'facilitator-take-rate'
+    && /not charged/.test(t.status)));
+  assert.match(econ.honestScope, /assumptions, not measured/);
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log('all tests passed (policy, classifier v3 + envelope evidence, x402 terms, facilitator decode+replay/queue, auth, rate limit, persistent state, persistent indexer + live catalog + history/median/confidence/export, control plane + mobile overflow guard, classifier eval F1 gate + prune hash-chain + settlement verify + IndexedDB persistence, server integration)');

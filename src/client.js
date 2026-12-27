@@ -277,6 +277,6 @@ export function mcpManifest() {
     name: 'orbit-lens', version: '1.0.0',
     description: 'Evidence-and-policy layer for agent payments on Stellar. Decision/read tools only; no signing, no custody.',
     tools: MCP_TOOLS,
-    honestScope: 'manifest + client shipped locally; external users claimed: none yet',
+    honestScope: 'manifest + client in public repo (git dependency or clone-and-import; npm package not published, no hosted MCP server); external users claimed: none yet',
   };
 }

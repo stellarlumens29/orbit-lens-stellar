@@ -1,3 +1,5 @@
+> Historical pre-build concept doc (before mainnet settlement shipped 26 Dec 2026); scores and "settlement belum jalan" below are dated planning notes, not current claims. See README for current state.
+
 # Full Orbit — 3 konsep, nilai jujur peluang top10
 
 Skala 100 = peluang realistis masuk top10 dari 100, dinilai lawan judging resmi

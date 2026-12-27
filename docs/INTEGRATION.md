@@ -1,8 +1,9 @@
 # Integrate Orbit Lens in 5 minutes
 
 Orbit Lens is the evidence-and-policy layer for agent payments on Stellar.
-Two integration surfaces exist today; everything below is callable now,
-with honest scope stated inline.
+Two integration surfaces exist today; the paid endpoint is callable now,
+operator surfaces are self-hosted (`npm start`), and worker discovery is
+code-ready but not yet redeployed (404 live as of 27 Dec 2026).
 
 ## 1. Buy evidence as an agent (x402, mainnet)
 
@@ -11,8 +12,9 @@ curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snap
 # 402 + PAYMENT-REQUIRED: exact scheme, stellar:pubnet, 0.01 USDC,
 # fees sponsored. Pay with any x402 exact client; replay -> 409,
 # rate limit -> 429, daily settle cap -> 503 (fail-closed, never silent).
-curl https://orbit-lens-paid.shocking-axolotl.workers.dev/.well-known/x402
-# machine discovery: price, asset, payTo, facilitator, honest scope.
+# discovery (code-ready, NOT yet deployed — 404 as of 27 Dec 2026):
+# curl https://orbit-lens-paid.shocking-axolotl.workers.dev/.well-known/x402
+# check live status without spending: node scripts/judge-smoke.mjs
 ```
 
 Price today: **0.01 USDC/call**, facilitator-sponsored fees, 25 settles/day
@@ -42,7 +44,7 @@ node scripts/judge-smoke.mjs      # unpaid 402 + discovery status, no spend
 ```
 
 
-## 4. Intent attestation, SDK, MCP, pricing (local upgrade, not deployed)
+## 4. Intent attestation, SDK, MCP, pricing (pushed; self-hosted operator surfaces)
 
 ```bash
 # Operator server (npm start), token-gated when ORBIT_TOKEN is set:
@@ -58,5 +60,9 @@ curl localhost:4177/api/security   # declared key separation + audit head
 ```
 
 JS client: `src/client.js` (`OrbitLensClient`, fetch-injectable, never
-holds keys or signs). Honest scope: these surfaces are local until the
-owner approves push/deploy; external users claimed: none yet.
+holds user keys or signs). Install as a git dependency
+(`npm i github:stellarlumens29/orbit-lens-stellar`) or clone-and-import;
+the npm package is not published and there is no hosted MCP server
+(the manifest is for your framework to register). Honest scope:
+operator surfaces are self-hosted, worker discovery awaits redeploy;
+external users claimed: none yet.

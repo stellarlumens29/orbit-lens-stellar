@@ -328,7 +328,16 @@ function openApiDoc(origin) {
             facilitator: { type: 'string', const: FACILITATOR },
             txHash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
             explorer: { type: 'string', format: 'uri' },
-            snapshot: { type: 'object' },
+            snapshot: { type: 'object', properties: {
+              guardContract: { type: 'string', const: GUARD_CONTRACT },
+              guardExplorer: { type: 'string', format: 'uri' },
+              live: { type: 'string', format: 'uri' },
+              latestLedger: { type: ['integer', 'null'] },
+              latestLedgerClosedAt: { type: ['string', 'null'] },
+              merchantUsdcBalance: { type: ['string', 'null'] },
+              evidence: { type: 'object' },
+              note: { type: 'string' }, at: { type: 'string', format: 'date-time' },
+            } },
           },
         },
       },
@@ -436,6 +445,43 @@ async function rateLimited(env, ip) {
   if (!env.ORBIT_GUARD) throw new Error('ORBIT_GUARD binding required');
   const r = await guardCall(env, { op: 'rate', ip });
   return Boolean(r.limited);
+}
+
+// Real paid payload: live Horizon reads (latest ledger + merchant USDC
+// balance) fetched after settlement, bounded and fail-soft — a Horizon
+// hiccup degrades fields to null, it never un-pays a settled payment.
+// The dated indexer evidence summary is labelled with its as-of time.
+async function liveSnapshot() {
+  const get = async (path) => {
+    try {
+      const r = await fetch(HORIZON + path, { signal: AbortSignal.timeout(4000) });
+      return r.ok ? await r.json() : null;
+    } catch { return null; }
+  };
+  const [ledgers, account] = await Promise.all([
+    get('/ledgers?order=desc&limit=1'),
+    get('/accounts/' + MERCHANT),
+  ]);
+  const latest = ledgers?._embedded?.records?.[0] || null;
+  const usdc = (account?.balances || []).find((b) =>
+    b.asset_code === 'USDC' && b.asset_issuer === USDC_ISSUER);
+  return {
+    guardContract: GUARD_CONTRACT,
+    guardExplorer: `https://stellar.expert/explorer/public/contract/${GUARD_CONTRACT}`,
+    live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
+    latestLedger: Number.isSafeInteger(latest?.sequence) ? latest.sequence : null,
+    latestLedgerClosedAt: latest?.closed_at || null,
+    merchantUsdcBalance: usdc ? String(usdc.balance) : null,
+    evidence: {
+      asOf: '2026-12-26T02:35:00Z',
+      operationsSeenCumulative: 233154, retainedRows: 12478,
+      candidateEnvelopesGraded: 211, verified: 0, strongSacTransfer: 1,
+      counterEvidenceDemotions: 210, possible: 2267, catalogPayees: 1,
+      scope: 'dated indexer snapshot (public/indexer-proof.json); live ledger/balance above are fetched at payment time',
+    },
+    note: 'Unlocked by a real mainnet USDC payment verified and settled by the Orbit facilitator; latestLedger and merchantUsdcBalance are live Horizon reads, evidence counts are the dated snapshot labelled asOf.',
+    at: new Date().toISOString(),
+  };
 }
 
 export default {
@@ -602,13 +648,7 @@ export default {
       facilitator: FACILITATOR,
       txHash: settled.transaction,
       explorer: `https://stellar.expert/explorer/public/tx/${settled.transaction}`,
-      snapshot: {
-        guardContract: GUARD_CONTRACT,
-        guardExplorer: `https://stellar.expert/explorer/public/contract/${GUARD_CONTRACT}`,
-        live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
-        note: 'Orbit Guard policy contract and x402 USDC settlement both live on Stellar mainnet; this response was unlocked by a real mainnet USDC payment verified and settled by the Orbit facilitator.',
-        at: new Date().toISOString(),
-      },
+      snapshot: await liveSnapshot(),
     }, { 'payment-response': paymentResponse });
   },
 };

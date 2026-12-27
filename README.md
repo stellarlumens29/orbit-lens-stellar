@@ -2,7 +2,7 @@
 
 Built for **Stellar Hacks: Full Orbit** by [@stellarlumens29](https://github.com/stellarlumens29).
 
-> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every decision.**
+> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every local guard decision (mainnet contract records ALLOW/APPROVED only).**
 
 Public trackers don't cover x402 and MPP agent payments on Stellar yet — the
 hackathon's own Ideas page says so. Orbit Lens indexes live Stellar operations
@@ -53,11 +53,13 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
    by design so a laptop never silently spends real funds.
 
 
-## Upgrade (local, not yet pushed/deployed — honest status)
+## Upgrade surfaces (pushed; operator surfaces self-hosted — honest status)
 
-Three surfaces added after the audit, all covered by `npm test` and
-smoke-tested locally; none is live on the public endpoint/site until a
-push/deploy the owner approves:
+Surfaces added after the audit, all covered by `npm test`, pushed to
+this public repo and reflected on the site. Operator surfaces run via
+`npm start` (self-hosted, not hosted by us). Worker discovery
+(`/.well-known/x402`) is code-ready but **not yet redeployed — it
+404s live as of 27 Dec 2026**; check with `node scripts/judge-smoke.mjs`.
 
 - **Payment Intent Attestation + counterfactual policy replay**
   (`src/intent.js`, `POST /api/intent`, operator-gated): binds agent,
@@ -102,7 +104,7 @@ never has to guess which numbers are customers:
 | Signal | Evidence | What it proves / does not prove |
 | --- | --- | --- |
 | Public paid endpoint, live on mainnet | `GET https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` answers `402` to anyone, no signup | The product is callable by third parties today. The one settled payment through it (0.01 USDC, tx `c1b92314…`) was **our own agent** — self-traffic that proves the rail, not a customer |
-| Mainnet policy contract invoked | `decision_count` 2, `spent_today` 4_000_000 on `CCK5PKUX…FWTC4I` | Real policy decisions recorded on mainnet. Both were ours; no third-party agent is gated by it yet |
+| Mainnet policy contract invoked | `decision_count` 2, `spent_today` 4_000_000 at proof time (26 Dec 2026; day-scoped) on `CCK5PKUX…FWTC4I` | Real policy decisions recorded on mainnet. Both were ours; no third-party agent is gated by it yet |
 | Market evidence from the indexer | 233,154 mainnet operations seen cumulative; over 12,478 retained rows, 211 candidate envelopes graded (0 verified, 1 strong SAC transfer $20.00 92/100, 210 counter-evidence demotions) + 46 triage counter-evidence, 2,267 possible, 1 catalog payee (snapshot 26 Dec 2026 02:35 UTC, `public/indexer-proof.json`) | Agent-payment-shaped traffic on Stellar mainnet is real but rare in this window — which is exactly why an evidence layer, not another inflated tracker, is the wedge. These are observed payments, not Orbit Lens users |
 | Public surface | Live demo, demo video and launch post linked at the top; MIT repo; full test suite (`npm test`) | Anyone can run, fork and verify it in minutes. No waitlist, stars or download counts are claimed |
 
@@ -217,7 +219,7 @@ currently returns "Transaction not found" for these transactions.
 ## How to run (one command)
 
 ```bash
-npm install   # deps: @stellar/stellar-sdk + @x402/stellar + @x402/fetch
+npm ci        # deps: @stellar/stellar-sdk + @x402/stellar + @x402/fetch
 npm start     # open http://localhost:4177
 npm test      # policy/classifier/facilitator/auth/rate-limit/state/queue/indexer unit + server integration tests
 npm run usdc    # USDC trustlines + buy 1 testnet USDC via path payment
@@ -364,12 +366,12 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   upstream failure to 502, loopback host validation rejects bad octets.
 - **Measured classifier + independent verification:** the triage
   classifier ships a golden-fixture evaluation harness (`npm run eval`,
-  offline and deterministic, `GET /api/eval`) — 22 synthetic hand-labeled
-  protocol-shape cases (6 candidate-positive, 16 negative), measured
-  precision 1.000 / recall 1.000 / F1 1.000 (tp 6, fp 0, fn 0, tn 16;
-  exact-label 22/22), F1 ≥ 0.95 gate asserted in tests. Small-n honesty:
-  the Wilson 95% interval on 6/6 precision/recall is [0.610, 1.000] and
-  on 22/22 exact-label [0.851, 1.000] — the harness proves the triage
+  offline and deterministic, `GET /api/eval`) — 34 synthetic hand-labeled
+  protocol-shape cases (9 candidate-positive, 25 negative), measured
+  precision 1.000 / recall 1.000 / F1 1.000 (tp 9, fp 0, fn 0, tn 25;
+  exact-label 34/34), F1 ≥ 0.95 gate asserted in tests. Small-n honesty:
+  the Wilson 95% interval on 9/9 precision/recall is [0.701, 1.000] and
+  on 34/34 exact-label [0.899, 1.000] — the harness proves the triage
   rules do what the labels say and catches regressions, it does not
   prove field accuracy on mainnet traffic. The eval JSON ships the
   full per-label confusion matrix, denominators and intervals so nobody
@@ -410,7 +412,7 @@ can rewrite the firewall and trigger settlement, so exposure is fail-closed:
 | Setup | Behaviour |
 | --- | --- |
 | `npm start` (loopback, no token) | Dashboard + POSTs open on this machine only — judge-friendly default |
-| `ORBIT_TOKEN` set (≥16 chars) | Those POSTs require `Authorization: Bearer <token>` (or `X-Orbit-Token`), timing-safe compared, from every client including loopback. GETs stay open; `/api/paid/*` is gated by the x402 payment itself |
+| `ORBIT_TOKEN` set (≥16 chars) | Those POSTs require `Authorization: Bearer <token>` (or `X-Orbit-Token`), timing-safe compared, from every client including loopback. Operator GETs (`/api/state`, `/api/control`, `/api/alerts/preview`, `/api/sdk`, `/api/backtest`) also require the token; public observatory GETs stay open; `/api/paid/*` is gated by the x402 payment itself |
 | `HOST=0.0.0.0` (or any non-loopback) without `ORBIT_TOKEN` | **Refuses to start** — never silently exposes unauthenticated spend endpoints |
 
 ```bash
@@ -479,9 +481,19 @@ auditable loop — every claim above links to a Horizon-verifiable transaction.
 
 ## Who it is for
 
-Agent builders who need to see what agents actually pay on Stellar, API sellers
-pricing x402 endpoints, and anyone giving an agent a wallet who wants limits
-and receipts before the first stroop moves.
+**Primary:** agent builders self-hosting a spend gate + evidence check
+before signing. **Secondary (proposed, not live):** API sellers pricing
+x402 endpoints through the facilitator. **Not yet:** a hosted fleet
+product. Success metric, measurable on-chain: 1 external agent gated
+or 1 external payer settled — today both are zero, honestly.
+
+Why not the alternatives: a wallet's built-in limits gate spend but
+grade no counterparty evidence; a hosted facilitator settles but does
+not policy-gate your agent; an explorer shows transfers but cannot
+tell x402 exact shape from a DEX swap leg. Orbit Lens is the
+evidence + policy layer between them — its honest limitation is
+zero external traction and a mainnet contract that records policy
+decisions rather than binding the payment itself.
 
 ## License
 

@@ -1,6 +1,6 @@
 # Orbit Lens — Judge Dossier (Stellar Hacks: Full Orbit)
 
-> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every decision.**
+> **Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every local guard decision (mainnet contract records ALLOW/APPROVED only).**
 
 Live: https://stellarlumens29.github.io/orbit-lens-stellar/ ·
 Video: https://youtu.be/2lbDqJd0lBI ·
@@ -34,7 +34,7 @@ policy gate and facilitator on the same loop. Full table in README.
 
 ## Verify deeper in 5 minutes (local)
 ```bash
-npm install && npm test        # full suite incl. classifier F1 gate + audit regressions
+npm ci && npm test        # full suite incl. classifier F1 gate + audit regressions
 npm start                      # http://localhost:4177
 curl localhost:4177/api/analytics
 curl "localhost:4177/api/policy/simulate?perCallCapUsdc=0.5&approvalAboveUsdc=0.25"

@@ -16,6 +16,7 @@
 // and the settlement point, plus explainable counterfactuals.
 import { createHash } from 'node:crypto';
 import { evaluate, validatePolicyPatch, DEFAULT_POLICY } from './policy.js';
+import { evaluateAgent } from './control.js';
 
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -171,12 +172,28 @@ export function attestIntent(raw, opts = {}) {
   const { intent, error } = normalizeIntent(raw, opts);
   if (error) return { error };
   const policy = opts.policy || DEFAULT_POLICY;
-  const decision = evaluate(policy, opts.spentToday || 0,
-    { host: intent.host, category: intent.category, amountUsdc: intent.amountUsdc });
+  // When a registered agent is supplied, the decision MUST go through
+  // evaluateAgent (kill switch, pause, expiry, active hours, denylist,
+  // blocked categories, velocity + call-count caps, evidence floor) with
+  // that agent's own usage — never the bare policy evaluator, which
+  // would ALLOW a killed/denylisted agent under its evidence floor.
+  const decision = opts.agent
+    ? evaluateAgent(opts.agent, opts.usage || { spentToday: opts.spentToday || 0 },
+      { host: intent.host, category: intent.category,
+        amountUsdc: intent.amountUsdc, evidenceScore: intent.evidenceScore })
+    : evaluate(policy, opts.spentToday || 0,
+      { host: intent.host, category: intent.category, amountUsdc: intent.amountUsdc });
   return {
     intent, intentId: intentId(intent), decision,
-    risk: intentRisk(intent, opts),
-    counterfactual: counterfactual(intent, opts),
+    risk: intentRisk(intent, { ...opts,
+      spentToday: opts.usage?.spentToday ?? opts.spentToday ?? 0,
+      velocityLastHour: Math.max(Number(opts.velocityLastHour) || 0,
+        Number(opts.usage?.callsHour) || 0) }),
+    counterfactual: (() => { const cf = counterfactual(intent,
+      { ...opts, spentToday: opts.usage?.spentToday ?? opts.spentToday ?? 0 });
+      if (opts.agent) cf.rows[0] = { ...cf.rows[0], ...decision,
+        note: 'current row is the registered-agent verdict (kill/denylist/velocity/evidence floor included)' };
+      return cf; })(),
     binding: 'sha256 over canonical intent (agent,payee,amount,asset,network,host,resource,category,nonce,evidenceScore,issuedAt,expiresAt); any field change = different intentId',
     honestScope: 'off-chain attestation + policy simulation; does not move USDC and is not a signature',
   };

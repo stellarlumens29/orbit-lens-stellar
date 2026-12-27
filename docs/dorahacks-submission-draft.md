@@ -67,7 +67,7 @@ live wallet inspection (balances, payments, signers, activity-risk
 factors, policy backtest) for any public key; policy backtesting against
 real indexed payments; CCTP-aware cross-chain USDC route planning with
 destination validation; Telegram/webhook alert payloads; WebAuthn passkey
-human-approval gate; copy-paste SDK guard. Orbit Lens never holds keys.
+human-approval gate; copy-paste SDK guard. Orbit Lens never holds user/agent keys or custodies user funds; its own facilitator fee-sponsor secret lives in Cloudflare secrets (rotation pending, see SECURITY.md).
 Mobile overflow-audited 320-1920px, zero overflowing elements.
 
 Official Stellar rails: Horizon operation shapes drive the classifier, Soroban
@@ -94,7 +94,9 @@ public/paid-endpoint-proof.json).
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
+- Demo video: https://youtu.be/2lbDqJd0lBI
 - Repo (public, MIT): https://github.com/stellarlumens29/orbit-lens-stellar
+- Integrate: docs/INTEGRATION.md (paid endpoint live; discovery code-ready, 404 until worker redeploy) · API: docs/API.md · Pricing model: GET /api/pricing (self-hosted)
 - Run: npm ci && npm start  ->  http://localhost:4177
 - Tests: npm test
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)

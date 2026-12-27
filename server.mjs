@@ -543,7 +543,7 @@ async function handle(req, res) {
   if (u.pathname === '/api/control') {
     return send(res, 200, {
       agents: state.agents.map((a) => ({ ...a, usage: agentUsage(a.id) })),
-      note: 'Non-custodial: Orbit Lens never holds keys. Watch-only wallets, per-agent velocity caps, kill switch, backtest, alerts, route planning.',
+      note: 'Non-custodial for user/agent keys: Orbit Lens never holds user keys or custodies user funds (its own facilitator fee-sponsor secret lives in the Cloudflare secret store; see SECURITY.md). Watch-only wallets, per-agent velocity caps, kill switch, backtest, alerts, route planning.',
     });
   }
   if (u.pathname === '/api/control/agents' && req.method === 'POST') {
@@ -609,10 +609,13 @@ async function handle(req, res) {
     const agent = b.agentId === undefined
       ? state.agents[0] : state.agents.find((x) => x.id === b.agentId);
     if (b.agentId !== undefined && !agent) return send(res, 404, { error: 'agent not found' });
-    const policy = b.agentId !== undefined && agent ? agent : state.policy;
+    const usage = agentUsage(agent.id);
+    const payee = (b.intent || b)?.payee;
+    const payeeSeen = typeof payee === 'string'
+      && indexer.catalog().some((c) => c.payee === payee);
     const out = attestIntent(b.intent || b, {
-      policy, spentToday: spent(),
-      payeeSeen: Boolean(b.payeeSeen), velocityLastHour: Number(b.velocityLastHour) || 0,
+      policy: agent, agent, usage, spentToday: usage.spentToday,
+      payeeSeen, velocityLastHour: usage.callsHour,
       variants: b.variants || {},
     });
     if (out.error) return send(res, 400, { error: out.error });

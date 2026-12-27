@@ -8,6 +8,17 @@ Endpoint: https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-sn
 Price: 0.01 USDC, x402 exact scheme, Stellar pubnet. Unpaid GET returns
 HTTP 402 with payment-required terms. Facilitator sponsors the fee.
 
+## Target + value + feedback loop
+Target: a Stellar x402 seller or agent builder who already signs Soroban
+auth entries. Value to them: a live mainnet 402 -> pay -> 200 endpoint to
+test their client against, returning live Horizon ledger + merchant
+balance + dated evidence counts, plus a reciprocal test of their endpoint.
+Feedback questions: (1) where did the 402 flow friction bite, (2) would
+you gate agent spend with allowlist/caps/approval, (3) what price per
+evidence call would you actually pay? Success = payment verified on
+Horizon AND one quoted friction point recorded; payment alone is 0->1
+traction, feedback is the market signal.
+
 ## Invite draft (paste-ready, send only on ACC)
 Hi — I built Orbit Lens for Stellar Hacks: the evidence-and-policy layer
 for agent payments on Stellar. Its public paid endpoint is live on
