@@ -88,7 +88,18 @@ def main():
         ],
         "migrations": {"new_tag": "v1", "new_sqlite_classes": ["OrbitGuard"]},
     }
-    out = deploy_multipart(acct, metadata, script)
+    try:
+        out = deploy_multipart(acct, metadata, script)
+    except urllib.error.HTTPError as e:
+        if e.code != 412:
+            raise
+        # Migration already applied on a previous deploy: Cloudflare
+        # rejects re-sending new_tag v1 with an empty old tag (412
+        # code 10079). Redeploy without the migrations block; the
+        # ORBIT_GUARD binding + sqlite class already exist.
+        print("migration already applied, redeploying without migrations")
+        metadata.pop("migrations", None)
+        out = deploy_multipart(acct, metadata, script)
     print("deploy success", out.get("success"))
     if not out.get("success"):
         print(json.dumps(out)[:800])
