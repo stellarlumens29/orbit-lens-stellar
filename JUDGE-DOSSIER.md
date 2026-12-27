@@ -68,7 +68,7 @@ canonical replay fingerprint, serial settle queue.
 Receipt: SHA-256 canonical receipt hash anchored in tx memo, independent
 settlement verification against Horizon (issuer-verified leg, exact payee/amount).
 
-## Upgrade surfaces (local, tested, not pushed/deployed)
+## Upgrade surfaces (pushed; worker discovery live, operator surfaces self-hosted)
 Payment Intent Attestation + counterfactual policy replay
 (`POST /api/intent`: hash-bound agent/payee/amount/resource/expiry/
 nonce, explainable risk, smallest flipping policy change, one-shot
@@ -79,8 +79,10 @@ on role-key reuse), zero-dependency SDK + MCP decision/read manifest
 + transparent pricing model (`src/client.js`, `GET /api/mcp`,
 `GET /api/pricing`, `examples/agent-integration.mjs`). Full map:
 `docs/API.md`; threat model + known limitations: `SECURITY.md`.
-None of this is live on the public endpoint/site until the owner
-approves push/deploy, and external users claimed remain: none yet.
+Worker discovery (`/.well-known/x402`) and `/openapi.json` are live since the
+27 Dec 2026 redeploy (verified 200); intent/SDK/MCP/pricing operator
+surfaces are pushed and self-hosted (`npm start`), not hosted. External
+users claimed remain: none yet.
 
 ## Honest limitations
 Classifier grades protocol shape, not agent intent. No external users

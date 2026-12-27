@@ -12,8 +12,8 @@ Base: `https://orbit-lens-paid.shocking-axolotl.workers.dev`
 | Route | Behaviour |
 | --- | --- |
 | `GET /api/paid/orbit-snapshot` | Unpaid: `402` + `stellar:pubnet` USDC terms (0.01 USDC). Valid `PAYMENT-SIGNATURE`: verified + settled on mainnet, then `200`. Forged: rejected. Replay: `409`. |
-| `GET /.well-known/x402` | x402 discovery manifest (price, asset, payTo, facilitator, honest scope). Code-ready in `worker/src/index.js`; live status is whatever `node scripts/judge-smoke.mjs` reports — never claimed before deploy. |
-| `GET /openapi.json` | Same discovery in OpenAPI shape, same deploy status. |
+| `GET /.well-known/x402` | x402 discovery manifest (price, asset, payTo, facilitator, honest scope). Live since 27 Dec 2026 worker redeploy (verified 200); re-check with `node scripts/judge-smoke.mjs`. |
+| `GET /openapi.json` | Same discovery in OpenAPI 3.1 shape, live since 27 Dec 2026 redeploy (verified 200). |
 
 Replay / daily-cap / rate-limit state is atomic in a Durable Object;
 without the binding the worker fails closed `503`.

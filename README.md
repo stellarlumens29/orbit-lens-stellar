@@ -44,9 +44,9 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
    the ALLOW + settle transactions on Horizon mainnet and the 402 terms.
    Read-only: no keys, nothing signed, nothing spent.
 5. **Integrate:** [`docs/INTEGRATION.md`](docs/INTEGRATION.md) — buy
-   evidence as an agent (x402 discovery at `/.well-known/x402`, code
-   ready; live status checked by `node scripts/judge-smoke.mjs`, never
-   claimed before deploy), gate spend with Orbit Guard, verify read-only.
+   evidence as an agent (x402 discovery at `/.well-known/x402` + `/openapi.json`,
+   live since 27 Dec 2026 redeploy, verified 200; re-check read-only with
+   `node scripts/judge-smoke.mjs`), gate spend with Orbit Guard, verify read-only.
 6. **Demo:** the live demo above is read-only in the browser (mainnet
    Horizon scan + policy gate, no wallet, no keys). `npm start` runs
    the full local server; its paid endpoint defaults to testnet terms

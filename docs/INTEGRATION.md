@@ -66,5 +66,5 @@ holds user keys or signs). Install as a git dependency
 (`npm i github:stellarlumens29/orbit-lens-stellar`) or clone-and-import;
 the npm package is not published and there is no hosted MCP endpoint (stdio server runs locally)
 (the manifest is for your framework to register). Honest scope:
-operator surfaces are self-hosted, worker discovery awaits redeploy;
+operator surfaces are self-hosted, worker discovery is live since the 27 Dec 2026 redeploy;
 external users claimed: none yet.
