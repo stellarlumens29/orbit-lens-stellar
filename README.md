@@ -14,7 +14,86 @@ with the receipt hash anchored in the transaction memo.
 
 **Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/
 
-## Proof it runs on Stellar (mainnet contract + mainnet USDC settlement)
+## Judge path (60 seconds, read-only, no keys)
+
+1. **Mainnet contract:** Orbit Guard policy contract
+   [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I)
+   on Stellar mainnet. ALLOW `authorize` tx
+   [`55be1c69…c7f`](https://stellar.expert/explorer/public/tx/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f).
+   Honest scope: `authorize` records the spend and burns the nonce
+   on-chain after checking caps/allowlist/pause; it does not itself move
+   USDC. Enforcement comes from requiring that authorize in the same
+   transaction as the payment (facilitator) or from the multisig
+   co-signer setup proven below — a denied payment cannot settle
+   through those paths.
+2. **Mainnet USDC settle:** the public paid endpoint was paid 0.01 USDC
+   end to end, settle tx
+   [`c1b92314…bc8`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8).
+3. **402 terms, unpaid:**
+   `curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot`
+   answers `402` with `stellar:pubnet` USDC terms; forged payloads are
+   rejected and replayed payloads get `409`.
+4. **One-command verify:** `node scripts/verify-mainnet.mjs` re-checks
+   the ALLOW + settle transactions on Horizon mainnet and the 402 terms.
+   Read-only: no keys, nothing signed, nothing spent.
+5. **Demo:** the live demo above is read-only in the browser (mainnet
+   Horizon scan + policy gate, no wallet, no keys). `npm start` runs
+   the full local server; its paid endpoint defaults to testnet terms
+   by design so a laptop never silently spends real funds.
+
+## Proof it runs on Stellar
+
+### Mainnet
+
+- **Orbit Guard policy contract, deployed + invoked on Stellar MAINNET
+  (26 Dec 2026):** optimized no-events variant (7,193-byte wasm) live at
+  contract [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I).
+  Same checks as testnet, with real funds: ALLOW `authorize(1_000_000)` recorded on-chain (spend + nonce; the contract records policy decisions, it does not itself settle USDC — see Judge path)
+  (tx [`55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f`](https://horizon.stellar.org/transactions/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f));
+  above-threshold `authorize(3_000_000)` rejected `Error(Contract, #11)`
+  NeedsApproval recording nothing, then `authorize_approved(3_000_000)` same
+  nonce settled (tx `24c796bd…`); over-cap rejected `Error(Contract, #6)`;
+  non-allowlisted payee rejected `Error(Contract, #5)`; final
+  `spent_today` 4_000_000, `decision_count` 2. Upload fee charged
+  11.1018135 XLM. Machine-readable proof:
+  [`public/soroban-proof-mainnet.json`](public/soroban-proof-mainnet.json).
+  Source variant: `contracts/orbit-guard-policy-opt`, deploy script:
+  `scripts/soroban-deploy-mainnet.mjs`. Honest note: this variant emits no
+  contract events (fee optimization).
+
+- **x402 USDC settlement on Stellar MAINNET (26 Dec 2026):** agent bought
+  0.10 Circle USDC on the mainnet DEX (path payment, 0.8628128 XLM, tx
+  [`0be48c2d…`](https://horizon.stellar.org/transactions/0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df)),
+  then paid the merchant 0.05 USDC twice through Orbit's own facilitator
+  code (`src/facilitator.js`, `stellar:pubnet`, SEP-41 SAC
+  `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`, issuer
+  `GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN` verified
+  against Circle + Stellar x402 docs): settle txs
+  [`af762e7d…`](https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690)
+  and [`4f17c372…`](https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28),
+  fee 0.0012104 XLM each, facilitator-sponsored. Forged
+  PAYMENT-SIGNATURE rejected, replay of the settled payload rejected,
+  merchant ended holding 0.10 mainnet USDC. Total outlay from
+  deployer+agent 2.4651736 XLM (incl. merchant reserve funding).
+  Machine-readable proof:
+  [`public/usdc-mainnet-proof.json`](public/usdc-mainnet-proof.json),
+  reproduce with `node scripts/usdc-mainnet-settle.mjs` (hard budget guard).
+- **Public paid endpoint (mainnet, live):** [https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot](https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot)
+  on Cloudflare Workers free tier — GET without payment returns 402 with
+  pubnet USDC terms (0.01 USDC), a valid PAYMENT-SIGNATURE is verified and
+  settled on mainnet by Orbit's facilitator (secret in the Cloudflare
+  secret store, daily settle cap, replay guard, per-IP rate limit), then 200. Proven end to end 26 Dec 2026: agent paid 0.01 USDC
+  through the public endpoint, settle tx
+  [`c1b92314…`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8),
+  forged payload rejected 402, replay of the same header rejected 409.
+  Proof: [`public/paid-endpoint-proof.json`](public/paid-endpoint-proof.json),
+  source `worker/src/index.js`, reproduce `node scripts/pay-public-endpoint.mjs`.
+  The local server paid endpoint still defaults to testnet terms by design
+  (a laptop server must never silently spend real funds); the public
+  mainnet endpoint is the Worker above.
+
+
+### Testnet (earlier proof, same code paths)
 
 Proof links point to the official Horizon testnet API
 (`horizon-testnet.stellar.org/transactions/<hash>`, JSON with
@@ -57,54 +136,6 @@ currently returns "Transaction not found" for these transactions.
   tests in [`contracts/orbit-guard-policy`](contracts/orbit-guard-policy),
   machine-readable proof: [`public/soroban-proof.json`](public/soroban-proof.json).
   Redeploy script: `scripts/soroban-redeploy.mjs`.
-
-- **Orbit Guard policy contract, deployed + invoked on Stellar MAINNET
-  (26 Dec 2026):** optimized no-events variant (7,193-byte wasm) live at
-  contract [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I).
-  Same proof as testnet, with real funds: ALLOW `authorize(1_000_000)` settled
-  (tx [`55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f`](https://horizon.stellar.org/transactions/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f));
-  above-threshold `authorize(3_000_000)` rejected `Error(Contract, #11)`
-  NeedsApproval recording nothing, then `authorize_approved(3_000_000)` same
-  nonce settled (tx `24c796bd…`); over-cap rejected `Error(Contract, #6)`;
-  non-allowlisted payee rejected `Error(Contract, #5)`; final
-  `spent_today` 4_000_000, `decision_count` 2. Upload fee charged
-  11.1018135 XLM. Machine-readable proof:
-  [`public/soroban-proof-mainnet.json`](public/soroban-proof-mainnet.json).
-  Source variant: `contracts/orbit-guard-policy-opt`, deploy script:
-  `scripts/soroban-deploy-mainnet.mjs`. Honest note: this variant emits no
-  contract events (fee optimization).
-
-- **x402 USDC settlement on Stellar MAINNET (26 Dec 2026):** agent bought
-  0.10 Circle USDC on the mainnet DEX (path payment, 0.8628128 XLM, tx
-  [`0be48c2d…`](https://horizon.stellar.org/transactions/0be48c2d1bf4cac4f4600c4aae4148cf805c259183c5e06cdc05b9246b6377df)),
-  then paid the merchant 0.05 USDC twice through Orbit's own facilitator
-  code (`src/facilitator.js`, `stellar:pubnet`, SEP-41 SAC
-  `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`, issuer
-  `GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN` verified
-  against Circle + Stellar x402 docs): settle txs
-  [`af762e7d…`](https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690)
-  and [`4f17c372…`](https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28),
-  fee 0.0012104 XLM each, facilitator-sponsored. Forged
-  PAYMENT-SIGNATURE rejected, replay of the settled payload rejected,
-  merchant ended holding 0.10 mainnet USDC. Total outlay from
-  deployer+agent 2.4651736 XLM (incl. merchant reserve funding).
-  Machine-readable proof:
-  [`public/usdc-mainnet-proof.json`](public/usdc-mainnet-proof.json),
-  reproduce with `node scripts/usdc-mainnet-settle.mjs` (hard budget guard).
-- **Public paid endpoint (mainnet, live):** [https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot](https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot)
-  on Cloudflare Workers free tier — GET without payment returns 402 with
-  pubnet USDC terms (0.01 USDC), a valid PAYMENT-SIGNATURE is verified and
-  settled on mainnet by Orbit's facilitator (secret in the Cloudflare
-  secret store, daily settle cap, KV-persisted replay guard, per-IP rate
-  limit), then 200. Proven end to end 26 Dec 2026: agent paid 0.01 USDC
-  through the public endpoint, settle tx
-  [`c1b92314…`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8),
-  forged payload rejected 402, replay of the same header rejected 409.
-  Proof: [`public/paid-endpoint-proof.json`](public/paid-endpoint-proof.json),
-  source `worker/src/index.js`, reproduce `node scripts/pay-public-endpoint.mjs`.
-  The local server paid endpoint still defaults to testnet terms by design
-  (a laptop server must never silently spend real funds); the public
-  mainnet endpoint is the Worker above.
 
 - **Testnet USDC setup:** agent + merchant USDC trustlines and a 1 USDC
   path-payment buy (XLM → USDC on the testnet DEX) —

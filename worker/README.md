@@ -10,10 +10,17 @@ payTo merchant `GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL`.
 - GET without payment -> `402` + `PAYMENT-REQUIRED` header (pubnet terms)
 - GET with valid `PAYMENT-SIGNATURE` -> facilitator verify + settle on
   mainnet (fees sponsored) -> `200` + `PAYMENT-RESPONSE`
-- Forged payload -> rejected; replayed payload -> `409` (KV-persisted
-  fingerprint, burned before settle)
+- Forged payload -> rejected; replayed payload -> `409` (fingerprint of
+  the signed auth material only, reserved before verify, burned before
+  settle)
 - Per-IP rate limit and a daily settle cap bound facilitator fee exposure
   (the facilitator account holds a small XLM balance by design)
+- Replay/cap/rate claims are atomic via the `ORBIT_GUARD` Durable Object
+  (`worker/src/guard.js`, unit-tested; binding + sqlite migration in
+  `scripts/deploy-paid-worker.py`). KV get-check-put alone is not atomic,
+  so without the DO binding the worker falls back to best-effort KV
+  checks with the on-chain Soroban auth nonce as the backstop against a
+  second settlement. Guard/KV storage failures fail closed as `503`.
 
 Proven end to end 26 Dec 2026: settle tx
 `c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8`,
@@ -32,5 +39,6 @@ python3 scripts/deploy-paid-worker.py
 neutral/browser bundle fails facilitator verify inside Workers.
 `FACILITATOR_SECRET` lives only in the Cloudflare secret store (uploaded
 by the deploy script straight from the gitignored local keys file, never
-printed or committed). Replay/rate-limit state lives in KV namespace
-`ORBIT_KV`.
+printed or committed). Replay/rate-limit state lives in the `ORBIT_GUARD` Durable Object;
+KV namespace `ORBIT_KV` is the best-effort fallback when the DO
+binding is absent.

@@ -12,7 +12,8 @@
     "index:sync": "node scripts/index-sync.mjs",
     "build:public": "node scripts/build-public.mjs",
     "eval": "node scripts/eval.mjs",
-    "enforcement": "node scripts/enforcement-proof.mjs"
+    "enforcement": "node scripts/enforcement-proof.mjs",
+    "verify:mainnet": "node scripts/verify-mainnet.mjs"
   },
   "type": "module",
   "version": "1.0.0",

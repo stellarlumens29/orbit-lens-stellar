@@ -67,14 +67,21 @@ export function decodePaymentSignature(header) {
   } catch { return null; }
 }
 
-// Replay fingerprint over the canonical decoded payload, so re-encoding the
-// same payment (base64 whitespace/padding, key order) cannot mint a fresh
-// fingerprint. The on-chain auth nonce remains the backstop.
+// Replay fingerprint over the signed auth material ONLY — for Stellar
+// exact that is payload.payload.transaction (the signed Soroban auth /
+// transaction XDR). Mutable, unbound wrapper fields (resource, accepted
+// extras, extensions, key order, base64 re-encoding) must not mint a
+// fresh fingerprint for the same signed payment, or replay protection
+// is one edited field away from useless. The on-chain auth nonce
+// remains the backstop.
 export function paymentFingerprint(payload) {
+  const inner = isPlainObj(payload?.payload) ? payload.payload : payload;
+  const material = typeof inner?.transaction === 'string'
+    ? { transaction: inner.transaction } : inner;
   const canon = (v) => v === null || typeof v !== 'object' ? JSON.stringify(v)
     : Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
     : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
-  return createHash('sha256').update(canon(payload)).digest('hex');
+  return createHash('sha256').update(canon(material)).digest('hex');
 }
 
 // requirements: the exact accepts[0] terms this server issued for the item.
@@ -112,7 +119,8 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
   // Serialised: replay-check -> verify -> mark -> settle is atomic per
   // payment, and the facilitator account sequence never races another
   // settlement (Orbit Guard receipts share this queue in server.mjs).
-  return queue.enqueue(async () => {
+  try {
+    return await queue.enqueue(async () => {
     if (hasReplay(fingerprint)) {
       return { ok: false, error: 'payment payload already used (replay)' };
     }
@@ -158,7 +166,16 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
       facilitator: ctx.facilitator,
       network: net.network,
     };
-  });
+    });
+  } catch (e) {
+    // Bounded queue overflow / wait timeout: classified, never a crash
+    // and never a settle. The payload was not burned (job never ran, or
+    // replay state is unchanged), so the client may retry.
+    if (e?.code === 'queue_full' || e?.code === 'queue_timeout') {
+      return { ok: false, error: 'settle queue ' + (e.code === 'queue_full' ? 'full' : 'timeout') + ', retry later', code: e.code };
+    }
+    throw e;
+  }
 }
 
 export function facilitatorReady() {

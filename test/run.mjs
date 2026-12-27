@@ -16,7 +16,8 @@ import { createIndexer, buildCatalog, buildHistory, queryCatalog, toCsv, extract
 import { evaluateClassifier, GOLDEN_CASES } from '../src/evaluate.js';
 import { verifySettlementTx, stableLegs } from '../src/verify.js';
 import { classifyEvidence, decodeEnvelope } from '../src/evidence.js';
-import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
+import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, DEFAULT_AGENTS } from '../src/control.js';
+import { emptyGuardState, guardRate, guardReserve, guardRelease, guardCommit, fingerprintMaterial } from '../worker/src/guard.js';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -489,7 +490,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   } finally { await stopServer(s.child); }
 }
 
-{ // B) ORBIT_TOKEN set: POSTs require it (even on loopback), GETs stay open
+{ // B) ORBIT_TOKEN set: POSTs + operator GETs require it (even on loopback)
   const token = 'test-token-0123456789abcdef';
   const s = await startServer({ ORBIT_STATE_FILE: path.join(tmpDir, 'auth-state.json'), ORBIT_TOKEN: token });
   try {
@@ -502,7 +503,18 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     assert.equal((await post(s.base, '/api/agent/run', { id: 'unknown' })).status, 401);
     assert.equal((await post(s.base, '/api/approve', { id: 'x', ok: false })).status, 401);
     assert.equal((await post(s.base, '/api/indexer/sync', { pages: 1 })).status, 401);
-    assert.equal((await fetch(s.base + '/api/state')).status, 200);
+    // Operator-state GETs are token-gated in token mode; public reads open
+    assert.equal((await fetch(s.base + '/api/state')).status, 401);
+    assert.equal((await fetch(s.base + '/api/control')).status, 401);
+    assert.equal((await fetch(s.base + '/api/state',
+      { headers: { authorization: 'Bearer ' + token } })).status, 200);
+    assert.equal((await fetch(s.base + '/api/control',
+      { headers: { 'x-orbit-token': token } })).status, 200);
+    assert.equal((await fetch(s.base + '/api/proof')).status, 200);
+    // Account/horizon network param validated, never silently testnet
+    assert.equal((await fetch(s.base + '/api/account?id=' + 'G' + 'A'.repeat(55)
+      + '&network=evil')).status, 400);
+    assert.equal((await fetch(s.base + '/api/horizon?network=evil')).status, 400);
   } finally { await stopServer(s.child); }
 }
 
@@ -943,6 +955,126 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     });
     assert.equal(hostStatus, 403);
   } finally { await stopServer(s.child); }
+}
+
+// ---- Audit regression pack (queue bound, fingerprint, velocity floor,
+// worker guard, README proof links, network labels) ----
+{
+  // Queue: overflow rejected classified, waiter timeout never runs job
+  const q = createSerialQueue({ maxPending: 2, waitTimeoutMs: 30 });
+  let releaseFirst; const gate = new Promise((r) => { releaseFirst = r; });
+  const first = q.enqueue(() => gate.then(() => 'first'));
+  let waiterRan = false;
+  const waiter = q.enqueue(async () => { waiterRan = true; return 'waiter'; });
+  await assert.rejects(q.enqueue(async () => 'overflow'),
+    (e) => e.code === 'queue_full');
+  await assert.rejects(waiter, (e) => e.code === 'queue_timeout');
+  releaseFirst();
+  assert.equal(await first, 'first');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(waiterRan, false); // timed-out job must never sign/run
+  assert.equal(await q.enqueue(async () => 'after'), 'after'); // not poisoned
+
+  // Facilitator: queue overflow is a classified ok:false, not a throw
+  const fullQ = createSerialQueue({ maxPending: 1, waitTimeoutMs: 60000 });
+  let releaseQ; const qGate = new Promise((r) => { releaseQ = r; });
+  const occupying = fullQ.enqueue(() => qGate);
+  const reqs = { scheme: 'exact', network: 'stellar:testnet', amount: '100000',
+    asset: 'C' + 'A'.repeat(55), payTo: 'G' + 'B'.repeat(55), maxTimeoutSeconds: 120,
+    extra: { areFeesSponsored: true } };
+  const hdr = Buffer.from(JSON.stringify({ x402Version: 2, accepted: reqs,
+    payload: { transaction: 'signed-xdr' } })).toString('base64');
+  const overflow = await verifyAndSettle(hdr, reqs,
+    { queue: fullQ, hasReplay: () => false, markReplay: () => {},
+      getScheme: async () => null });
+  assert.equal(overflow.ok, false); assert.equal(overflow.code, 'queue_full');
+  releaseQ(); await occupying;
+
+  // Fingerprint: mutable wrapper fields cannot mint a fresh fingerprint
+  const base = { x402Version: 2, resource: { url: 'https://a.example/x' },
+    accepted: { ...reqs }, payload: { transaction: 'signed-xdr' } };
+  const mutated = { ...base, resource: { url: 'https://b.example/y' },
+    accepted: { ...reqs, extra: { areFeesSponsored: true, note: 'hi' } },
+    extensions: { anything: 1 } };
+  assert.equal(paymentFingerprint(base), paymentFingerprint(mutated));
+  assert.notEqual(paymentFingerprint(base),
+    paymentFingerprint({ ...base, payload: { transaction: 'other-xdr' } }));
+  assert.deepEqual(fingerprintMaterial(mutated), { transaction: 'signed-xdr' });
+
+  // Per-agent velocity floor survives ledger eviction + restart
+  const { recordAgentSpend, agentUsageFloor } = await import('../src/state.js');
+  const vFile = path.join(tmpDir, 'velocity-state.json');
+  const vStore = createStateStore(vFile); const vData = vStore.load();
+  recordAgentSpend(vData, 'research-agent', 0.4);
+  recordAgentSpend(vData, 'research-agent', 0.1);
+  vData.ledger = []; // every ALLOW row evicted by DENY flood
+  vStore.save();
+  const vReload = createStateStore(vFile).load();
+  const floor = agentUsageFloor(vReload, 'research-agent');
+  assert.equal(floor.spentToday, 0.5);
+  assert.equal(floor.spentHour, 0.5);
+  assert.equal(floor.callsToday, 2);
+  const merged = mergeUsage(usageFromLedger([], 'research-agent'), floor);
+  assert.equal(merged.spentWeek, 0.5);
+  const agent = { ...DEFAULT_AGENTS[0], dailyCapUsdc: 0.55, hourlyCapUsdc: 0.55,
+    weeklyCapUsdc: 5, perCallCapUsdc: 0.5, approvalAboveUsdc: 0.5 };
+  assert.equal(evaluateAgent(agent, merged,
+    { host: 'api.weather.example', amountUsdc: 0.1 }).decision, 'DENY');
+
+  // Worker guard: atomic claim semantics (DO serialises these)
+  const g = emptyGuardState(); const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10);
+  assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, false);
+  assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, false);
+  assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, true);
+  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now), { ok: true });
+  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now),
+    { ok: false, reason: 'replay' }); // concurrent duplicate blocked
+  assert.deepEqual(guardReserve(g, 'fp2', day, 1, now),
+    { ok: false, reason: 'cap' }); // reservation counts against cap
+  guardRelease(g, 'fp1'); // verify failed: retry allowed, cap freed
+  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g, 'fp1', day, now), { ok: true });
+  guardRelease(g, 'fp1'); // burned: release is a no-op
+  assert.deepEqual(guardReserve(g, 'fp1', day, 5, now),
+    { ok: false, reason: 'replay' });
+  assert.deepEqual(guardCommit(g, 'fp1', day, now),
+    { ok: false, reason: 'replay' });
+
+  // Worker DO wrapper: concurrent duplicate claims serialise to one win;
+  // KV quota failure is a classified 503, never a crash
+  const { default: paidWorker, OrbitGuard } = await import('../worker/src/index.js');
+  const doStore = new Map();
+  const guardDO = new OrbitGuard({ storage: {
+    get: async (k) => doStore.get(k),
+    put: async (k, v) => doStore.set(k, structuredClone(v)) } });
+  const reserveReq = () => guardDO.fetch(new Request('https://guard/guard', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ op: 'reserve', fp: 'dup', day }) })).then((r) => r.json());
+  const claims = await Promise.all([reserveReq(), reserveReq(), reserveReq()]);
+  assert.equal(claims.filter((c) => c.ok).length, 1);
+  assert.equal(claims.filter((c) => c.reason === 'replay').length, 2);
+  const kvDown = await paidWorker.fetch(
+    new Request('https://x.example/api/paid/orbit-snapshot'),
+    { ORBIT_KV: { get: async () => { throw new Error('quota'); },
+      put: async () => {} } });
+  assert.equal(kvDown.status, 503);
+
+  // README: judge path first, mainnet before testnet, 64-char ALLOW hash
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.indexOf('Judge path (60 seconds') < readme.indexOf('### Testnet'));
+  assert.ok(readme.indexOf('### Mainnet') < readme.indexOf('### Testnet'));
+  assert.ok(readme.includes('55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f'));
+  assert.ok(!readme.includes('55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f'));
+  assert.ok(readme.includes('c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8'));
+  assert.ok(readme.includes('scripts/verify-mainnet.mjs'));
+  assert.match(readme, /does not itself move\s+USDC|does not itself settle USDC/);
+
+  // UI network labels dynamic, never hardcoded mainnet for server receipts
+  const appJs3 = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.ok(!appJs3.includes('Settled tx (mainnet)'));
+  assert.match(appJs3, /txNetwork\(rec\)/);
+  assert.match(appJs3, /api\/account\?network=mainnet/);
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

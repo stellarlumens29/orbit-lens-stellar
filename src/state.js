@@ -47,7 +47,52 @@ function defaults() {
     // a flood of DENY rows evict ALLOW rows and reset the daily cap.
     // This aggregate only ever grows within a day and is the floor.
     spentDays: {},
+    // Per-agent velocity aggregate: { agentId: { minuteEpoch: [micro, calls] } }.
+    // usageFromLedger alone derives hourly/daily/weekly caps from the
+    // ledger, which is capped at LEDGER_CAP rows — flooding DENY rows
+    // would evict ALLOW rows and reset an agent's velocity caps. These
+    // minute buckets are not evictable by ledger churn, persist across
+    // restarts, and are pruned only by age (8 days > weekly window).
+    agentUsage: {},
   };
+}
+
+const AGENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const AGENT_USAGE_MAX_AGE_MS = 8 * 24 * 3600e3;
+
+export function recordAgentSpend(data, agentId, amountUsdc, at = new Date()) {
+  const amt = Number(amountUsdc);
+  if (!AGENT_ID_RE.test(String(agentId || '')) || !Number.isFinite(amt) || amt <= 0) return;
+  if (!data.agentUsage || typeof data.agentUsage !== 'object' || Array.isArray(data.agentUsage)) data.agentUsage = {};
+  const buckets = data.agentUsage[agentId] && typeof data.agentUsage[agentId] === 'object'
+    ? data.agentUsage[agentId] : (data.agentUsage[agentId] = {});
+  const minute = String(Math.floor(at.getTime() / 60000));
+  const cur = Array.isArray(buckets[minute]) ? buckets[minute] : [0, 0];
+  buckets[minute] = [(Number(cur[0]) || 0) + Math.round(amt * 1e6), (Number(cur[1]) || 0) + 1];
+}
+
+// Floor usage for one agent from the persistent buckets, same shape as
+// usageFromLedger. Minute granularity over-counts the boundary minute by
+// at most 60s of spend — conservative (caps bind slightly early, never
+// late), which is the safe direction for a velocity limit.
+export function agentUsageFloor(data, agentId, now = new Date()) {
+  const u = { spentHour: 0, spentToday: 0, spentWeek: 0, callsHour: 0, callsToday: 0 };
+  const buckets = data?.agentUsage?.[agentId];
+  if (!buckets || typeof buckets !== 'object') return u;
+  const t = now.getTime();
+  const day = now.toISOString().slice(0, 10);
+  for (const [minute, pair] of Object.entries(buckets)) {
+    const start = Number(minute) * 60000;
+    if (!Number.isFinite(start) || !Array.isArray(pair)) continue;
+    const micro = Number(pair[0]); const calls = Number(pair[1]);
+    if (!Number.isFinite(micro) || micro < 0 || !Number.isFinite(calls) || calls < 0) continue;
+    if (start > t + 5 * 60e3) continue; // future beyond clock skew
+    if (start > t - 3600e3 - 60000) { u.spentHour += micro; u.callsHour += calls; }
+    if (new Date(start).toISOString().slice(0, 10) === day) { u.spentToday += micro; u.callsToday += calls; }
+    if (start > t - 7 * 24 * 3600e3 - 60000) u.spentWeek += micro;
+  }
+  for (const k of ['spentHour', 'spentToday', 'spentWeek']) u[k] = u[k] / 1e6;
+  return u;
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -145,6 +190,33 @@ function normalise(parsed, now) {
       }
     }
   }
+  if (parsed.agentUsage && typeof parsed.agentUsage === 'object'
+    && !Array.isArray(parsed.agentUsage)) {
+    for (const [agentId, buckets] of Object.entries(parsed.agentUsage).slice(0, 50)) {
+      if (!AGENT_ID_RE.test(agentId) || !buckets || typeof buckets !== 'object'
+        || Array.isArray(buckets)) continue;
+      const clean = {};
+      for (const [minute, pair] of Object.entries(buckets)) {
+        const start = Number(minute) * 60000;
+        if (!/^\d+$/.test(minute) || !Number.isFinite(start)
+          || start <= now - AGENT_USAGE_MAX_AGE_MS || start > now + 5 * 60e3
+          || !Array.isArray(pair) || pair.length !== 2
+          || !Number.isSafeInteger(pair[0]) || pair[0] < 0 || pair[0] > 1e12
+          || !Number.isSafeInteger(pair[1]) || pair[1] < 0 || pair[1] > 1e6) continue;
+        clean[minute] = [pair[0], pair[1]];
+      }
+      if (Object.keys(clean).length) data.agentUsage[agentId] = clean;
+    }
+  }
+  // Floor from the retained ledger too, so a state file written before
+  // agentUsage existed still cannot under-report an agent's velocity.
+  const agentsWithBuckets = new Set(Object.keys(data.agentUsage));
+  for (const rec of data.ledger) {
+    if ((rec.decision === 'ALLOW' || rec.decision === 'APPROVED') && rec.agentId
+      && !agentsWithBuckets.has(rec.agentId)) {
+      recordAgentSpend(data, rec.agentId, rec.amountUsdc, new Date(rec.at));
+    }
+  }
   if (Array.isArray(parsed.agents)) {
     const seen = new Set(); const agents = [];
     for (const raw of parsed.agents.slice(0, 50)) {
@@ -171,6 +243,14 @@ export function createStateStore(file, { now = Date.now, logger = console } = {}
       .filter((x) => x.at > t - REPLAY_MAX_AGE_MS && x.at <= t + 5 * 60e3)
       .slice(-REPLAY_CAP);
     data.replay.length = 0; data.replay.push(...replay);
+    if (data.agentUsage) {
+      for (const [agentId, buckets] of Object.entries(data.agentUsage)) {
+        for (const minute of Object.keys(buckets)) {
+          if (Number(minute) * 60000 <= t - AGENT_USAGE_MAX_AGE_MS) delete buckets[minute];
+        }
+        if (!Object.keys(buckets).length) delete data.agentUsage[agentId];
+      }
+    }
     if (data.spentDays) {
       const cutoff = new Date(t - 14 * 24 * 3600e3).toISOString().slice(0, 10);
       for (const day of Object.keys(data.spentDays)) {

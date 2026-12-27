@@ -16,8 +16,10 @@
 // dashboard has no token prompt, so a generated token would either break
 // every judge click or have to be served to the browser, which would defeat
 // it. Loopback-open locally + explicit token to expose is the honest split.
-// GET endpoints stay open (read-only observatory); /api/paid/* is gated by
-// the x402 payment itself, not by this token.
+// Public observatory GETs stay open; operator-state GETs (/api/state,
+// /api/control — policy, ledger, approvals, agent usage) require the
+// token whenever one is set. /api/paid/* is gated by the x402 payment
+// itself, not by this token.
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 export const MIN_TOKEN_LENGTH = 16;

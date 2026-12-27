@@ -244,6 +244,19 @@ function render() {
     : '<div class="empty">No decisions yet. Run Orbit Guard above and every allow, approval and deny is recorded here with its receipt hash.</div>';
 }
 
+// Network label from the record itself (explorer host / settlement
+// field), never hardcoded: server receipts settle on testnet, the
+// seeded mainnet proof receipts link to the public explorer.
+function txNetwork(rec) {
+  const ex = String(rec.explorer || '');
+  if (ex.includes('/explorer/public/') || ex.startsWith('https://horizon.stellar.org/')) return 'mainnet';
+  if (ex.includes('testnet')) return 'testnet';
+  const st = String(rec.settlement || '');
+  if (st.includes('pubnet') || st.includes('mainnet')) return 'mainnet';
+  if (st.includes('testnet')) return 'testnet';
+  return 'network unverified';
+}
+
 function showDecision(rec, result) {
   const cls = verdictClass(rec.decision);
   const headline = rec.decision === 'ALLOW' ? 'Allowed — within policy'
@@ -257,7 +270,7 @@ function showDecision(rec, result) {
     <div class="decisionGrid">
       <div><span>Why</span>${esc((rec.reasons || []).join(' · ') || '—')}</div>
       <div><span>Receipt hash</span><code>${esc(rec.receipt)}</code></div>
-      ${rec.txHash ? `<div><span>Settled tx (mainnet)</span><code><a href="${safeHref(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
+      ${rec.txHash ? `<div><span>Settled tx (${esc(txNetwork(rec))})</span><code><a href="${safeHref(rec.explorer)}" target="_blank" rel="noopener">${esc(shortTx(rec.txHash))} ↗</a></code></div>` : ''}
       ${rec.settlement ? `<div><span>Settlement</span>${esc(String(rec.settlement).includes('static ' + 'demo') ? 'mainnet settlement proof at the top of this page' : rec.settlement)}</div>` : ''}
       ${result ? `<div><span>API result delivered</span>${esc(result)}</div>` : ''}
       ${rec.decision === 'NEEDS_APPROVAL' ? '<div><span>Next step</span>Approve or reject it in <b>Approvals waiting</b> below.</div>' : ''}
@@ -376,12 +389,12 @@ $('lookup').onclick = async () => {
   $('acctOut').innerHTML = '<div class="skeleton">Asking Horizon mainnet…</div>';
   try {
     const j = SERVER
-      ? await (await fetch('/api/account?id=' + encodeURIComponent(id))).json()
+      ? await (await fetch('/api/account?network=mainnet&id=' + encodeURIComponent(id))).json()
       : await (await fetch('https://horizon.stellar.org/accounts/' + encodeURIComponent(id))).json()
-          .then((a) => ({ id: a.id, balances: a.balances, sequence: a.sequence }));
-    if (!j.id) throw new Error(j.detail || j.error || 'account not found on mainnet');
+          .then((a) => ({ id: a.id, balances: a.balances, sequence: a.sequence, network: 'mainnet' }));
+    if (!j.id) throw new Error(j.detail || j.error || 'account not found on ' + (j.network || 'mainnet'));
     const chips = (j.balances || []).map((b) => `<span class="balanceChip">${esc(Number(b.balance).toLocaleString(undefined, { maximumFractionDigits: 4 }))} ${esc(b.asset_code || 'XLM')}</span>`).join('');
-    $('acctOut').innerHTML = `<div class="lookupResult"><strong>Account found on mainnet</strong>
+    $('acctOut').innerHTML = `<div class="lookupResult"><strong>Account found on ${esc(j.network || 'mainnet')}</strong>
       <div class="sub" style="color:var(--muted)"><code style="font-family:var(--mono);font-size:12.5px;word-break:break-all">${esc(j.id)}</code><br>Sequence ${esc(j.sequence)}</div>
       <div class="balanceChips">${chips || '<span class="balanceChip">no balances</span>'}</div></div>`;
   } catch (e) {

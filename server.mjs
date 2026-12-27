@@ -14,10 +14,10 @@ import { DOCS, TESTNET, paymentRequired, paymentRequiredHeader } from './src/ste
 import { rpcUsdcEvents } from './src/rpc.js';
 import { resolveAuthConfig, isAuthorized, isLoopbackHost } from './src/auth.js';
 import { createRateLimiter, classifyRequest, requestCost, clientIp } from './src/ratelimit.js';
-import { createStateStore, resolveStateFile, recordSpend, spentFloorUsdc } from './src/state.js';
+import { createStateStore, resolveStateFile, recordSpend, spentFloorUsdc, recordAgentSpend, agentUsageFloor } from './src/state.js';
 import { createSerialQueue } from './src/queue.js';
 import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } from './src/indexer.js';
-import { validateAgent, evaluateAgent, usageFromLedger, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
+import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const HOST = (process.env.HOST || '127.0.0.1').trim();
@@ -98,6 +98,12 @@ const spent = () => {
   return Math.max(micro / 1e6, spentFloorUsdc(state));
 };
 
+// Per-agent velocity usage: ledger-derived merged (max per field) with
+// the persistent minute-bucket aggregate, so evicting ledger rows can
+// never reset an agent's hourly/daily/weekly caps or call limits.
+const agentUsage = (agentId) => mergeUsage(
+  usageFromLedger(state.ledger, agentId), agentUsageFloor(state, agentId));
+
 function send(res, code, obj, type = 'application/json', extraHeaders = {}) {
   res.writeHead(code, {
     'content-type': type,
@@ -139,8 +145,15 @@ function readProof() {
 // Serialise settlements through the shared queue: concurrent ALLOWs would
 // otherwise race the agent account sequence number (tx_bad_seq), and an
 // ALLOW racing a facilitator settle must not interleave with it either.
-function maybeSettle(rec) {
-  return settleQueue.enqueue(() => settleNow(rec));
+async function maybeSettle(rec) {
+  try {
+    return await settleQueue.enqueue(() => settleNow(rec));
+  } catch (e) {
+    // Bounded queue overflow / wait timeout: the decision stands, the
+    // receipt settlement is labelled rejected instead of crashing.
+    rec.settlement = 'settlement rejected: ' + (e?.code || 'queue error') + ', retry later';
+    return rec;
+  }
 }
 async function settleNow(rec) {
   if (!loadKeys()) { rec.settlement = 'simulated (no local testnet key; run npm run settle)'; return rec; }
@@ -163,6 +176,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/api/indexer/sync', '/api/control/agents', '/api/control/evaluate']);
+// Reads that expose operator state (policy, ledger, approvals, agent
+// policies + usage): token-required whenever ORBIT_TOKEN is set. Public
+// observatory reads (catalog, scan, evidence, proof) stay open.
+const AUTH_GETS = new Set(['/api/state', '/api/control']);
 
 function hostnameOf(hostHeader) {
   const h = String(hostHeader || '').trim().toLowerCase();
@@ -235,7 +252,9 @@ async function handle(req, res) {
     // Token auth on the state-changing POSTs when ORBIT_TOKEN is set
     // (loopback-open only when unset; non-loopback without a token never
     // starts — see src/auth.js). Checked before the body is read.
-    if (req.method === 'POST' && AUTH_POSTS.has(u.pathname) && !isAuthorized(req.headers, auth)) {
+    if (((req.method === 'POST' && AUTH_POSTS.has(u.pathname))
+      || (req.method === 'GET' && AUTH_GETS.has(u.pathname)))
+      && !isAuthorized(req.headers, auth)) {
       return send(res, 401, { error: 'unauthorized: send Authorization: Bearer <ORBIT_TOKEN> (or X-Orbit-Token)' },
         'application/json', { 'www-authenticate': 'Bearer realm="orbit-lens"' });
     }
@@ -250,7 +269,7 @@ async function handle(req, res) {
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
       auth: auth.required
-        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate'
+        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control'
         : 'loopback-open (no ORBIT_TOKEN set; POSTs unauthenticated on this machine only)',
       persistence: store.file ? 'state persisted to .orbit-state.json (atomic)' : 'in-memory only (ORBIT_STATE_FILE=none)',
       settleQueuePending: settleQueue.pending,
@@ -459,7 +478,7 @@ async function handle(req, res) {
   // ---- Orbit Control Plane (wallet-competitor answer, non-custodial) ----
   if (u.pathname === '/api/control') {
     return send(res, 200, {
-      agents: state.agents.map((a) => ({ ...a, usage: usageFromLedger(state.ledger, a.id) })),
+      agents: state.agents.map((a) => ({ ...a, usage: agentUsage(a.id) })),
       note: 'Non-custodial: Orbit Lens never holds keys. Watch-only wallets, per-agent velocity caps, kill switch, backtest, alerts, route planning.',
     });
   }
@@ -494,7 +513,7 @@ async function handle(req, res) {
     const agent = b.agentId === undefined
       ? state.agents[0] : state.agents.find((x) => x.id === b.agentId);
     if (!agent) return send(res, 404, { error: 'agent not found' });
-    const verdict = evaluateAgent(agent, usageFromLedger(state.ledger, agent.id),
+    const verdict = evaluateAgent(agent, agentUsage(agent.id),
       { host: b.host, category: b.category, amountUsdc: b.amountUsdc, evidenceScore: b.evidenceScore });
     const reserve = b.reserve === true && verdict.decision === 'ALLOW';
     const rec = { at: new Date().toISOString(), agentId: agent.id,
@@ -508,11 +527,12 @@ async function handle(req, res) {
       // caps bind across calls. UI dry-runs send no reserve flag.
       state.ledger.unshift(rec);
       recordSpend(state, rec.amountUsdc);
+      recordAgentSpend(state, agent.id, rec.amountUsdc);
       persist();
     }
     return send(res, 200, { agentId: agent.id, ...verdict, receipt: rec.receipt,
       reserved: reserve,
-      usage: usageFromLedger(state.ledger, agent.id),
+      usage: agentUsage(agent.id),
       alert: alertPayload({ ...rec, decision: verdict.decision }, 'telegram') });
   }
   if (u.pathname === '/api/backtest') {
@@ -662,23 +682,37 @@ async function handle(req, res) {
   }
 
   if (u.pathname === '/api/horizon') {
+    const networkParam = u.searchParams.get('network');
+    if (networkParam !== null && !['mainnet', 'testnet'].includes(networkParam)) {
+      return send(res, 400, { error: 'network must be mainnet or testnet' });
+    }
+    const network = networkParam === 'testnet' ? 'testnet' : 'mainnet';
+    const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
     try {
-      const r = await fetch('https://horizon-testnet.stellar.org/ledgers?order=desc&limit=1', { signal: AbortSignal.timeout(10000) });
+      const r = await fetch(horizon + '/ledgers?order=desc&limit=1', { signal: AbortSignal.timeout(10000) });
       const j = await r.json();
       const l = j._embedded.records[0];
-      return send(res, 200, { live: true, network: 'testnet', ledger: l.sequence, closedAt: l.closed_at, txCount: l.successful_transaction_count });
-    } catch (e) { return send(res, 200, { live: false, error: String(e) }); }
+      return send(res, 200, { live: true, network, ledger: l.sequence, closedAt: l.closed_at, txCount: l.successful_transaction_count });
+    } catch (e) { return send(res, 200, { live: false, network, error: String(e) }); }
   }
 
   if (u.pathname === '/api/account') {
     const id = u.searchParams.get('id') || '';
     if (!/^G[A-Z2-7]{55}$/.test(id)) return send(res, 400, { error: 'invalid Stellar public key format' });
+    const networkParam = u.searchParams.get('network');
+    if (networkParam !== null && !['mainnet', 'testnet'].includes(networkParam)) {
+      return send(res, 400, { error: 'network must be mainnet or testnet' });
+    }
+    // Default mainnet: the dashboard lookup is labelled mainnet, so the
+    // server must query mainnet unless testnet is asked for explicitly.
+    const network = networkParam === 'testnet' ? 'testnet' : 'mainnet';
+    const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
     try {
-      const r = await fetch('https://horizon-testnet.stellar.org/accounts/' + id, { signal: AbortSignal.timeout(10000) });
-      if (!r.ok) return send(res, r.status === 404 ? 404 : 502, { error: 'account not found on testnet' });
+      const r = await fetch(horizon + '/accounts/' + id, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return send(res, r.status === 404 ? 404 : 502, { error: 'account not found on ' + network, network });
       const j = await r.json();
-      return send(res, 200, { id: j.id, balances: j.balances, sequence: j.sequence });
-    } catch (e) { return send(res, 502, { error: 'account read failed: ' + String(e.message || e).slice(0, 160) }); }
+      return send(res, 200, { id: j.id, balances: j.balances, sequence: j.sequence, network });
+    } catch (e) { return send(res, 502, { error: 'account read failed: ' + String(e.message || e).slice(0, 160), network }); }
   }
 
   if (u.pathname === '/api/scan') {
@@ -771,7 +805,7 @@ server.listen(PORT, HOST, () => {
   const { port } = server.address();
   console.log('Orbit Lens http://' + HOST + ':' + port);
   console.log(auth.required
-    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate'
+    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control'
     : '[orbit] auth: loopback-open (no ORBIT_TOKEN) — POSTs unauthenticated on this machine only; set ORBIT_TOKEN to expose');
   console.log(store.file
     ? '[orbit] state: persisting policy/ledger/approvals/replay to ' + store.file

@@ -160,6 +160,16 @@ export function usageFromLedger(ledger, agentId, now = new Date()) {
   return u;
 }
 
+// Merge two usage readings (ledger-derived + persistent aggregate floor)
+// taking the max per field: neither source may under-report velocity.
+export function mergeUsage(a = {}, b = {}) {
+  const u = {};
+  for (const k of ['spentHour', 'spentToday', 'spentWeek', 'callsHour', 'callsToday']) {
+    u[k] = Math.max(Number(a?.[k]) || 0, Number(b?.[k]) || 0);
+  }
+  return u;
+}
+
 // Backtest: replay real indexed payments (or any rows with at/amountUsdc)
 // through an agent policy in time order. Answers "what would this policy
 // have blocked?" before it ever guards real money.

@@ -80,11 +80,20 @@ def main():
 
     # Deploy script first (secrets API needs the script to exist)
     script = (ROOT / "worker/dist/index.js").read_bytes()
+    # ORBIT_GUARD Durable Object (sqlite-backed, free-tier eligible)
+    # serialises replay/cap/rate claims atomically; KV alone is
+    # get-check-put and races under concurrency. The migration tag is
+    # applied once; re-deploys with the same tag are a no-op.
     metadata = {
         "main_module": "index.js",
         "compatibility_date": "2026-11-15",
         "compatibility_flags": ["nodejs_compat"],
-        "bindings": [{"type": "kv_namespace", "name": "ORBIT_KV", "namespace_id": kv["id"]}],
+        "bindings": [
+            {"type": "kv_namespace", "name": "ORBIT_KV", "namespace_id": kv["id"]},
+            {"type": "durable_object_namespace", "name": "ORBIT_GUARD",
+             "class_name": "OrbitGuard"},
+        ],
+        "migrations": {"new_tag": "v1", "new_sqlite_classes": ["OrbitGuard"]},
     }
     out = deploy_multipart(acct, metadata, script)
     print("deploy success", out.get("success"))
