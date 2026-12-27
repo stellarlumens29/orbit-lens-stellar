@@ -57,9 +57,10 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
 Surfaces added after the audit, all covered by `npm test`, pushed to
 this public repo and reflected on the site. Operator surfaces run via
-`npm start` (self-hosted, not hosted by us). Worker discovery
-(`/.well-known/x402`) is code-ready but **not yet redeployed — it
-404s live as of 27 Dec 2026**; check with `node scripts/judge-smoke.mjs`.
+`npm start` (self-hosted, not hosted by us). Worker discovery (`/.well-known/x402`) and `/openapi.json` are **live
+since the 27 Dec 2026 worker redeploy** (verified 200, security
+headers present, paid resource still 402 pubnet USDC); check with
+`node scripts/judge-smoke.mjs`.
 
 - **Payment Intent Attestation + counterfactual policy replay**
   (`src/intent.js`, `POST /api/intent`, operator-gated): binds agent,

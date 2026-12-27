@@ -2,8 +2,9 @@
 
 Orbit Lens is the evidence-and-policy layer for agent payments on Stellar.
 Two integration surfaces exist today; the paid endpoint is callable now,
-operator surfaces are self-hosted (`npm start`), and worker discovery is
-code-ready but not yet redeployed (404 live as of 27 Dec 2026).
+operator surfaces are self-hosted (`npm start`), and worker discovery
+(`/.well-known/x402` + `/openapi.json`) is live since the 27 Dec 2026
+worker redeploy (verified 200).
 
 ## 1. Buy evidence as an agent (x402, mainnet)
 
@@ -12,8 +13,8 @@ curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snap
 # 402 + PAYMENT-REQUIRED: exact scheme, stellar:pubnet, 0.01 USDC,
 # fees sponsored. Pay with any x402 exact client; replay -> 409,
 # rate limit -> 429, daily settle cap -> 503 (fail-closed, never silent).
-# discovery (code-ready, NOT yet deployed — 404 as of 27 Dec 2026):
-# curl https://orbit-lens-paid.shocking-axolotl.workers.dev/.well-known/x402
+# discovery (live since 27 Dec 2026 redeploy):
+curl https://orbit-lens-paid.shocking-axolotl.workers.dev/.well-known/x402
 # check live status without spending: node scripts/judge-smoke.mjs
 ```
 
