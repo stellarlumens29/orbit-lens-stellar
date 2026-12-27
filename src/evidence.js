@@ -244,8 +244,10 @@ function signatureInfo(scval) {
     if (!Array.isArray(first)) return { present: false };
     let publicKey = null; let signature = null;
     for (const [k, v] of first) {
-      if (k?.value === 'public_key') publicKey = v?.value;
-      if (k?.value === 'signature') signature = v?.value;
+      // Bytes-typed values only: a string ScVal carrying 128 hex
+      // chars is not a signature, whatever its length.
+      if (k?.value === 'public_key' && v?.type === 'bytes') publicKey = v?.value;
+      if (k?.value === 'signature' && v?.type === 'bytes') signature = v?.value;
     }
     return {
       present: Boolean(signature && signature.length >= 128),
@@ -611,9 +613,18 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
       'operation row carries no asset_balance_changes');
     counter.push('balance changes do not match the transfer call');
   }
-  if (changes && knownSac && payer && payee && amountUsdc !== null) {
+  if (op && tx?.hash && op.transaction_hash && op.transaction_hash !== tx.hash) {
+    // An operation row from a DIFFERENT transaction must not supply
+    // the balance legs that promote this envelope to VERIFIED.
+    balanceMatch = false;
+    check('balance_match', 'Horizon balance changes match the call', 'fail',
+      'operation row belongs to a different transaction');
+    counter.push('balance changes do not match the transfer call');
+  } else if (changes && knownSac && payer && payee && amountUsdc !== null) {
+    // Transfer legs only: a mint to the payee + burn from the payer
+    // is not a payer->payee payment (same rule as verify/classify).
     const legs = changes.filter((c) => c && c.asset_code === knownSac.asset
-      && c.asset_issuer === knownSac.issuer);
+      && c.asset_issuer === knownSac.issuer && (!c.type || c.type === 'transfer'));
     // Exact decimal -> base units (float compare loses precision on
     // large amounts and parseFloat accepts trailing junk).
     const toBase = (a) => {

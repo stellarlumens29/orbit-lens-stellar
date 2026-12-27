@@ -64,8 +64,11 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   if (!ACCOUNT_RE.test(agent) || !isValidStrKey(agent)) return { error: 'agent must be a checksum-valid Stellar G/C account' };
   if (!ACCOUNT_RE.test(payee) || !isValidStrKey(payee)) return { error: 'payee must be a checksum-valid Stellar G/C account' };
   if (agent === payee) return { error: 'agent and payee must differ (self-payment)' };
-  const amount = Number(raw.amountUsdc);
-  if (raw.amountUsdc === null || typeof raw.amountUsdc === 'boolean'
+  // Strict numeric types: Number('0x10') === 16 and Number([0.05])
+  // === 0.05 would attest an amount the caller never wrote as a
+  // number. The bound amount must be exactly the supplied number.
+  const amount = raw.amountUsdc;
+  if (typeof amount !== 'number'
     || !Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
     return { error: 'amountUsdc must be a finite number in (0, 1000000]' };
   }
@@ -88,21 +91,23 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce)) {
     return { error: 'nonce must be 8..128 chars [A-Za-z0-9_-]' };
   }
-  if (typeof raw.ttlSec === 'boolean') return { error: 'ttlSec must be an integer' };
-  const ttlSec = raw.ttlSec === undefined ? 300 : Number(raw.ttlSec);
+  if (raw.ttlSec !== undefined && typeof raw.ttlSec !== 'number') return { error: 'ttlSec must be an integer' };
+  const ttlSec = raw.ttlSec === undefined ? 300 : raw.ttlSec;
   if (!Number.isInteger(ttlSec) || ttlSec < 10 || ttlSec > MAX_INTENT_TTL_SEC) {
     return { error: `ttlSec must be an integer 10..${MAX_INTENT_TTL_SEC}` };
   }
-  if (typeof raw.evidenceScore === 'boolean') {
+  if (raw.evidenceScore !== undefined && typeof raw.evidenceScore !== 'number') {
     return { error: 'evidenceScore must be 0..100 or omitted' };
   }
-  const evidenceScore = raw.evidenceScore === undefined ? null : Number(raw.evidenceScore);
+  const evidenceScore = raw.evidenceScore === undefined ? null : raw.evidenceScore;
   if (evidenceScore !== null
     && (!Number.isFinite(evidenceScore) || evidenceScore < 0 || evidenceScore > 100)) {
     return { error: 'evidenceScore must be 0..100 or omitted' };
   }
-  const category = String(raw.category || 'api').trim().toLowerCase().slice(0, 64);
-  if (!/^[a-z0-9_-]+$/.test(category)) return { error: 'category must be [a-z0-9_-]' };
+  // No silent truncation: a >64 category truncated could dodge a
+  // blockedCategories entry or collide with a different category.
+  const category = String(raw.category || 'api').trim().toLowerCase();
+  if (!/^[a-z0-9_-]{1,64}$/.test(category)) return { error: 'category must be [a-z0-9_-] <=64 chars' };
   const issuedAt = new Date(now).toISOString();
   const expiresAt = new Date(now + ttlSec * 1000).toISOString();
   return {
@@ -171,7 +176,9 @@ export function counterfactual(intent, { policy = DEFAULT_POLICY, spentToday = 0
       { ...policy, allowlist: [...policy.allowlist] }, patch);
     if (!error) rows.push(run(name, p));
   }
-  for (const [name, patch] of Object.entries(variants || {}).slice(0, 8)) {
+  const variantEntries = variants && typeof variants === 'object' && !Array.isArray(variants)
+    ? Object.entries(variants) : [];
+  for (const [name, patch] of variantEntries.slice(0, 8)) {
     if (!/^[a-z0-9_-]{1,32}$/i.test(name)) continue;
     const { policy: p, error } = validatePolicyPatch(
       { ...policy, allowlist: [...policy.allowlist] }, patch || {});
@@ -204,6 +211,12 @@ export function counterfactual(intent, { policy = DEFAULT_POLICY, spentToday = 0
 export function attestIntent(raw, opts = {}) {
   const { intent, error } = normalizeIntent(raw, opts);
   if (error) return { error };
+  // Registered-agent binding: when the agent declares a wallet, the
+  // intent's agent account must BE that wallet — otherwise a decision
+  // under agent X's caps could attest a payment from account Y.
+  if (opts.agent?.wallet && intent.agent !== opts.agent.wallet) {
+    return { error: 'intent agent does not match the registered agent wallet' };
+  }
   const policy = opts.policy || DEFAULT_POLICY;
   // When a registered agent is supplied, the decision MUST go through
   // evaluateAgent (kill switch, pause, expiry, active hours, denylist,
@@ -224,8 +237,23 @@ export function attestIntent(raw, opts = {}) {
         Number(opts.usage?.callsHour) || 0) }),
     counterfactual: (() => { const cf = counterfactual(intent,
       { ...opts, spentToday: opts.usage?.spentToday ?? opts.spentToday ?? 0 });
-      if (opts.agent) cf.rows[0] = { ...cf.rows[0], ...decision,
-        note: 'current row is the registered-agent verdict (kill/denylist/velocity/evidence floor included)' };
+      if (opts.agent) {
+        cf.rows[0] = { ...cf.rows[0], ...decision,
+          note: 'current row is the registered-agent verdict (kill/denylist/velocity/evidence floor included)' };
+        // smallestFlip was computed from the bare-policy row; when the
+        // agent verdict differs (killed/paused/denylisted/velocity/
+        // evidence floor) it must describe the AGENT decision, never
+        // claim "already allowed" for a killed agent.
+        if (decision.decision === 'DENY') {
+          cf.smallestFlip = 'registered-agent decision is DENY: '
+            + decision.reasons.join('; ')
+            + ' — resolve every listed reason (operator action) before this intent can allow';
+        } else if (decision.decision === 'NEEDS_APPROVAL') {
+          cf.smallestFlip = 'human approval, or raise approvalAboveUsdc (not recommended silently)';
+        } else {
+          cf.smallestFlip = 'already allowed under the registered agent policy; strict preset shows the tighter alternative';
+        }
+      }
       return cf; })(),
     binding: 'sha256 over canonical intent (agent,payee,amount,asset,network,host,resource,category,nonce,evidenceScore,issuedAt,expiresAt); any field change = different intentId',
     honestScope: 'off-chain attestation + policy simulation; does not move USDC and is not a signature',

@@ -39,8 +39,11 @@ const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD']
 const code = (c) => (typeof c === 'string' ? c : '').toUpperCase();
 const isStableCode = (c) => STABLE_CODES.includes(code(c));
 const isKnownStable = (c, issuer, network = null) => {
-  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
-    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  // Unknown network = no issuer is verified there (fail closed);
+  // only an explicit null (network-agnostic triage) uses both.
+  const table = network === null ? KNOWN_STABLE_ISSUERS
+    : Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+      ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : {};
   return (table[code(c)] || []).includes(typeof issuer === 'string' ? issuer : '');
 };
 // Strict Horizon decimal: parseFloat('0.05evil') === 0.05 and
@@ -107,7 +110,11 @@ export function classifyOp(opIn, network = null) {
   const reasons = [];
   const counterevidence = [];
   const changes = safeChanges(op);
-  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  const knownAll = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  // Amounts/parties/self-leg logic uses transfer legs only: a mint
+  // leg beside a small transfer must not inflate amountUsdc or
+  // manufacture distinct parties.
+  const knownChanges = knownAll.filter((c) => !c.type || c.type === 'transfer');
   const codeOnlyChanges = changes.filter(
     (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer, network),
   );
@@ -146,6 +153,14 @@ export function classifyOp(opIn, network = null) {
     if (codeOnlyAmounts.length) {
       counterevidence.push('stablecoin code moved but issuer unverified (spoofable)');
     }
+    // Mint/burn/clawback-only issuer-verified movement is positive
+    // counter-evidence, not a neutral OTHER.
+    const mintBurnOnlyEarly = knownAll.length > 0
+      && knownAll.every((c) => c.type === 'mint' || c.type === 'burn' || c.type === 'clawback');
+    if (mintBurnOnlyEarly) {
+      counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
+      return done('OTHER', 1, 'COUNTEREVIDENCE');
+    }
     return done('OTHER', codeOnlyAmounts.length ? 1 : 0, 'OTHER');
   }
   reasons.push('issuer-verified stablecoin moved');
@@ -169,8 +184,8 @@ export function classifyOp(opIn, network = null) {
     counterevidence.push('path payment to self is a DEX conversion, not a payment');
     return done('OTHER', 1, 'COUNTEREVIDENCE');
   }
-  const mintBurnOnly = knownChanges.length > 0
-    && knownChanges.every((c) => c.type === 'mint' || c.type === 'burn');
+  const mintBurnOnly = knownAll.length > 0
+    && knownAll.every((c) => c.type === 'mint' || c.type === 'burn' || c.type === 'clawback');
   if (mintBurnOnly) {
     counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
     return done('OTHER', 1, 'COUNTEREVIDENCE');

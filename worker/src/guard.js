@@ -53,22 +53,40 @@ function prune(state, now) {
   Object.assign(state, normalizeGuardState(state));
   for (const [fp, e] of Object.entries(state.replay)) {
     const ttl = e?.status === 'burned' ? BURN_TTL_MS : RESERVATION_TTL_MS;
+    // A future-dated RESERVATION (clock skew/corrupt state) would
+    // otherwise hold its cap slot forever: now-at stays negative and
+    // never crosses the TTL. Burns stay fail-closed however dated.
+    const futureReservation = e?.status === 'reserved' && e.at > now + 5 * 60e3;
     if (!FP_RE.test(fp) || !e || typeof e !== 'object'
-      || !Number.isFinite(e.at) || now - e.at > ttl) delete state.replay[fp];
+      || !['reserved', 'burned'].includes(e.status)
+      || !DAY_RE.test(String(e.day || ''))
+      || !Number.isFinite(e.at) || now - e.at > ttl || futureReservation) {
+      delete state.replay[fp];
+    }
   }
   const today = new Date(now).toISOString().slice(0, 10);
-  for (const day of Object.keys(state.settles)) {
-    if (day < today && Date.parse(day) < now - 2 * 86400e3) delete state.settles[day];
+  for (const [day, count] of Object.entries(state.settles)) {
+    // A negative/fractional settle count is cap-bypass material:
+    // used = settles + reserved would under-count. Drop invalid
+    // entries; floor valid ones to integers.
+    if (!DAY_RE.test(day) || !Number.isFinite(Number(count)) || Number(count) < 0
+      || (day < today && Date.parse(day) < now - 2 * 86400e3)
+      || Date.parse(day) > now + 2 * 86400e3) delete state.settles[day];
+    else state.settles[day] = Math.floor(Number(count));
   }
   const minute = Math.floor(now / 60000);
-  for (const key of Object.keys(state.rates)) {
-    if (Number(key.split(':').pop()) < minute - 1) delete state.rates[key];
+  for (const [key, count] of Object.entries(state.rates)) {
+    if (!Number.isFinite(Number(count)) || Number(count) < 0
+      || Number(key.split(':').pop()) < minute - 1
+      || Number(key.split(':').pop()) > minute + 1) delete state.rates[key];
+    else state.rates[key] = Math.floor(Number(count));
   }
 }
 
 // Returns { limited, count }. Counts this request.
 export function guardRate(state, ip, limit, now = Date.now()) {
   prune(state, now);
+  if (!Number.isFinite(limit) || limit < 1) return { limited: true, count: 0 };
   const key = `${String(ip || 'unknown').slice(0, 64)}:${Math.floor(now / 60000)}`;
   // Memory bound under IP spray: a brand-new bucket beyond the cap is
   // limited (fail closed for the sprayer, existing clients unaffected)
@@ -97,6 +115,7 @@ export function guardReserve(state, fp, day, cap, now = Date.now()) {
   if (!FP_RE.test(String(fp || '')) || !DAY_RE.test(String(day || ''))) {
     return { ok: false, reason: 'replay' };
   }
+  if (!Number.isFinite(cap) || cap < 1) return { ok: false, reason: 'cap' };
   if (state.replay[fp]) return { ok: false, reason: 'replay' };
   const used = (Number(state.settles[day]) || 0) + reservedOn(state, day);
   if (used >= cap) return { ok: false, reason: 'cap' };

@@ -356,6 +356,9 @@ const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(
 
 function decodePayload(header) {
   if (!header || typeof header !== 'string' || header.length > 65536) return null;
+  // Strict base64, same rule as src/facilitator.js: atob tolerates
+  // whitespace/junk placement a malformed header must not survive.
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(header.trim()) || header.trim().length % 4 === 1) return null;
   try {
     const payload = JSON.parse(b64decode(header));
     if (!isPlainObj(payload) || payload.x402Version !== 2
@@ -440,7 +443,7 @@ function getScheme(env) {
     // Derive-and-compare: a mismatched secret must fail closed, never
     // sponsor fees from an unexpected account.
     const derived = signer.address || signer.publicKey || null;
-    if (derived && derived !== FACILITATOR) {
+    if (derived !== FACILITATOR) {
       throw new Error('facilitator secret does not match facilitator account');
     }
     schemeCache = new ExactStellarScheme([signer], {
@@ -575,6 +578,7 @@ export default {
       || String(a.amount) !== String(requirements.amount)
       || a.asset !== requirements.asset || a.payTo !== requirements.payTo
       || ('maxTimeoutSeconds' in a && a.maxTimeoutSeconds !== requirements.maxTimeoutSeconds)
+      || ('extra' in a && a.extra !== undefined && !isPlainObj(a.extra))
       || (isPlainObj(a.extra) && 'areFeesSponsored' in a.extra
         && a.extra.areFeesSponsored !== requirements.extra.areFeesSponsored)) {
       return json(400, { error: 'payment terms do not match issued requirements' });

@@ -381,9 +381,13 @@ async function handle(req, res) {
   if (u.pathname.startsWith('/api/paid/')) {
     const item = catalog.find((x) => x.id === u.pathname.split('/').pop());
     if (!item) return send(res, 404, { error: 'unknown api' });
+    const merchant = loadKeys()?.merchant.publicKey;
+    if (!merchant) {
+      return send(res, 503, { error: 'facilitator not configured; run npm run settle first' });
+    }
     const terms = paymentRequired({
       resource: u.pathname, description: item.label, amountUsdc: item.amountUsdc,
-      payTo: loadKeys()?.merchant.publicKey || 'run npm run settle to create the merchant account',
+      payTo: merchant,
     });
     const signature = req.headers['payment-signature'] || req.headers['x-payment'];
     if (!signature) {
@@ -398,7 +402,11 @@ async function handle(req, res) {
       hasReplay: (fp) => store.hasReplay(fp),
       markReplay: (fp) => store.markReplay(fp), // persisted before settle; throws = fail closed
     });
-    if (!outcome.ok) return send(res, 402, { error: outcome.error });
+    if (!outcome.ok) {
+      const status = /already used \(replay\)/.test(outcome.error) ? 409
+        : outcome.code?.startsWith('queue_') ? 503 : 402;
+      return send(res, status, { error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) });
+    }
     const paymentResponse = Buffer.from(JSON.stringify({
       success: true, payer: outcome.payer, transaction: outcome.txHash,
       network: outcome.network,
@@ -426,7 +434,9 @@ async function handle(req, res) {
       ]);
       if (!txRes.ok) return send(res, txRes.status === 404 ? 404 : 502, { error: 'transaction not found on ' + network });
       const tx = await txRes.json();
-      const ops = opRes.ok ? (await opRes.json())?._embedded?.records || [] : [];
+      if (tx?.hash !== hash) return send(res, 502, { error: 'horizon returned a different transaction hash' });
+      if (!opRes.ok) return send(res, 502, { error: 'horizon operations ' + opRes.status });
+      const ops = (await opRes.json())?._embedded?.records || [];
       const { decoded, ...evidence } = classifyEvidence(tx, { network, op: ops[0] || null });
       return send(res, 200, {
         tx: hash, network, ledger: tx.ledger, at: tx.created_at,

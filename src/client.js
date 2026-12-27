@@ -37,7 +37,9 @@ function classified(code, message) {
 
 function isLoopbackHost(hostname) {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1') return true;
+  // Exact localhost only: *.localhost resolution is resolver-defined
+  // outside browsers, so a token must not ride plaintext http there.
+  if (h === 'localhost' || h === '::1') return true;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   return Boolean(m) && Number(m[1]) === 127
     && m.slice(1).every((octet) => Number(octet) <= 255);
@@ -269,7 +271,8 @@ export const MCP_TOOLS = [
       additionalProperties: false } },
   { name: 'orbit_attest_intent', description: 'Bind a payment intent (agent,payee,amount,resource,expiry,nonce) into an attestation id with explainable risk and counterfactual policy replay.',
     inputSchema: { type: 'object', required: ['intent'],
-      properties: { intent: { type: 'object' } }, additionalProperties: false } },
+      properties: { intent: { type: 'object' }, agentId: { type: 'string' },
+        variants: { type: 'object' } }, additionalProperties: false } },
   { name: 'orbit_pricing', description: 'Unit-economics model: seller net, facilitator revenue, guard break-even at a given volume/price. Model only, live price 0.01 USDC/call.',
     inputSchema: { type: 'object',
       properties: { callsPerDay: { type: 'number' }, priceUsdc: { type: 'number' } },

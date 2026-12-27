@@ -48,12 +48,23 @@ export const NETWORKS = { [TESTNET.network]: TESTNET, [MAINNET.network]: MAINNET
 // the PAYMENT-REQUIRED response header, asset is the SEP-41 USDC contract,
 // amount is in base units (7 decimals), network is the CAIP-2 id.
 // Defaults to testnet; pass net=MAINNET explicitly for pubnet terms.
-export function paymentRequired({ resource, description, amountUsdc, payTo, net = TESTNET }) {
-  const amt = Number(amountUsdc);
-  if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) {
-    throw new Error('paymentRequired amountUsdc must be a positive number');
+export function paymentRequired({ resource, description, amountUsdc, payTo, net: netIn = TESTNET }) {
+  // Canonical network by id only (a spoofed net object must not swap
+  // the asset contract/decimals under a known network name), exact
+  // 7-decimal amount (rounding 1e-8 to 0 base units would issue
+  // free terms; rounding 0.12345678 would charge a different price
+  // than the catalog states), and a well-shaped payee.
+  const net = NETWORKS[netIn?.network];
+  if (!net) throw new Error('paymentRequired unknown network');
+  const amt = amountUsdc;
+  if (typeof amt !== 'number' || !Number.isFinite(amt) || amt <= 0 || amt > 1_000_000
+    || Math.abs(amt * 1e7 - Math.round(amt * 1e7)) > 1e-6
+    || Math.round(amt * 1e7) < 1) {
+    throw new Error('paymentRequired amountUsdc must be a positive 7-decimal number');
   }
-  if (!NETWORKS[net?.network]) throw new Error('paymentRequired unknown network');
+  if (!/^[GC][A-Z2-7]{55}$/.test(String(payTo || ''))) {
+    throw new Error('paymentRequired payTo must be a Stellar account');
+  }
   return {
     x402Version: 2,
     resource: { url: resource, description, mimeType: 'application/json' },

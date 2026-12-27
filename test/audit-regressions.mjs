@@ -214,4 +214,70 @@ assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
   }
 }
 
+// --- second pass: corrupt guard values, strict types, binding ---
+{
+  // Negative settle count must not under-count the daily cap.
+  const st = emptyGuardState();
+  st.settles['2026-12-27'] = -100;
+  const fp = 'a'.repeat(64);
+  assert.equal(guardReserve(st, fp, '2026-12-27', 1, Date.parse('2026-12-27T12:00:00Z')).ok, true);
+  assert.equal(guardReserve(st, 'b'.repeat(64), '2026-12-27', 1, Date.parse('2026-12-27T12:00:00Z')).ok, false,
+    'cap binds after corrupt negative settle count is dropped');
+  assert.equal(guardReserve(emptyGuardState(), fp, '2026-12-27', NaN).ok, false, 'NaN cap fails closed');
+  assert.equal(guardRate(emptyGuardState(), '1.2.3.4', NaN).limited, true, 'NaN rate limit fails closed');
+  // Future-dated reservation expires instead of holding cap forever.
+  const fut = emptyGuardState();
+  const now = Date.now();
+  fut.replay[fp] = { status: 'reserved', at: now + 86400e3, day: new Date(now).toISOString().slice(0, 10) };
+  assert.equal(guardReserve(fut, fp, new Date(now).toISOString().slice(0, 10), 25, now).ok, true);
+}
+{
+  // Strict numeric intent fields: hex-string amount never attests.
+  assert.ok(normalizeIntent({ ...baseIntent, amountUsdc: '0x10' }).error);
+  assert.ok(normalizeIntent({ ...baseIntent, amountUsdc: '0.05' }).error);
+  assert.ok(normalizeIntent({ ...baseIntent, ttlSec: '300' }).error);
+  assert.ok(normalizeIntent({ ...baseIntent, category: 'x'.repeat(65) }).error);
+  // Registered wallet binding + counterfactual flip honesty.
+  const agent = { ...structuredClone(DEFAULT_AGENTS[0]), wallet: B, status: 'killed' };
+  assert.ok(attestIntent(baseIntent, { agent, usage: {} }).error,
+    'intent agent != registered wallet rejected');
+  const killed = attestIntent({ ...baseIntent, agent: B, payee: A }, { agent, usage: {} });
+  assert.equal(killed.decision.decision, 'DENY');
+  assert.match(killed.counterfactual.smallestFlip, /DENY/);
+  assert.doesNotMatch(killed.counterfactual.smallestFlip, /already allowed/);
+}
+{
+  // Crafted agent shapes: NaN floor / junk expiry / null usage deny.
+  const agent = structuredClone(DEFAULT_AGENTS[0]);
+  const req = { host: 'api.weather.example', category: 'data', amountUsdc: 0.05, evidenceScore: 92 };
+  assert.equal(evaluateAgent({ ...agent, minEvidenceScore: NaN }, {}, req).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...agent, expiresAt: 'junk' }, {}, req).decision, 'DENY');
+  assert.equal(evaluateAgent(agent, { spentToday: null }, req).decision, 'DENY');
+  assert.equal(evaluate({ ...DEFAULT_POLICY, dailyCapUsdc: '5' }, 0,
+    { host: 'api.weather.example', category: 'data', amountUsdc: 0.05 }).decision, 'DENY');
+}
+{
+  const { unitEconomics } = await import('../src/pricing.js');
+  assert.ok(unitEconomics(null).daily, 'pricing null input is defaults, not a crash');
+  assert.ok(unitEconomics({ callsPerDay: [] }).error);
+  const { paymentRequired } = await import('../src/stellar.js');
+  assert.throws(() => paymentRequired({ resource: '/x', description: 'x',
+    amountUsdc: 0.00000001, payTo: B }), /7-decimal/);
+  assert.throws(() => paymentRequired({ resource: '/x', description: 'x',
+    amountUsdc: 0.05, payTo: 'not-an-account' }), /payTo/);
+  const { classifyOp: co } = await import('../src/classify.js');
+  const issuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  assert.equal(co({ type: 'invoke_host_function', source_account: A,
+    asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: issuer,
+      amount: '1.0000000', from: A, to: B, type: 'transfer' }] }, 'evil').label, 'OTHER',
+    'unknown network verifies no issuer');
+  assert.equal(stableLegs([{ type: 'payment', asset_code: 'USDC', asset_issuer: issuer,
+    amount: '1', source_account: A, to: B }], 'evil').length, 0);
+  const { checkKeySeparation } = await import('../src/audit.js');
+  assert.equal(checkKeySeparation({ facilitator: 'G' + 'A'.repeat(55) }).ok, false,
+    'checksum-invalid facilitator declaration is invalid');
+  const { queryCatalog } = await import('../src/indexer.js');
+  assert.deepEqual(queryCatalog([], { sort: '__proto__' }), []);
+}
+
 console.log('audit-regressions: all assertions passed');

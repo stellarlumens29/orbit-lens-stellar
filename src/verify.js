@@ -15,8 +15,9 @@ const TX_RE = /^[0-9a-f]{64}$/;
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 export function stableLegs(ops, network = null) {
-  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
-    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  const table = network === null ? KNOWN_STABLE_ISSUERS
+    : Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+      ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : {};
   const issuersFor = (code) => table[String(code || '').toUpperCase()] || [];
   const legs = [];
   for (const op of Array.isArray(ops) ? ops : []) {
@@ -63,7 +64,7 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
     ]);
     if (!txRes.ok) return { ok: false, network, txHash: hash, error: 'horizon tx ' + txRes.status };
     tx = await txRes.json();
-    if (tx?.hash && tx.hash !== hash) {
+    if (tx?.hash !== hash) {
       return { ok: false, network, txHash: hash, error: 'horizon returned a different transaction hash' };
     }
     if (!opRes.ok) {
@@ -81,7 +82,9 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
     // Operations are capped at 200 per page: a tx with more ops than
     // we read cannot be fully verified from this page alone.
     { id: 'operations-complete',
-      pass: !Number.isSafeInteger(tx.operation_count) || tx.operation_count <= ops.length,
+      pass: Number.isSafeInteger(tx.operation_count) && tx.operation_count >= 0
+        && tx.operation_count <= ops.length
+        && ops.every((o) => !o?.transaction_hash || o.transaction_hash === hash),
       detail: (tx.operation_count ?? ops.length) + ' operation(s), ' + ops.length + ' read' },
   ];
   if (expected?.payTo) {

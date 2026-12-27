@@ -67,6 +67,8 @@ for (const dir of ["contracts/orbit-guard-policy", "contracts/orbit-guard-policy
   const toml = read(`${dir}/Cargo.toml`);
   const pin = toml.match(/soroban-sdk = "=(\d+\.\d+\.\d+)"/)?.[1];
   check(Boolean(pin), `${dir} soroban-sdk exact-pinned (=x.y.z)`);
+  const devPin = toml.match(/soroban-sdk = \{ version = "=(\d+\.\d+\.\d+)"/)?.[1];
+  check(devPin === pin, `${dir} soroban-sdk dev-dependency exact-pinned to same ${pin}`);
   const crates = parseCargoLock(read(`${dir}/Cargo.lock`)).filter((c) => c.source);
   const badSource = crates.filter((c) =>
     c.source !== "registry+https://github.com/rust-lang/crates.io-index");
@@ -94,6 +96,11 @@ try {
 const ci = read("docs/workflows/ci.yml");
 check(/actions\/checkout@[0-9a-f]{40}\b/.test(ci), "ci checkout SHA-pinned");
 check(!/uses:\s*\S+@(v\d|main|master)\b/.test(ci), "ci no tag/branch action refs");
+// Every action ref, not just checkout, must be a full 40-hex SHA:
+// a branch-named ref (release, stable) is as mutable as main.
+const usesRefs = [...ci.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+check(usesRefs.length > 0 && usesRefs.every((r) => /@[0-9a-f]{40}$/.test(r)),
+  `ci all ${usesRefs.length} action refs SHA-pinned`);
 check(ci.includes("persist-credentials: false"), "ci persist-credentials false");
 check(/permissions:\s*\n\s+contents: read/.test(ci), "ci permissions contents:read only");
 check(!ci.includes("write-all"), "ci no write-all");

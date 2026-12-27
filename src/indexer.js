@@ -71,13 +71,15 @@ export function extractPayee(opIn, network = null) {
   // Balance-change fallback: issuer-verified stablecoin legs only.
   // The largest leg of ANY asset (fake USDC, XLM swap leg) must not
   // mint a catalog payee.
-  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
-    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  const table = network === null ? KNOWN_STABLE_ISSUERS
+    : Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+      ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : {};
   const changes = Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : [];
   let best = null;
   for (const c of changes) {
     if (!c || typeof c !== 'object' || !ACCOUNT_RE.test(c.to || '')
-      || c.to === op.source_account) continue;
+      || c.to === op.source_account
+      || (c.type && c.type !== 'transfer')) continue; // mint/burn mints no payee
     const issuers = table[String(c.asset_code || '').toUpperCase()] || [];
     if (!issuers.includes(c.asset_issuer || '')) continue;
     const amt = /^\d+(\.\d+)?$/.test(String(c.amount || '')) ? Number(c.amount) : 0;
@@ -310,7 +312,7 @@ export function queryCatalog(catalog, { q = '', sort = 'likely', minLikely = 0, 
   return [...(Array.isArray(catalog) ? catalog : [])]
     .filter((c) => c && typeof c.payee === 'string' && c.likely >= minL)
     .filter((c) => !needle || c.payee.toUpperCase().includes(needle))
-    .sort(sorts[sort] || sorts.likely)
+    .sort(Object.hasOwn(sorts, sort) ? sorts[sort] : sorts.likely)
     .slice(0, n);
 }
 
@@ -412,6 +414,9 @@ export function createIndexer({
 } = {}) {
   if (!Object.values(HORIZONS).includes(horizon)) {
     throw new Error('indexer horizon must be a public Stellar Horizon origin');
+  }
+  if (HORIZONS[network] !== horizon) {
+    throw new Error('indexer network and horizon must match (mainnet/testnet)');
   }
   let data = defaults(network, horizon);
   let syncing = null; // in-flight sync promise
@@ -554,7 +559,11 @@ export function createIndexer({
           ]);
           if (!txRes.ok) throw new Error('horizon tx ' + txRes.status);
           const tx = await txRes.json();
-          const ops = opRes.ok ? (await opRes.json())?._embedded?.records || [] : [];
+          if (tx?.hash !== hash) throw new Error('horizon returned a different transaction hash');
+          // Ops read failure is a grading error (retryable), never a
+          // silent balance-unknown grade.
+          if (!opRes.ok) throw new Error('horizon operations ' + opRes.status);
+          const ops = (await opRes.json())?._embedded?.records || [];
           for (const row of byTx.get(hash)) {
             // Exact operation only: grading a different op of the same
             // tx would promote/demote on someone else's shape.

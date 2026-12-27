@@ -19,8 +19,12 @@ const seenPayloads = new Set();
 const defaultQueue = createSerialQueue();
 const schemePromises = new Map();
 
-async function getScheme(net = TESTNET) {
-  if (!NETWORKS[net?.network]) throw new Error('unknown network');
+async function getScheme(netIn = TESTNET) {
+  // Canonicalise by network id only: a caller-supplied net object with
+  // a known network but attacker rpc/horizon URLs must never steer
+  // verify/settle to a fake facilitator backend.
+  const net = NETWORKS[netIn?.network];
+  if (!net) throw new Error('unknown network');
   if (!schemePromises.has(net.network)) {
     schemePromises.set(net.network, (async () => {
       const SDK = await import('@stellar/stellar-sdk');
@@ -136,8 +140,8 @@ export function paymentFingerprint(payload) {
 // replay guard); getScheme is a test seam. Returns {ok:true, payer, txHash,
 // explorer, facilitator} or {ok:false, error}.
 export async function verifyAndSettle(header, requirements, opts = {}) {
-  const net = opts.net || TESTNET;
-  if (!NETWORKS[net?.network]) return { ok: false, error: 'unknown network' };
+  const net = NETWORKS[(opts.net || TESTNET)?.network];
+  if (!net) return { ok: false, error: 'unknown network' };
   const payload = decodePaymentSignature(header);
   if (!payload) return { ok: false, error: 'malformed PAYMENT-SIGNATURE' };
   // The payload must accept exactly the terms we issued — never trust the
@@ -151,6 +155,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     || String(a.amount) !== String(requirements.amount)
     || a.asset !== requirements.asset || a.payTo !== requirements.payTo
     || ('maxTimeoutSeconds' in a && a.maxTimeoutSeconds !== requirements.maxTimeoutSeconds)
+    || ('extra' in a && a.extra !== undefined && !isPlainObj(a.extra))
     || (isPlainObj(a.extra) && 'areFeesSponsored' in a.extra
       && a.extra.areFeesSponsored !== requirements.extra?.areFeesSponsored)) {
     return { ok: false, error: 'payment terms do not match issued requirements' };
@@ -203,9 +208,12 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
       return { ok: false, error: 'facilitator settle failed: ' + sanitizeReason(settled?.errorReason, 'no transaction hash returned') };
     }
+    const payerRaw = settled.payer || verified.payer || null;
     return {
       ok: true,
-      payer: settled.payer || verified.payer || null,
+      // Receipt payer is display data: only a well-shaped account id
+      // is echoed, never an arbitrary facilitator-supplied string.
+      payer: /^[GC][A-Z2-7]{55}$/.test(String(payerRaw || '')) ? payerRaw : null,
       txHash: settled.transaction,
       explorer: net.network === 'stellar:pubnet'
         ? `https://stellar.expert/explorer/public/tx/${settled.transaction}`

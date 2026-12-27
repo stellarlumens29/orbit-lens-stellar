@@ -696,7 +696,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     ? { _embedded: { records: [{ type:'invoke_host_function', asset_balance_changes:[
         { asset_code:'USDC', asset_issuer:USDC_ISSUER, amount:'0.0500000', from:'G'+'A'.repeat(55), to:PAYEE, type:'transfer' },
         { asset_code:'USDC', asset_issuer:'G'+'D'.repeat(55), amount:'9.0000000', from:'G'+'A'.repeat(55), to:PAYEE, type:'transfer' }] }] } }
-    : { successful:true, ledger:123, created_at:'2026-12-26T00:00:00Z', source_account:'G'+'A'.repeat(55), operation_count:1 } });
+    : { hash:'b'.repeat(64), successful:true, ledger:123, created_at:'2026-12-26T00:00:00Z', source_account:'G'+'A'.repeat(55), operation_count:1 } });
   const okV = await verifySettlementTx('b'.repeat(64), { fetchFn: mockFetch, expected:{ payTo:PAYEE, amountUsdc:0.05 } });
   assert.equal(okV.ok, true); assert.equal(okV.legs.length, 1);
   const badV = await verifySettlementTx('b'.repeat(64), { fetchFn: mockFetch, expected:{ payTo:'G'+'C'.repeat(55), amountUsdc:9 } });
@@ -1068,34 +1068,34 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, false);
   assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, false);
   assert.equal(guardRate(g, '1.2.3.4', 2, now).limited, true);
-  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now), { ok: true });
-  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now),
+  assert.deepEqual(guardReserve(g, 'a'.repeat(64), day, 1, now), { ok: true });
+  assert.deepEqual(guardReserve(g, 'a'.repeat(64), day, 1, now),
     { ok: false, reason: 'replay' }); // concurrent duplicate blocked
-  assert.deepEqual(guardReserve(g, 'fp2', day, 1, now),
+  assert.deepEqual(guardReserve(g, 'b'.repeat(64), day, 1, now),
     { ok: false, reason: 'cap' }); // reservation counts against cap
-  guardRelease(g, 'fp1'); // verify failed: retry allowed, cap freed
-  assert.deepEqual(guardReserve(g, 'fp1', day, 1, now), { ok: true });
-  assert.deepEqual(guardCommit(g, 'fp1', day, 1, now), { ok: true });
-  guardRelease(g, 'fp1'); // burned: release is a no-op
-  assert.deepEqual(guardReserve(g, 'fp1', day, 5, now),
+  guardRelease(g, 'a'.repeat(64)); // verify failed: retry allowed, cap freed
+  assert.deepEqual(guardReserve(g, 'a'.repeat(64), day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g, 'a'.repeat(64), day, 1, now), { ok: true });
+  guardRelease(g, 'a'.repeat(64)); // burned: release is a no-op
+  assert.deepEqual(guardReserve(g, 'a'.repeat(64), day, 5, now),
     { ok: false, reason: 'replay' });
-  assert.deepEqual(guardCommit(g, 'fp1', day, 5, now),
+  assert.deepEqual(guardCommit(g, 'a'.repeat(64), day, 5, now),
     { ok: false, reason: 'replay' });
   // Commit without a reservation re-checks the cap: unreserved commits
   // cannot walk past it (cap=1, three direct commits, one settle)
   const g2 = emptyGuardState();
-  assert.deepEqual(guardCommit(g2, 'a', day, 1, now), { ok: true });
-  assert.deepEqual(guardCommit(g2, 'b', day, 1, now),
+  assert.deepEqual(guardCommit(g2, 'a'.repeat(64), day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g2, 'b'.repeat(64), day, 1, now),
     { ok: false, reason: 'cap' });
-  assert.deepEqual(guardCommit(g2, 'c', day, 1, now),
+  assert.deepEqual(guardCommit(g2, 'c'.repeat(64), day, 1, now),
     { ok: false, reason: 'cap' });
   assert.equal(g2.settles[day], 1);
   // A live reservation also counts against an unreserved commit
   const g3 = emptyGuardState();
-  assert.deepEqual(guardReserve(g3, 'held', day, 1, now), { ok: true });
-  assert.deepEqual(guardCommit(g3, 'other', day, 1, now),
+  assert.deepEqual(guardReserve(g3, 'd'.repeat(64), day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g3, 'e'.repeat(64), day, 1, now),
     { ok: false, reason: 'cap' });
-  assert.deepEqual(guardCommit(g3, 'held', day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g3, 'd'.repeat(64), day, 1, now), { ok: true });
 
   // Worker DO wrapper: concurrent duplicate claims serialise to one win;
   // KV quota failure is a classified 503, never a crash
@@ -1106,7 +1106,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     put: async (k, v) => doStore.set(k, structuredClone(v)) } });
   const reserveReq = () => guardDO.fetch(new Request('https://guard/guard', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op: 'reserve', fp: 'dup', day }) })).then((r) => r.json());
+    body: JSON.stringify({ op: 'reserve', fp: 'f'.repeat(64), day }) })).then((r) => r.json());
   const claims = await Promise.all([reserveReq(), reserveReq(), reserveReq()]);
   assert.equal(claims.filter((c) => c.ok).length, 1);
   assert.equal(claims.filter((c) => c.reason === 'replay').length, 2);
@@ -1455,7 +1455,8 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   // 2. Crafted intent with a self-computed id must not verify: fields
   // and TTL window are re-validated, because a hash is not a signature.
   const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
-    C = 'G' + 'C'.repeat(55), D = 'G' + 'D'.repeat(55);
+    C = 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446',
+    D = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
   const now0 = 1_700_000_000_000;
   const attested = attestIntent(
     { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',

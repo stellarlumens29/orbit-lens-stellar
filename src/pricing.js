@@ -22,13 +22,15 @@ export const PROPOSED_TIERS = [
 
 function num(v, name, { min = 0, max = 1e12 } = {}) {
   const n = Number(v);
-  if (v === null || typeof v === 'boolean' || !Number.isFinite(n) || n < min || n > max) {
+  if (v === null || v === '' || typeof v === 'boolean' || typeof v === 'object'
+    || !Number.isFinite(n) || n < min || n > max) {
     return { error: `${name} must be a finite number ${min}..${max}` };
   }
   return { value: n };
 }
 
-export function unitEconomics(raw = {}) {
+export function unitEconomics(rawIn = {}) {
+  const raw = rawIn && typeof rawIn === 'object' && !Array.isArray(rawIn) ? rawIn : {};
   const fields = {
     callsPerDay: num(raw.callsPerDay ?? 1000, 'callsPerDay', { max: 1e9 }),
     priceUsdc: num(raw.priceUsdc ?? LIVE_PRICE_USDC, 'priceUsdc', { max: 1e6 }),

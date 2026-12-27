@@ -14,8 +14,15 @@
 // link — the same tamper-evidence pattern as the indexer prune chain,
 // applied to operator decisions.
 import { createHash } from 'node:crypto';
+import { isValidStrKey } from './evidence.js';
 
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
+// Role shapes: facilitator/merchant/deployer are classic G accounts;
+// contractAdmin may be a G account or C contract admin. A checksum-
+// invalid declaration proves nothing and counts as invalid.
+const ROLE_VERSIONS = {
+  facilitator: [48], merchant: [48], deployer: [48], contractAdmin: [48, 16],
+};
 export const KEY_ROLES = ['facilitator', 'contractAdmin', 'deployer', 'merchant'];
 // Roles that must be declared (valid + pairwise distinct) before
 // required mode may pass. deployer is optional — a deployment may not
@@ -29,7 +36,9 @@ export function checkKeySeparation(roles = {}) {
   for (const role of KEY_ROLES) {
     const v = src[role];
     if (v === undefined || v === null || v === '') continue;
-    if (!ACCOUNT_RE.test(String(v))) { invalid.push(role); continue; }
+    if (!ACCOUNT_RE.test(String(v)) || !isValidStrKey(String(v), ROLE_VERSIONS[role])) {
+      invalid.push(role); continue;
+    }
     present[role] = String(v);
   }
   const byKey = new Map();
@@ -98,7 +107,7 @@ const SECRET_KEY = /secret|private|seed|password|passwd|token|authorization|api[
 // Secret-shaped VALUES under innocent keys ({note: 'S…'}) are redacted
 // too: key-name stripping alone lets a pasted secret ride into the
 // persisted chain.
-const SECRET_VALUE = /\bS[A-Z2-7]{55}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/;
+const SECRET_VALUE = /S[A-Z2-7]{55}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/;
 function stripSecrets(v, depth = 0) {
   if (depth > AUDIT_STRIP_DEPTH) return '[truncated:depth]';
   if (typeof v === 'string') return SECRET_VALUE.test(v) ? '[redacted:secret-shaped]' : v;

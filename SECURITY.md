@@ -68,6 +68,14 @@ has to reverse-engineer which claims are enforced and which are not.
    this repo and run self-hosted (`npm start`); the public Worker
    (paid endpoint + discovery + OpenAPI) and Pages site do not serve
    them.
+6. **Worker guard hardening is repo-side until redeploy.** The
+   27 Dec 2026 audit fixes to `worker/src/` (corrupt-state
+   normalisation, rate-key bound, strict base64, signer derive-check)
+   are tested in this repo; the live Worker still runs the
+   27 Dec discovery redeploy until the owner redeploys
+   (`scripts/deploy-paid-worker.py`, now requiring
+   `ORBIT_CF_ACCOUNT_ID`). Discovery/OpenAPI/402 terms live today are
+   unaffected either way.
 
 ## Reporting
 

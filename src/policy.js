@@ -67,12 +67,14 @@ export function evaluate(policy, spentToday, req) {
   // Fail closed on a malformed policy/spent figure: NaN caps compare
   // false against every amount, which would otherwise ALLOW anything.
   const capsOk = policy && ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc']
-    .every((k) => Number.isFinite(Number(policy[k])) && Number(policy[k]) >= 0
-      && Number(policy[k]) <= 1_000_000
-      && policy[k] !== null && typeof policy[k] !== 'boolean')
+    .every((k) => typeof policy[k] === 'number' && Number.isFinite(policy[k])
+      && policy[k] >= 0 && policy[k] <= 1_000_000)
     && Array.isArray(policy.allowlist) && Array.isArray(policy.blockedCategories);
   if (!capsOk) return { decision: 'DENY', reasons: ['invalid policy (fail closed)'] };
-  const spentNum = Number(spentToday ?? 0);
+  const spentNum = spentToday === undefined ? 0 : spentToday;
+  if (typeof spentNum !== 'number') {
+    return { decision: 'DENY', reasons: ['invalid spent-today figure (fail closed)'] };
+  }
   if (!Number.isFinite(spentNum) || spentNum < 0) {
     return { decision: 'DENY', reasons: ['invalid spent-today figure (fail closed)'] };
   }

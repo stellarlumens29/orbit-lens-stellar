@@ -4,6 +4,7 @@
 //   ORBIT_GUARD_URL=http://127.0.0.1:4177 node src/mcp-server.mjs
 // Optional: ORBIT_BASE_URL (paid endpoint), ORBIT_OPERATOR_TOKEN.
 import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
 import { OrbitLensClient, MCP_TOOLS } from './client.js';
 
 export function createMcpHandler(client) {
@@ -18,7 +19,8 @@ export function createMcpHandler(client) {
         return { status: t.status, paymentRequired: t.paymentRequired, terms: t.body };
       }
       case 'orbit_evaluate_spend': return (await client.evaluateSpend(args)).body;
-      case 'orbit_attest_intent': return (await client.attestIntent(args.intent || {})).body;
+      case 'orbit_attest_intent': return (await client.attestIntent(
+        args.intent || {}, { agentId: args.agentId, variants: args.variants })).body;
       case 'orbit_pricing': return (await client.pricing(args)).body;
       default: throw Object.assign(new Error('unknown tool: ' + name), { code: -32602 });
     }
@@ -29,6 +31,11 @@ export function createMcpHandler(client) {
     const reply = (result) => ({ jsonrpc: '2.0', id, result });
     const fail = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
     try {
+      // Notifications (no id) never get a response, known or not —
+      // checked before initialize so a notification-shaped initialize
+      // cannot elicit a reply with an undefined id.
+      if (typeof method === 'string' && method.startsWith('notifications/')) return null;
+      if (id === undefined || id === null) return null;
       if (method === 'initialize') {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
@@ -36,9 +43,6 @@ export function createMcpHandler(client) {
           serverInfo: { name: 'orbit-lens', version: '1.0.0' },
         });
       }
-      // Notifications (no id) never get a response, known or not.
-      if (typeof method === 'string' && method.startsWith('notifications/')) return null;
-      if (id === undefined || id === null) return null;
       if (method === 'ping') return reply({});
       if (method === 'tools/list') return reply({ tools: MCP_TOOLS });
       if (method === 'tools/call') {
@@ -56,7 +60,7 @@ export function createMcpHandler(client) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const client = new OrbitLensClient({
     baseUrl: process.env.ORBIT_BASE_URL
       || 'https://orbit-lens-paid.shocking-axolotl.workers.dev',
@@ -65,15 +69,26 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   });
   const handle = createMcpHandler(client);
   const rl = createInterface({ input: process.stdin });
-  rl.on('line', async (line) => {
-    if (!line.trim()) return;
-    let msg;
-    try { msg = JSON.parse(line); } catch {
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null,
-        error: { code: -32700, message: 'parse error' } }) + '\n');
-      return;
-    }
-    const out = await handle(msg);
-    if (out) process.stdout.write(JSON.stringify(out) + '\n');
+  // Serialised + bounded: one line at a time (nonce claims and
+  // reservations must not reorder), oversized lines are a classified
+  // parse error, never unbounded memory.
+  let chain = Promise.resolve();
+  rl.on('line', (line) => {
+    chain = chain.then(async () => {
+      if (!line.trim()) return;
+      if (line.length > 262144) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null,
+          error: { code: -32700, message: 'parse error: line too large' } }) + '\n');
+        return;
+      }
+      let msg;
+      try { msg = JSON.parse(line); } catch {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null,
+          error: { code: -32700, message: 'parse error' } }) + '\n');
+        return;
+      }
+      const out = await handle(msg);
+      if (out) process.stdout.write(JSON.stringify(out) + '\n');
+    }).catch(() => { /* handler errors are classified inside handle */ });
   });
 }

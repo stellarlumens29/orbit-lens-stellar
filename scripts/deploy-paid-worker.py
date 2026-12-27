@@ -7,6 +7,7 @@ never printed), deploys worker/dist/index.js with nodejs_compat, enables
 the workers.dev subdomain and prints the public URL.
 """
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -68,7 +69,15 @@ def deploy_multipart(acct, metadata, script_bytes):
 
 def main():
     accounts = call("GET", "/accounts")["result"]
-    acct = accounts[0]["id"]
+    # Pin the account: accounts[0] on a multi-account token would
+    # deploy the mainnet paid worker (and upload its secret) to
+    # whichever account happens to list first.
+    expected = os.environ.get("ORBIT_CF_ACCOUNT_ID", "").strip()
+    if not expected:
+        raise SystemExit("ORBIT_CF_ACCOUNT_ID must be set (refusing accounts[0] guess)")
+    acct = next((a["id"] for a in accounts if a.get("id") == expected), None)
+    if not acct:
+        raise SystemExit("ORBIT_CF_ACCOUNT_ID not in token accounts, refusing deploy")
     print("account", acct)
 
     # Refuse a stale bundle: worker/dist is gitignored and a bundle
@@ -85,7 +94,7 @@ def main():
             "worker/dist/index.js is older than worker/src: rebuild the "
             "bundle before deploying (stale-bundle guard)")
     bundle = dist.read_bytes()
-    for marker in (b"canonicalTransaction", b"/.well-known/x402", b"OrbitGuard"):
+    for marker in (b"canonicalTransaction", b"/.well-known/x402", b"OrbitGuard", b"normalizeGuardState"):
         if marker not in bundle:
             raise SystemExit(f"worker bundle missing {marker!r}: rebuild before deploying")
     script = bundle
