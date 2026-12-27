@@ -429,6 +429,12 @@ let schemeCache = null;
 function getScheme(env) {
   if (!schemeCache) {
     const signer = createEd25519Signer(env.FACILITATOR_SECRET, NETWORK);
+    // Derive-and-compare: a mismatched secret must fail closed, never
+    // sponsor fees from an unexpected account.
+    const derived = signer.address || signer.publicKey || null;
+    if (derived && derived !== FACILITATOR) {
+      throw new Error('facilitator secret does not match facilitator account');
+    }
     schemeCache = new ExactStellarScheme([signer], {
       rpcConfig: { url: RPC, horizonUrl: HORIZON },
     });

@@ -103,6 +103,7 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
       return { decision: 'DENY', reasons: ['invalid usage figure (fail closed)'] };
     }
   }
+  if (typeof req.amountUsdc !== 'number') return { decision: 'DENY', reasons: ['invalid amount'] };
   const amount = Number(req.amountUsdc);
   if (!Number.isFinite(amount) || amount <= 0) return { decision: 'DENY', reasons: ['invalid amount'] };
   if (agent.status === 'killed') reasons.push('kill switch engaged');

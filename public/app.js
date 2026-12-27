@@ -1169,7 +1169,7 @@ async function loadControl() {
   renderAgents();
   const pk = $('passkeyOut');
   if (pk) pk.innerHTML = localStorage.getItem('orbit-passkey-id')
-    ? '<b>Passkey approval ON</b> for this device — approvals ask for your passkey first.'
+    ? '<b>Passkey device gate ON</b> — device-local UX check before approval; not server-verified (see SECURITY.md).'
     : 'Passkey approval is optional and device-bound; it gates the Approve button, it is not an on-chain signer.';
 }
 window.agentAction = async (id, action) => {

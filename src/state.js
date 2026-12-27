@@ -321,7 +321,7 @@ export function createStateStore(file, { now = Date.now, logger = console } = {}
     const payload = JSON.stringify({ ...data, version: STATE_VERSION }, null, 2);
     let fd;
     try {
-      fd = fs.openSync(tmp, 'w', 0o600);
+      fd = fs.openSync(tmp, 'wx', 0o600);
       fs.writeSync(fd, payload);
       fs.fsyncSync(fd);
       fs.closeSync(fd); fd = undefined;

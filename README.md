@@ -78,7 +78,7 @@ this public repo and reflected on the site. Operator surfaces run via
   (secret-shaped fields stripped). Undeclared roles are unknown, not
   proven separate — rotating the live facilitator key away from the
   contract admin still needs the owner.
-- **SDK + MCP manifest + pricing model** (`src/client.js`,
+- **SDK + stdio MCP server + pricing model** (`src/client.js`, `src/mcp-server.mjs`,
   `src/pricing.js`, `GET /api/mcp`, `GET /api/pricing`): zero-dependency
   client and MCP-shaped decision/read tools (no signing, no custody),
   plus a transparent unit-economics calculator at the live

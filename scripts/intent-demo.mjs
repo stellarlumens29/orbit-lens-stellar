@@ -7,8 +7,8 @@ import { unitEconomics } from '../src/pricing.js';
 import { evaluateClassifier } from '../src/evaluate.js';
 
 export function runDemo(now = Date.now()) {
-  const agent = 'G' + 'A'.repeat(55);
-  const payee = 'G' + 'B'.repeat(55);
+  const agent = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6';
+  const payee = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL';
   const out = attestIntent({
     agent, payee, amountUsdc: 0.05, host: 'api.weather.example',
     resource: '/api/paid/weather', nonce: 'demo-nonce-0001', evidenceScore: 92,

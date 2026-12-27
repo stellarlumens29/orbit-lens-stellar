@@ -1243,7 +1243,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 // payment binding + key separation + audit chain (security),
 // SDK/MCP/pricing surface (market). Local only, honest scope. ----
 {
-  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55), C = 'G' + 'C'.repeat(55);
+  const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL', C = 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446';
   const base = { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
     resource: '/api/paid/weather', nonce: 'nonce-0001', evidenceScore: 92 };
   const out = attestIntent(base, { now: 1_700_000_000_000, payeeSeen: true });
@@ -1330,7 +1330,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 
 // ---- Layer 2: persistence, classifier hardening, docs drift guard ----
 {
-  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55);
+  const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL';
   // Deep secret strip: nested token/authorization never enter the chain
   const chain = [];
   auditAppend(chain, { kind: 'x', auth: { token: 'nested-secret', ok: 1 },
@@ -1454,7 +1454,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 
   // 2. Crafted intent with a self-computed id must not verify: fields
   // and TTL window are re-validated, because a hash is not a signature.
-  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55),
+  const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
     C = 'G' + 'C'.repeat(55), D = 'G' + 'D'.repeat(55);
   const now0 = 1_700_000_000_000;
   const attested = attestIntent(
@@ -1592,7 +1592,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 // Regression: bare evaluate() ALLOWed killed/denylisted agents under
 // their evidence floor and ignored per-agent velocity usage.
 {
-  const A = 'G' + 'A'.repeat(55), B = 'G' + 'B'.repeat(55);
+  const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL';
   const base = { agent: A, payee: B, amountUsdc: 0.05,
     host: 'api.weather.example', resource: '/api/paid/weather',
     nonce: 'nonce-agent-1', evidenceScore: 92 };
@@ -1625,6 +1625,54 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.ok(econ.tiers.some((t) => t.name === 'facilitator-take-rate'
     && /not charged/.test(t.status)));
   assert.match(econ.honestScope, /assumptions, not measured/);
+}
+
+// ---- Deep-audit regression: evidence exactness, intent binding, MCP ----
+{
+  const fx = JSON.parse(fs.readFileSync(new URL('./fixtures-evidence.json', import.meta.url), 'utf8'));
+  const raw = Buffer.from(fx.verified.tx.envelope_xdr, 'base64');
+  for (const cut of [10, 50, 100]) {
+    const t = raw.subarray(0, raw.length - cut).toString('base64');
+    assert.notEqual(classifyEvidence({ ...fx.verified.tx, envelope_xdr: t },
+      { network: fx.verified.network, op: fx.verified.op }).tier,
+      'VERIFIED_PROTOCOL_SHAPE', 'truncated envelope must not verify');
+  }
+  const padded = Buffer.concat([raw, Buffer.from([0, 0, 0, 1])]).toString('base64');
+  assert.notEqual(classifyEvidence({ ...fx.verified.tx, envelope_xdr: padded },
+    { network: fx.verified.network, op: fx.verified.op }).tier,
+    'VERIFIED_PROTOCOL_SHAPE', 'padded envelope must not verify');
+  const noOp = classifyEvidence(fx.verified.tx, { network: fx.verified.network });
+  assert.equal(noOp.tier, 'STRONG_SAC_TRANSFER', 'no balance cross-check caps tier');
+  assert.ok(noOp.evidenceScore <= 92);
+  // Intent: bad checksum, foreign resource URL, impostor asset binding
+  const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6';
+  const B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL';
+  const base = { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
+    resource: '/api/paid/weather', nonce: 'nonce-deep-1', evidenceScore: 92 };
+  assert.ok(attestIntent({ ...base, agent: 'G' + 'A'.repeat(55) }).error,
+    'bad StrKey checksum rejected');
+  assert.ok(attestIntent({ ...base, resource: 'https://evil.example/steal' }).error,
+    'foreign resource URL rejected');
+  const ok = attestIntent(base, { payeeSeen: true });
+  assert.equal(ok.intent.assetContract,
+    'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75');
+  const impostor = { ...ok.intent, issuer: A };
+  assert.match(verifyIntentBinding(impostor, intentId(impostor)).reason, /impostor/);
+  // MCP stdio handler: initialize, tools/list, tools/call, unknown
+  const { createMcpHandler } = await import('../src/mcp-server.mjs');
+  const handle = createMcpHandler({
+    pricing: async () => ({ body: { livePriceUsdc: 0.01 } }),
+  });
+  const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.equal(init.result.serverInfo.name, 'orbit-lens');
+  const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.ok(list.result.tools.some((t) => t.name === 'orbit_attest_intent'));
+  const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'orbit_pricing', arguments: {} } });
+  assert.equal(call.result.structuredContent.livePriceUsdc, 0.01);
+  const bad = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call',
+    params: { name: 'orbit_spend_everything', arguments: {} } });
+  assert.ok(bad.error, 'unknown MCP tool rejected');
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

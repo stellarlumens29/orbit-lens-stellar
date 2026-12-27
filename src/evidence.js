@@ -88,6 +88,19 @@ const contractKey = (raw32) => strKeyEncode(16, raw32); // C
 // Raw ed25519 payload of a G strkey as hex, to bind an auth-entry
 // signature's public_key to the payer account (length alone proves
 // nothing). Returns null on any malformed input.
+export function isValidStrKey(strkey, versions = [48, 16]) {
+  if (typeof strkey !== 'string' || strkey.length !== 56) return false;
+  let bits = 0; let value = 0; const bytes = [];
+  for (const ch of strkey) {
+    const idx = B32.indexOf(ch);
+    if (idx < 0) return false;
+    value = (value << 5) | idx; bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  if (bytes.length !== 35 || !versions.includes(bytes[0])) return false;
+  const crc = crc16(Uint8Array.from(bytes.slice(0, 33)));
+  return bytes[33] === (crc & 0xff) && bytes[34] === ((crc >> 8) & 0xff);
+}
 export function strKeyRawHex(strkey) {
   if (typeof strkey !== 'string' || strkey.length !== 56) return null;
   let bits = 0; let value = 0; const bytes = [];
@@ -187,6 +200,16 @@ function readScVal(x, depth = 0) {
       return { type: 'map', value: entries };
     }
     case 18: return { type: 'address', value: readScAddress(x) };
+    case 19: { // ledger key contract instance: executable + optional storage map
+      const ex = x.u32();
+      if (ex === 0) x.bytes(32); else if (ex !== 1) throw new Error('unknown executable type');
+      if (x.opt()) { const n = x.vecLen(); for (let i = 0; i < n; i++) { readScVal(x, depth + 1); readScVal(x, depth + 1); } }
+      return { type: 'contract_instance', value: null };
+    }
+    case 20: return { type: 'ledger_key_contract_instance', value: null };
+    case 21: return { type: 'ledger_key_nonce', value: x.i64().toString() };
+    case 22: return { type: 'executable_tag', value: x.string() };
+    case 2: { const et = x.u32(); x.u32(); return { type: 'error', value: et }; }
     default: throw new Error('unsupported ScVal type ' + type);
   }
 }
@@ -299,6 +322,41 @@ const OP_TYPES = [
   'invoke_host_function', 'extend_footprint_ttl', 'restore_footprint',
 ];
 
+function skipAccountId(x) { const pk = x.u32(); if (pk !== 0) throw new Error('unknown public key type'); x.bytes(32); }
+function skipAsset(x) {
+  const t = x.u32();
+  if (t === 0) return;
+  if (t === 1) { x.bytes(4); skipAccountId(x); return; }
+  if (t === 2) { x.bytes(12); skipAccountId(x); return; }
+  throw new Error('unknown asset type ' + t);
+}
+function skipLedgerKey(x) {
+  const t = x.u32();
+  if (t === 0) { skipAccountId(x); return; } // account
+  if (t === 1) { skipAccountId(x); skipAsset(x); return; } // trustline
+  if (t === 2) { skipAccountId(x); x.i64(); return; } // offer
+  if (t === 3) { skipAccountId(x); x.string(); return; } // data
+  if (t === 4) { const bt = x.u32(); if (bt !== 0) throw new Error('unknown balance id type'); x.bytes(32); return; }
+  if (t === 5) { x.bytes(32); return; } // liquidity pool
+  if (t === 6) { readScAddress(x); readScVal(x); x.u32(); return; } // contract data
+  if (t === 7) { x.bytes(32); return; } // contract code
+  if (t === 8) { x.u32(); return; } // config setting
+  if (t === 9) { x.bytes(32); return; } // ttl
+  throw new Error('unknown ledger key type ' + t);
+}
+function readSorobanData(x) {
+  const ext = x.u32();
+  if (ext !== 0) throw new Error('unsupported soroban data ext ' + ext);
+  const footprint = {};
+  for (const name of ['readOnly', 'readWrite']) {
+    const n = x.vecLen(); footprint[name] = n;
+    for (let i = 0; i < n; i++) skipLedgerKey(x);
+  }
+  const instructions = x.u32(); const diskReadBytes = x.u32(); const writeBytes = x.u32();
+  const resourceFee = x.i64().toString();
+  return { footprint, instructions, diskReadBytes, writeBytes, resourceFee };
+}
+
 function readTransaction(x) {
   const source = muxedAccount(readMuxed(x));
   const fee = x.u32();
@@ -333,7 +391,24 @@ function readTransaction(x) {
       invoke: { contract, function: fn, args }, auth,
     });
   }
-  return { source, fee, sequence, preconditions, memo, operationCount: opCount, operations, truncated: false };
+  // Transaction ext union must be present and consumed: v0 empty,
+  // v1 carries SorobanTransactionData (footprint + resources + fee).
+  const ext = x.u32();
+  let sorobanData = null;
+  if (ext === 1) sorobanData = readSorobanData(x);
+  else if (ext !== 0) throw new Error('unsupported transaction ext ' + ext);
+  return { source, fee, sequence, preconditions, memo, operationCount: opCount, operations, sorobanData, truncated: false };
+}
+
+function readSignatures(x) {
+  const count = x.vecLen();
+  const sigs = [];
+  for (let i = 0; i < count; i++) {
+    const hint = [...x.bytes(4)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const sig = x.bytes(x.u32());
+    sigs.push({ hint, bytes: sig.length });
+  }
+  return sigs;
 }
 
 export function decodeEnvelope(envelopeXdrBase64) {
@@ -348,7 +423,13 @@ export function decodeEnvelope(envelopeXdrBase64) {
   const envType = x.u32();
   if (envType === 2) {
     const tx = readTransaction(x);
-    return { envelopeType: 'tx', feeBump: null, ...tx };
+    const signatures = tx.truncated ? [] : readSignatures(x);
+    // Exact consumption: a truncated or padded envelope must never
+    // grade as verified — trailing bytes are a different transaction.
+    if (!tx.truncated && x.o !== bin.length) {
+      throw new Error('envelope has trailing bytes');
+    }
+    return { envelopeType: 'tx', feeBump: null, signatures, ...tx };
   }
   if (envType === 5) {
     const feeSource = muxedAccount(readMuxed(x));
@@ -356,7 +437,15 @@ export function decodeEnvelope(envelopeXdrBase64) {
     const innerType = x.u32();
     if (innerType !== 2) throw new Error('fee bump inner is not a v1 transaction');
     const tx = readTransaction(x);
-    return { envelopeType: 'fee_bump', feeBump: { feeSource, fee }, ...tx };
+    const innerSignatures = tx.truncated ? [] : readSignatures(x);
+    let signatures = [];
+    if (!tx.truncated) {
+      const ext = x.u32();
+      if (ext !== 0) throw new Error('unsupported fee bump ext ' + ext);
+      signatures = readSignatures(x);
+      if (x.o !== bin.length) throw new Error('envelope has trailing bytes');
+    }
+    return { envelopeType: 'fee_bump', feeBump: { feeSource, fee }, signatures, innerSignatures, ...tx };
   }
   if (envType === 0) return { envelopeType: 'tx_v0', feeBump: null, operationCount: null, operations: [], truncated: true };
   throw new Error('unsupported envelope type ' + envType);
@@ -544,6 +633,10 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     if (!balanceMatch) counter.push('balance changes do not match the transfer call');
   }
 
+  if (balanceMatch === null && knownSac && payer && payee) {
+    check('balance_match', 'Horizon balance changes match the call', 'unknown',
+      'no operation row supplied; balance legs not cross-checked');
+  }
   const hardShape = successful && single && isTransfer && payer !== payee
     && amountBase !== null && BigInt(amountBase) > 0n && authMode !== 'none'
     && balanceMatch !== false && expiryOk !== false;
@@ -558,7 +651,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   }
   let tier; let protocol;
   if (hardShape && knownSac && payerIsAccount && payeeIsAccount
-    && authMode === 'payer_signed_auth_entry'
+    && authMode === 'payer_signed_auth_entry' && balanceMatch === true
     && payerAuth._sigBound && sponsored) {
     tier = 'VERIFIED_PROTOCOL_SHAPE';
     protocol = 'x402 exact / MPP sponsored-charge shape (facilitator or server sponsored)';
@@ -590,7 +683,9 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     if (c.status === 'pass') earned += w;
     else if (c.status === 'unknown') earned += w * 0.25;
   }
-  const evidenceScore = possible ? Math.round((earned / possible) * 100) : 0;
+  let evidenceScore = possible ? Math.round((earned / possible) * 100) : 0;
+  if (balanceMatch !== true) evidenceScore = Math.min(evidenceScore, 92);
+  if (!knownSac && invoke) evidenceScore = Math.min(evidenceScore, 85);
 
   return {
     tier, evidenceScore, protocol, authMode, sponsored,

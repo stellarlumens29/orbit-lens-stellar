@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import { evaluate, validatePolicyPatch, DEFAULT_POLICY } from './policy.js';
 import { evaluateAgent } from './control.js';
+import { isValidStrKey, KNOWN_SAC_CONTRACTS } from './evidence.js';
 
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -40,8 +41,8 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   }
   const agent = String(raw.agent || '').trim();
   const payee = String(raw.payee || '').trim();
-  if (!ACCOUNT_RE.test(agent)) return { error: 'agent must be a Stellar G/C account' };
-  if (!ACCOUNT_RE.test(payee)) return { error: 'payee must be a Stellar G/C account' };
+  if (!ACCOUNT_RE.test(agent) || !isValidStrKey(agent)) return { error: 'agent must be a checksum-valid Stellar G/C account' };
+  if (!ACCOUNT_RE.test(payee) || !isValidStrKey(payee)) return { error: 'payee must be a checksum-valid Stellar G/C account' };
   if (agent === payee) return { error: 'agent and payee must differ (self-payment)' };
   const amount = Number(raw.amountUsdc);
   if (raw.amountUsdc === null || typeof raw.amountUsdc === 'boolean'
@@ -59,6 +60,18 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   if (!resource || resource.length > 512 || /[\s\u0000-\u001f]/.test(resource)) {
     return { error: 'resource must be a non-empty string <=512 chars, no whitespace/control' };
   }
+  // Resource must belong to the bound host: an absolute path, or a URL
+  // whose host equals `host`. A foreign URL attested against an
+  // allowlisted host is exactly the drift this binding exists to catch.
+  if (!resource.startsWith('/')) {
+    let u = null;
+    try { u = new URL(resource); } catch { /* not a URL */ }
+    if (!u || u.hostname.toLowerCase() !== host) {
+      return { error: 'resource must be an absolute path or a URL on the bound host' };
+    }
+  }
+  const method = String(raw.method || 'GET').trim().toUpperCase();
+  if (!/^[A-Z]{3,10}$/.test(method)) return { error: 'method must be an HTTP method' };
   const nonce = String(raw.nonce || '').trim();
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce)) {
     return { error: 'nonce must be 8..128 chars [A-Za-z0-9_-]' };
@@ -84,7 +97,9 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
     intent: {
       version: INTENT_VERSION, agent, payee,
       amountUsdc: +amount.toFixed(7), asset: 'USDC', network: 'stellar:pubnet',
-      host, resource, category, nonce, evidenceScore, issuedAt, expiresAt,
+      assetContract: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+      issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+      host, resource, method, category, nonce, evidenceScore, issuedAt, expiresAt,
     },
   };
 }
@@ -154,12 +169,18 @@ export function counterfactual(intent, { policy = DEFAULT_POLICY, spentToday = 0
   // explicitly instead of leaving the operator to binary-search caps.
   const cur = rows[0];
   let flip = null;
-  if (cur.decision === 'DENY' && cur.reasons.includes('per-call cap exceeded')) {
-    flip = `raise perCallCapUsdc to at least ${intent.amountUsdc} (and dailyCapUsdc to at least ${+(spentToday + intent.amountUsdc).toFixed(7)})`;
-  } else if (cur.decision === 'DENY' && cur.reasons.includes('host not allowlisted')) {
-    flip = `allowlist host ${intent.host} after verifying the seller`;
-  } else if (cur.decision === 'DENY' && cur.reasons.includes('daily cap exceeded')) {
-    flip = `raise dailyCapUsdc to at least ${+(spentToday + intent.amountUsdc).toFixed(7)} or wait for the daily window`;
+  if (cur.decision === 'DENY') {
+    // Name EVERY blocking reason with its minimal change — claiming a
+    // single flip when four reasons block is a false counterfactual.
+    const parts = [];
+    for (const r of cur.reasons) {
+      if (r === 'per-call cap exceeded') parts.push(`raise perCallCapUsdc to at least ${intent.amountUsdc}`);
+      else if (r === 'daily cap exceeded') parts.push(`raise dailyCapUsdc to at least ${+(spentToday + intent.amountUsdc).toFixed(7)} or wait for the daily window`);
+      else if (r === 'host not allowlisted') parts.push(`allowlist host ${intent.host} after verifying the seller`);
+      else if (r === 'category blocked') parts.push(`unblock category ${intent.category} (operator decision)`);
+      else parts.push(`resolve: ${r}`);
+    }
+    flip = 'all blocking reasons must change: ' + parts.join('; ');
   } else if (cur.decision === 'NEEDS_APPROVAL') {
     flip = 'human approval, or raise approvalAboveUsdc (not recommended silently)';
   } else if (cur.decision === 'ALLOW') {
@@ -203,8 +224,8 @@ export function attestIntent(raw, opts = {}) {
 // extra/missing keys was never attested by normalizeIntent, whatever
 // id it carries.
 const INTENT_KEYS = ['version', 'agent', 'payee', 'amountUsdc', 'asset',
-  'network', 'host', 'resource', 'category', 'nonce', 'evidenceScore',
-  'issuedAt', 'expiresAt'];
+  'network', 'assetContract', 'issuer', 'host', 'resource', 'method',
+  'category', 'nonce', 'evidenceScore', 'issuedAt', 'expiresAt'];
 
 // Re-validate every field of a presented intent to the same shapes
 // normalizeIntent enforces (strict types, no coercion: the attested
@@ -223,11 +244,11 @@ function intentShapeError(intent) {
     return 'intent must carry exactly the attested field set';
   }
   if (intent.version !== INTENT_VERSION) return 'unknown intent version';
-  if (typeof intent.agent !== 'string' || !ACCOUNT_RE.test(intent.agent)) {
-    return 'agent must be a Stellar G/C account';
+  if (typeof intent.agent !== 'string' || !isValidStrKey(intent.agent)) {
+    return 'agent must be a checksum-valid Stellar G/C account';
   }
-  if (typeof intent.payee !== 'string' || !ACCOUNT_RE.test(intent.payee)) {
-    return 'payee must be a Stellar G/C account';
+  if (typeof intent.payee !== 'string' || !isValidStrKey(intent.payee)) {
+    return 'payee must be a checksum-valid Stellar G/C account';
   }
   if (intent.agent === intent.payee) return 'agent and payee must differ (self-payment)';
   const amount = intent.amountUsdc;
@@ -240,6 +261,13 @@ function intentShapeError(intent) {
   }
   if (intent.asset !== 'USDC') return 'asset must be USDC';
   if (intent.network !== 'stellar:pubnet') return 'network must be stellar:pubnet';
+  if (intent.assetContract !== 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
+    || intent.issuer !== 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN') {
+    return 'assetContract/issuer must be Circle USDC on pubnet (impostor USDC rejected)';
+  }
+  if (typeof intent.method !== 'string' || !/^[A-Z]{3,10}$/.test(intent.method)) {
+    return 'method must be an HTTP method';
+  }
   if (typeof intent.host !== 'string' || intent.host !== intent.host.toLowerCase()
     || !HOST_RE.test(intent.host)) {
     return 'host must be a valid lowercase hostname';

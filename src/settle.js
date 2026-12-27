@@ -3,7 +3,8 @@
 // No secret ever leaves this machine; only the tx hash is published.
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createPrivateKey, createPublicKey } from 'node:crypto';
+import { strKeyEncode, isValidStrKey } from './evidence.js';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -18,6 +19,25 @@ const validParty = (party, needSecret) => Boolean(party)
   && PUB_RE.test(party.publicKey || '')
   && (!needSecret || SECRET_RE.test(party.secret || ''));
 
+// Derive the G address from an S secret (ed25519 seed) so a tampered
+// key file cannot pair one account's publicKey with another's secret.
+export function derivePublicKey(secret) {
+  if (!isValidStrKey(secret, [144])) return null; // S version byte 144
+  const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0; let value = 0; const bytes = [];
+  for (const ch of secret) {
+    value = (value << 5) | B32.indexOf(ch); bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  const seed = Buffer.from(bytes.slice(1, 33));
+  const pkcs8 = Buffer.concat([
+    Buffer.from('302e020100300506032b657004220420', 'hex'), seed]);
+  const pub = createPublicKey(createPrivateKey(
+    { key: pkcs8, format: 'der', type: 'pkcs8' }));
+  const spki = pub.export({ format: 'der', type: 'spki' });
+  return strKeyEncode(48, spki.subarray(spki.length - 32));
+}
+
 export function loadKeys() {
   try {
     if (!fs.existsSync(KEY_FILE)) return null;
@@ -26,7 +46,14 @@ export function loadKeys() {
     // arbitrary payTo or make the facilitator look ready without a
     // usable secret.
     if (!validParty(keys.agent, true) || !validParty(keys.merchant, false)) return null;
-    if (keys.facilitator && !validParty(keys.facilitator, true)) delete keys.facilitator;
+    if (derivePublicKey(keys.agent.secret) !== keys.agent.publicKey) return null;
+    if (keys.facilitator && (!validParty(keys.facilitator, true)
+      || derivePublicKey(keys.facilitator.secret) !== keys.facilitator.publicKey)) {
+      delete keys.facilitator;
+    }
+    const pubs = [keys.agent.publicKey, keys.merchant.publicKey,
+      keys.facilitator?.publicKey].filter(Boolean);
+    if (new Set(pubs).size !== pubs.length) return null;
     return keys;
   } catch { return null; }
 }

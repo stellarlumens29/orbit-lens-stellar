@@ -60,7 +60,7 @@ has to reverse-engineer which claims are enforced and which are not.
    data cannot prove intent; golden-fixture F1 is same-author
    synthetic evidence with Wilson intervals, not field accuracy.
 5. **Local upgrade surfaces** (`/api/intent`, `/api/pricing`,
-   `/api/mcp`, `/api/security`, SDK/MCP manifest) are code-complete
+   `/api/mcp`, `/api/security`, SDK/stdio MCP server) are code-complete
    and tested locally but **not pushed/deployed** until the owner
    approves; the live site/endpoint do not serve them yet.
 

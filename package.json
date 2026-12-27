@@ -1,8 +1,18 @@
 {
   "name": "orbit-lens",
   "private": true,
-  "exports": { ".": "./src/client.js", "./intent": "./src/intent.js", "./policy": "./src/policy.js" },
-  "files": ["src", "docs/INTEGRATION.md", "README.md", "LICENSE"],
+  "exports": {
+    ".": "./src/client.js",
+    "./intent": "./src/intent.js",
+    "./policy": "./src/policy.js",
+    "./mcp": "./src/mcp-server.mjs"
+  },
+  "files": [
+    "src",
+    "docs/INTEGRATION.md",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node server.mjs",
     "test": "node test/run.mjs && node test/client-worker-hardening.mjs",

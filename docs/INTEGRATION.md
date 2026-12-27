@@ -56,13 +56,14 @@ curl -X POST localhost:4177/api/intent -H 'content-type: application/json' -d '{
 #    policy replay + audit-chain link. Replay of the nonce -> 409.
 curl 'localhost:4177/api/pricing?callsPerDay=1000&expectedMonthlyLossUsdc=100'
 curl localhost:4177/api/mcp        # MCP tool manifest, read/decision only
+ORBIT_GUARD_URL=http://127.0.0.1:4177 node src/mcp-server.mjs  # stdio MCP server, JSON-RPC tools/list + tools/call
 curl localhost:4177/api/security   # declared key separation + audit head
 ```
 
 JS client: `src/client.js` (`OrbitLensClient`, fetch-injectable, never
 holds user keys or signs). Install as a git dependency
 (`npm i github:stellarlumens29/orbit-lens-stellar`) or clone-and-import;
-the npm package is not published and there is no hosted MCP server
+the npm package is not published and there is no hosted MCP endpoint (stdio server runs locally)
 (the manifest is for your framework to register). Honest scope:
 operator surfaces are self-hosted, worker discovery awaits redeploy;
 external users claimed: none yet.

@@ -71,8 +71,24 @@ def main():
     acct = accounts[0]["id"]
     print("account", acct)
 
-    # Deploy script first (secrets API needs the script to exist)
-    script = (ROOT / "worker/dist/index.js").read_bytes()
+    # Refuse a stale bundle: worker/dist is gitignored and a bundle
+    # built before a security fix would silently redeploy the old
+    # code to mainnet. Rebuild from worker/src first (see
+    # worker/README.md), then deploy.
+    dist = ROOT / "worker/dist/index.js"
+    srcs = list((ROOT / "worker/src").glob("*.js"))
+    if not dist.exists():
+        raise SystemExit("worker/dist/index.js missing: build the worker bundle first")
+    newest_src = max(p.stat().st_mtime for p in srcs)
+    if dist.stat().st_mtime < newest_src:
+        raise SystemExit(
+            "worker/dist/index.js is older than worker/src: rebuild the "
+            "bundle before deploying (stale-bundle guard)")
+    bundle = dist.read_bytes()
+    for marker in (b"canonicalTransaction", b"/.well-known/x402", b"OrbitGuard"):
+        if marker not in bundle:
+            raise SystemExit(f"worker bundle missing {marker!r}: rebuild before deploying")
+    script = bundle
     # ORBIT_GUARD Durable Object (sqlite-backed, free-tier eligible)
     # serialises replay/cap/rate claims atomically and is REQUIRED by
     # the worker (no KV fallback: get-check-put races under

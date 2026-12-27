@@ -158,7 +158,7 @@ export class OrbitLensClient {
     }
     let res;
     try {
-      res = await this.fetchFn(url, { ...init, headers, signal: merged });
+      res = await this.fetchFn(url, { ...init, headers, signal: merged, redirect: 'error' });
     } catch (e) {
       if (signal?.aborted) {
         throw classified('orbit_aborted', 'request aborted by caller signal');
@@ -277,6 +277,6 @@ export function mcpManifest() {
     name: 'orbit-lens', version: '1.0.0',
     description: 'Evidence-and-policy layer for agent payments on Stellar. Decision/read tools only; no signing, no custody.',
     tools: MCP_TOOLS,
-    honestScope: 'manifest + client in public repo (git dependency or clone-and-import; npm package not published, no hosted MCP server); external users claimed: none yet',
+    honestScope: 'stdio MCP server (src/mcp-server.mjs) + client in public repo (git dependency or clone-and-import; npm package not published, no hosted MCP endpoint); external users claimed: none yet',
   };
 }

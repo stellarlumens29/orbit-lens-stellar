@@ -463,7 +463,7 @@ export function createIndexer({
     const payload = JSON.stringify({ ...data, version: INDEX_VERSION });
     let fd;
     try {
-      fd = fs.openSync(tmp, 'w', 0o600);
+      fd = fs.openSync(tmp, 'wx', 0o600);
       fs.writeSync(fd, payload);
       fs.fsyncSync(fd);
       fs.closeSync(fd); fd = undefined;

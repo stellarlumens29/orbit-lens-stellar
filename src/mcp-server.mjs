@@ -1,0 +1,70 @@
+// Orbit Lens MCP server: zero-dependency JSON-RPC 2.0 over stdio.
+// Decision/read tools only — no tool here signs, spends, or holds
+// keys; payment signing stays in the agent's own wallet. Run:
+//   ORBIT_GUARD_URL=http://127.0.0.1:4177 node src/mcp-server.mjs
+// Optional: ORBIT_BASE_URL (paid endpoint), ORBIT_OPERATOR_TOKEN.
+import { createInterface } from 'node:readline';
+import { OrbitLensClient, MCP_TOOLS } from './client.js';
+
+export function createMcpHandler(client) {
+  const callTool = async (name, args = {}) => {
+    switch (name) {
+      case 'orbit_discovery': return (await client.discovery()).body;
+      case 'orbit_payment_terms': {
+        const t = await client.paymentTerms(args.resource);
+        return { status: t.status, paymentRequired: t.paymentRequired, terms: t.terms };
+      }
+      case 'orbit_evaluate_spend': return (await client.evaluateSpend(args)).body;
+      case 'orbit_attest_intent': return (await client.attestIntent(args.intent || {})).body;
+      case 'orbit_pricing': return (await client.pricing(args)).body;
+      default: throw Object.assign(new Error('unknown tool: ' + name), { code: -32602 });
+    }
+  };
+  return async function handle(msg) {
+    if (!msg || typeof msg !== 'object') return null;
+    const { id, method, params } = msg;
+    const reply = (result) => ({ jsonrpc: '2.0', id, result });
+    const fail = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+    try {
+      if (method === 'initialize') {
+        return reply({
+          protocolVersion: params?.protocolVersion || '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'orbit-lens', version: '1.0.0' },
+        });
+      }
+      if (method === 'notifications/initialized') return null;
+      if (method === 'ping') return reply({});
+      if (method === 'tools/list') return reply({ tools: MCP_TOOLS });
+      if (method === 'tools/call') {
+        const out = await callTool(params?.name, params?.arguments || {});
+        return reply({
+          content: [{ type: 'text', text: JSON.stringify(out) }],
+          structuredContent: out,
+          isError: false,
+        });
+      }
+      return fail(-32601, 'method not found: ' + String(method));
+    } catch (e) {
+      return fail(e.code || -32603, String(e.message || e).slice(0, 300));
+    }
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const client = new OrbitLensClient({
+    baseUrl: process.env.ORBIT_BASE_URL
+      || 'https://orbit-lens-paid.shocking-axolotl.workers.dev',
+    guardUrl: process.env.ORBIT_GUARD_URL || undefined,
+    token: process.env.ORBIT_OPERATOR_TOKEN || undefined,
+  });
+  const handle = createMcpHandler(client);
+  const rl = createInterface({ input: process.stdin });
+  rl.on('line', async (line) => {
+    if (!line.trim()) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    const out = await handle(msg);
+    if (out) process.stdout.write(JSON.stringify(out) + '\n');
+  });
+}

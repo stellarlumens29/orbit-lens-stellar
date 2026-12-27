@@ -160,7 +160,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     try {
       verified = await ctx.scheme.verify(payload, requirements);
     } catch (e) {
-      return { ok: false, error: 'facilitator verify failed: ' + String(e.message || e).slice(0, 160) };
+      return { ok: false, error: 'facilitator verify failed' };
     }
     if (!verified?.isValid) {
       return { ok: false, error: 'facilitator verify failed: ' + (verified?.invalidReason || 'invalid payment') };
@@ -172,7 +172,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     try {
       markReplay(fingerprint);
     } catch (e) {
-      return { ok: false, error: 'replay guard persistence failed, refusing to settle: ' + String(e.message || e).slice(0, 120) };
+      return { ok: false, error: 'replay guard persistence failed, refusing to settle' };
     }
     let settled;
     try {
@@ -180,7 +180,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     } catch (e) {
       // Payload already burned above: a settle that threw may still
       // have landed, so it must never become reusable.
-      return { ok: false, error: 'facilitator settle failed: ' + String(e.message || e).slice(0, 160) };
+      return { ok: false, error: 'facilitator settle failed' };
     }
     if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
       return { ok: false, error: 'facilitator settle failed: ' + (settled?.errorReason || 'no transaction hash returned') };

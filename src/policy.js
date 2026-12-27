@@ -62,6 +62,7 @@ export function validatePolicyPatch(current, patch) {
 }
 
 export function evaluate(policy, spentToday, req) {
+  if (typeof req?.amountUsdc !== 'number') return { decision: 'DENY', reasons: ['invalid amount'] };
   const reasons = [];
   // Fail closed on a malformed policy/spent figure: NaN caps compare
   // false against every amount, which would otherwise ALLOW anything.

@@ -31,7 +31,7 @@ console.log('guard:', (await client.evaluateSpend({
 // 4. Bind the exact intent you are about to pay; any field drift after
 //    attestation fails verifyIntentBinding before settlement.
 console.log('intent:', (await client.attestIntent({
-  agent: 'G' + 'A'.repeat(55), payee: 'G' + 'B'.repeat(55),
+  agent: 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6', payee: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
   amountUsdc: 0.05, host: 'api.weather.example',
   resource: '/api/paid/weather', nonce: 'example-' + Date.now(),
   evidenceScore: 92,
