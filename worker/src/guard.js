@@ -80,15 +80,28 @@ export function guardRelease(state, fp) {
   return { ok: true };
 }
 
-// Returns { ok:true } or { ok:false, reason:'replay' } when another
-// request already burned this fingerprint (caller must not settle).
-export function guardCommit(state, fp, day, now = Date.now()) {
+// Returns { ok:true } or { ok:false, reason:'replay'|'cap' }.
+// A reserved fingerprint already holds its cap slot, so committing it
+// converts reservation -> settle without a second cap check. A MISSING
+// reservation (expired during a slow verify, or commit called without
+// reserve) must re-check the cap: settles + live reservations for the
+// day must be under cap, otherwise repeated unreserved commits would
+// walk straight past the daily cap (PoC: cap=1, 3 commits, 3 settles).
+export function guardCommit(state, fp, day, cap, now = Date.now()) {
+  prune(state, now);
   const e = state.replay[fp];
   if (e?.status === 'burned') return { ok: false, reason: 'replay' };
-  // Reserved (normal path) or missing (reservation expired during a slow
-  // verify): burn now, before settle, and count the cap slot.
-  state.replay[fp] = { status: 'burned', at: now, day };
-  state.settles[day] = (Number(state.settles[day]) || 0) + 1;
+  if (e?.status !== 'reserved') {
+    if (!Number.isFinite(cap) || cap < 1) return { ok: false, reason: 'cap' };
+    const used = (Number(state.settles[day]) || 0) + reservedOn(state, day);
+    if (used >= cap) return { ok: false, reason: 'cap' };
+  }
+  // Burn now, before settle, and count the cap slot on the day the
+  // reservation was made (a verify crossing UTC midnight still counts
+  // against the day whose slot it held).
+  const countDay = e?.status === 'reserved' && e.day ? e.day : day;
+  state.replay[fp] = { status: 'burned', at: now, day: countDay };
+  state.settles[countDay] = (Number(state.settles[countDay]) || 0) + 1;
   return { ok: true };
 }
 

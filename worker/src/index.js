@@ -3,22 +3,22 @@
 // USDC terms. GET with a valid PAYMENT-SIGNATURE -> facilitator verify +
 // settle on pubnet (facilitator sponsors fees, capped per day), then 200
 // with the paid payload. Forged and replayed payloads are rejected;
-// replay fingerprints persist in KV, burned BEFORE settle so a crash can
+// replay fingerprints persist in the guard DO, burned BEFORE settle so a crash can
 // never make a landed payment reusable.
 //
 // Secrets: FACILITATOR_SECRET lives only in the Cloudflare secret store.
 // The facilitator account holds a small XLM balance by design; the daily
 // settle cap bounds fee exposure to a few hundredths of an XLM per day.
 //
-// Replay/cap/rate guard: KV get-check-put is NOT atomic, so when the
-// ORBIT_GUARD Durable Object binding is present (see
+// Replay/cap/rate guard: KV get-check-put is NOT atomic, so the
+// ORBIT_GUARD Durable Object binding is REQUIRED (see
 // scripts/deploy-paid-worker.py metadata: durable_object_namespace +
-// sqlite migration), every claim is serialised through one DO instance
-// and is atomic (worker/src/guard.js). Without the binding the worker
-// falls back to KV best-effort checks — concurrent duplicates could
-// both pass the pre-check, with the on-chain Soroban auth nonce as the
-// backstop that still prevents a second settlement. KV failures
-// (quota/outage) fail closed as 503, never an unhandled 500.
+// sqlite migration). Every claim is serialised through one DO instance
+// and is atomic (worker/src/guard.js). Without the binding the paid
+// path fails closed as 503 — it never silently downgrades a money
+// endpoint to racy KV checks. The on-chain Soroban auth nonce remains
+// the backstop against a second settlement. Guard storage failures
+// fail closed as 503, never an unhandled 500.
 import { createEd25519Signer } from '@x402/stellar';
 import { ExactStellarScheme } from '@x402/stellar/exact/facilitator';
 import {
@@ -129,7 +129,7 @@ export class OrbitGuard {
       if (body.op === 'rate') out = guardRate(this.data, String(body.ip || 'unknown'), IP_RATE_PER_MIN, now);
       else if (body.op === 'reserve') out = guardReserve(this.data, body.fp, body.day, DAILY_SETTLE_CAP, now);
       else if (body.op === 'release') out = guardRelease(this.data, body.fp);
-      else if (body.op === 'commit') out = guardCommit(this.data, body.fp, body.day, now);
+      else if (body.op === 'commit') out = guardCommit(this.data, body.fp, body.day, DAILY_SETTLE_CAP, now);
       else out = { ok: false, reason: 'unknown op' };
       await this.storage.put('guard', this.data);
       return out;
@@ -167,15 +167,12 @@ function getScheme(env) {
 // Returns true when limited. Throws on guard/KV failure so the caller
 // fails closed with 503 instead of crashing or waving traffic through.
 async function rateLimited(env, ip) {
-  if (env.ORBIT_GUARD) {
-    const r = await guardCall(env, { op: 'rate', ip });
-    return Boolean(r.limited);
-  }
-  if (!env.ORBIT_KV) return false;
-  const key = `rl:${ip}:${Math.floor(Date.now() / 60000)}`;
-  const n = Number(await env.ORBIT_KV.get(key) || 0) + 1;
-  await env.ORBIT_KV.put(key, String(n), { expirationTtl: 120 });
-  return n > IP_RATE_PER_MIN;
+  // DO required: no KV fallback (see header). Missing binding throws,
+  // caller fails closed 503 — including for the unpaid 402 path, so a
+  // misconfigured deploy never advertises terms it cannot guard.
+  if (!env.ORBIT_GUARD) throw new Error('ORBIT_GUARD binding required');
+  const r = await guardCall(env, { op: 'rate', ip });
+  return Boolean(r.limited);
 }
 
 export default {
@@ -230,38 +227,24 @@ export default {
         && a.extra.areFeesSponsored !== requirements.extra.areFeesSponsored)) {
       return json(400, { error: 'payment terms do not match issued requirements' });
     }
-    if (!env.FACILITATOR_SECRET || (!env.ORBIT_GUARD && !env.ORBIT_KV)) {
+    if (!env.FACILITATOR_SECRET || !env.ORBIT_GUARD) {
       return json(503, { error: 'facilitator not configured' });
     }
 
-    // Atomic claim (DO) or best-effort pre-check (KV fallback): replay
-    // fingerprint + one daily-cap slot, reserved before verify so two
-    // concurrent copies of the same signed payment cannot both settle.
+    // Atomic claim via the required DO: replay fingerprint + one
+    // daily-cap slot, reserved before verify so two concurrent copies
+    // of the same signed payment cannot both settle.
     const day = new Date().toISOString().slice(0, 10);
-    const capKey = `settles:${day}`;
     const fp = await fingerprint(payload);
-    let settledToday = 0;
     const release = async () => {
-      if (env.ORBIT_GUARD) {
-        try { await guardCall(env, { op: 'release', fp }); } catch { /* reservation expires */ }
-      }
+      try { await guardCall(env, { op: 'release', fp }); } catch { /* reservation expires */ }
     };
     try {
-      if (env.ORBIT_GUARD) {
-        const claim = await guardCall(env, { op: 'reserve', fp, day });
-        if (!claim.ok && claim.reason === 'replay') {
-          return json(409, { error: 'payment payload already used (replay)' });
-        }
-        if (!claim.ok) return json(503, { error: 'daily settle cap reached, try tomorrow' });
-      } else {
-        settledToday = Number(await env.ORBIT_KV.get(capKey) || 0);
-        if (settledToday >= DAILY_SETTLE_CAP) {
-          return json(503, { error: 'daily settle cap reached, try tomorrow' });
-        }
-        if (await env.ORBIT_KV.get(`replay:${fp}`)) {
-          return json(409, { error: 'payment payload already used (replay)' });
-        }
+      const claim = await guardCall(env, { op: 'reserve', fp, day });
+      if (!claim.ok && claim.reason === 'replay') {
+        return json(409, { error: 'payment payload already used (replay)' });
       }
+      if (!claim.ok) return json(503, { error: 'daily settle cap reached, try tomorrow' });
     } catch {
       return json(503, { error: 'guard storage unavailable, retry later' });
     }
@@ -289,14 +272,12 @@ export default {
     // reusable even if this request dies mid-settle. If the burn cannot
     // be persisted, fail closed and do not settle at all.
     try {
-      if (env.ORBIT_GUARD) {
-        const committed = await guardCall(env, { op: 'commit', fp, day });
-        if (!committed.ok) {
-          return json(409, { error: 'payment payload already used (replay)' });
-        }
-      } else {
-        await env.ORBIT_KV.put(`replay:${fp}`, String(Date.now()), { expirationTtl: 86400 * 30 });
-        await env.ORBIT_KV.put(capKey, String(settledToday + 1), { expirationTtl: 86400 * 2 });
+      const committed = await guardCall(env, { op: 'commit', fp, day });
+      if (!committed.ok && committed.reason === 'cap') {
+        return json(503, { error: 'daily settle cap reached, try tomorrow' });
+      }
+      if (!committed.ok) {
+        return json(409, { error: 'payment payload already used (replay)' });
       }
     } catch {
       return json(503, { error: 'guard storage unavailable, refusing to settle' });

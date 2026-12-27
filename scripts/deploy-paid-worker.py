@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deploy Orbit Lens public paid endpoint Worker via custom.cloudflare.
 
-Creates/reuses KV namespace ORBIT_KV, PUTs FACILITATOR_SECRET into the
+PUTs FACILITATOR_SECRET into the
 Cloudflare secret store (value read from .keys/testnet.json at runtime,
 never printed), deploys worker/dist/index.js with nodejs_compat, enables
 the workers.dev subdomain and prints the public URL.
@@ -71,25 +71,18 @@ def main():
     acct = accounts[0]["id"]
     print("account", acct)
 
-    # KV namespace (reuse by title)
-    ns = call("GET", f"/accounts/{acct}/storage/kv/namespaces?per_page=100")["result"]
-    kv = next((n for n in ns if n["title"] == "ORBIT_KV"), None)
-    if not kv:
-        kv = call("POST", f"/accounts/{acct}/storage/kv/namespaces", {"title": "ORBIT_KV"})["result"]
-    print("kv", kv["id"])
-
     # Deploy script first (secrets API needs the script to exist)
     script = (ROOT / "worker/dist/index.js").read_bytes()
     # ORBIT_GUARD Durable Object (sqlite-backed, free-tier eligible)
-    # serialises replay/cap/rate claims atomically; KV alone is
-    # get-check-put and races under concurrency. The migration tag is
-    # applied once; re-deploys with the same tag are a no-op.
+    # serialises replay/cap/rate claims atomically and is REQUIRED by
+    # the worker (no KV fallback: get-check-put races under
+    # concurrency, so a missing DO binding fails closed 503). The
+    # migration tag is applied once; re-deploys are a no-op.
     metadata = {
         "main_module": "index.js",
         "compatibility_date": "2026-11-15",
         "compatibility_flags": ["nodejs_compat"],
         "bindings": [
-            {"type": "kv_namespace", "name": "ORBIT_KV", "namespace_id": kv["id"]},
             {"type": "durable_object_namespace", "name": "ORBIT_GUARD",
              "class_name": "OrbitGuard"},
         ],

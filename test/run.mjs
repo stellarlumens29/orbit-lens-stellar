@@ -510,6 +510,13 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
       { headers: { authorization: 'Bearer ' + token } })).status, 200);
     assert.equal((await fetch(s.base + '/api/control',
       { headers: { 'x-orbit-token': token } })).status, 200);
+    // Alerts preview (last ledger rec), SDK snippet (agent caps/wallet)
+    // and backtest (agent policy) are operator reads too: no token, no data
+    for (const route of ['/api/alerts/preview', '/api/sdk', '/api/backtest']) {
+      assert.equal((await fetch(s.base + route)).status, 401, route);
+      assert.equal((await fetch(s.base + route,
+        { headers: { authorization: 'Bearer ' + token } })).status, 200, route);
+    }
     assert.equal((await fetch(s.base + '/api/proof')).status, 200);
     // Account/horizon network param validated, never silently testnet
     assert.equal((await fetch(s.base + '/api/account?id=' + 'G' + 'A'.repeat(55)
@@ -975,6 +982,25 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.equal(waiterRan, false); // timed-out job must never sign/run
   assert.equal(await q.enqueue(async () => 'after'), 'after'); // not poisoned
 
+  // Queue mutex: a waiter timing out must NOT let the next job start
+  // while the first still runs (audit PoC maxActive=2 -> tx_bad_seq)
+  const mq = createSerialQueue({ maxPending: 8, waitTimeoutMs: 80 });
+  let active = 0; let maxActive = 0;
+  const tracked = (ms, v) => async () => {
+    active += 1; maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, ms));
+    active -= 1; return v;
+  };
+  const mFirst = mq.enqueue(tracked(160, 'first'));
+  const mWaiter = mq.enqueue(tracked(1, 'waiter')); // times out waiting
+  await assert.rejects(mWaiter, (e) => e.code === 'queue_timeout');
+  // Enqueued after the waiter timed out, while first still runs: with
+  // the old chain this started immediately, in parallel with first.
+  const mThird = mq.enqueue(tracked(1, 'third'));
+  assert.equal(await mFirst, 'first');
+  assert.equal(await mThird, 'third');
+  assert.equal(maxActive, 1); // never two jobs at once
+
   // Facilitator: queue overflow is a classified ok:false, not a throw
   const fullQ = createSerialQueue({ maxPending: 1, waitTimeoutMs: 60000 });
   let releaseQ; const qGate = new Promise((r) => { releaseQ = r; });
@@ -1034,12 +1060,27 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     { ok: false, reason: 'cap' }); // reservation counts against cap
   guardRelease(g, 'fp1'); // verify failed: retry allowed, cap freed
   assert.deepEqual(guardReserve(g, 'fp1', day, 1, now), { ok: true });
-  assert.deepEqual(guardCommit(g, 'fp1', day, now), { ok: true });
+  assert.deepEqual(guardCommit(g, 'fp1', day, 1, now), { ok: true });
   guardRelease(g, 'fp1'); // burned: release is a no-op
   assert.deepEqual(guardReserve(g, 'fp1', day, 5, now),
     { ok: false, reason: 'replay' });
-  assert.deepEqual(guardCommit(g, 'fp1', day, now),
+  assert.deepEqual(guardCommit(g, 'fp1', day, 5, now),
     { ok: false, reason: 'replay' });
+  // Commit without a reservation re-checks the cap: unreserved commits
+  // cannot walk past it (cap=1, three direct commits, one settle)
+  const g2 = emptyGuardState();
+  assert.deepEqual(guardCommit(g2, 'a', day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g2, 'b', day, 1, now),
+    { ok: false, reason: 'cap' });
+  assert.deepEqual(guardCommit(g2, 'c', day, 1, now),
+    { ok: false, reason: 'cap' });
+  assert.equal(g2.settles[day], 1);
+  // A live reservation also counts against an unreserved commit
+  const g3 = emptyGuardState();
+  assert.deepEqual(guardReserve(g3, 'held', day, 1, now), { ok: true });
+  assert.deepEqual(guardCommit(g3, 'other', day, 1, now),
+    { ok: false, reason: 'cap' });
+  assert.deepEqual(guardCommit(g3, 'held', day, 1, now), { ok: true });
 
   // Worker DO wrapper: concurrent duplicate claims serialise to one win;
   // KV quota failure is a classified 503, never a crash
@@ -1054,11 +1095,15 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   const claims = await Promise.all([reserveReq(), reserveReq(), reserveReq()]);
   assert.equal(claims.filter((c) => c.ok).length, 1);
   assert.equal(claims.filter((c) => c.reason === 'replay').length, 2);
-  const kvDown = await paidWorker.fetch(
+  // DO binding is required: KV-only (or no guard) fails closed 503,
+  // never a silent downgrade to racy KV checks on a money endpoint
+  const kvOnly = await paidWorker.fetch(
     new Request('https://x.example/api/paid/orbit-snapshot'),
-    { ORBIT_KV: { get: async () => { throw new Error('quota'); },
-      put: async () => {} } });
-  assert.equal(kvDown.status, 503);
+    { ORBIT_KV: { get: async () => null, put: async () => {} } });
+  assert.equal(kvOnly.status, 503);
+  const noGuard = await paidWorker.fetch(
+    new Request('https://x.example/api/paid/orbit-snapshot'), {});
+  assert.equal(noGuard.status, 503);
 
   // README: judge path first, mainnet before testnet, 64-char ALLOW hash
   const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
@@ -1075,6 +1120,20 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.ok(!appJs3.includes('Settled tx (mainnet)'));
   assert.match(appJs3, /txNetwork\(rec\)/);
   assert.match(appJs3, /api\/account\?network=mainnet/);
+}
+
+// Persist fail-closed: a mutation that cannot be persisted is a
+// classified 503, never a silent success a restart would resurrect
+{
+  const blocker = path.join(tmpDir, 'blocker-file');
+  fs.writeFileSync(blocker, 'not a directory');
+  const s = await startServer({
+    ORBIT_STATE_FILE: path.join(blocker, 'state.json') });
+  try {
+    const r = await post(s.base, '/api/policy', {});
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).code, 'persist_failed');
+  } finally { await stopServer(s.child); }
 }
 
 fs.rmSync(tmpDir, { recursive: true, force: true });

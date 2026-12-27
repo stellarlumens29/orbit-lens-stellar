@@ -38,40 +38,58 @@ export class QueueTimeoutError extends Error {
 export function createSerialQueue({ maxPending = 32, waitTimeoutMs = 60000 } = {}) {
   if (!Number.isInteger(maxPending) || maxPending < 1) throw new Error('maxPending must be a positive integer');
   if (!Number.isFinite(waitTimeoutMs) || waitTimeoutMs <= 0) throw new Error('waitTimeoutMs must be positive');
-  let chain = Promise.resolve();
+  // `tail` is the EXECUTION chain: it advances only when a job's slot
+  // actually runs (or is skipped at its turn after a wait timeout).
+  // It must never advance on a waiter's timeout rejection — that was
+  // the mutex break: job2 timing out while job1 still ran let job3
+  // start concurrently with job1 (maxActive=2, tx_bad_seq race).
+  let tail = Promise.resolve();
   let pending = 0;
   return {
     enqueue(fn) {
       if (pending >= maxPending) return Promise.reject(new QueueFullError(maxPending));
       pending += 1;
       let started = false;
+      let timedOut = false;
       let timer = null;
-      const run = new Promise((resolve, reject) => {
-        if (Number.isFinite(waitTimeoutMs)) {
-          timer = setTimeout(() => {
-            if (!started) reject(new QueueTimeoutError(waitTimeoutMs));
-          }, waitTimeoutMs);
-          // Not unref'd: a pending waiter must keep the process alive
-          // until it starts or times out, or the promise never settles.
+      let settleCaller;
+      const run = new Promise((resolve, reject) => { settleCaller = { resolve, reject }; });
+      // A wait-timeout can reject before the caller attaches a handler;
+      // this noop branch keeps that from crashing the process as an
+      // unhandled rejection. Callers still see the rejection on `run`.
+      run.catch(() => {});
+      if (Number.isFinite(waitTimeoutMs)) {
+        timer = setTimeout(() => {
+          if (!started) {
+            timedOut = true;
+            settleCaller.reject(new QueueTimeoutError(waitTimeoutMs));
+          }
+        }, waitTimeoutMs);
+        // Not unref'd: a pending waiter must keep the process alive
+        // until it starts or times out, or the promise never settles.
+      }
+      const slot = tail.then(async () => {
+        // Timed out while waiting: never run the job (it must not sign
+        // after the caller was told it was rejected). The slot is
+        // consumed in order, so jobs behind it still wait for every
+        // earlier job — serialisation is never broken by a timeout.
+        // Pending counts internal slots (including timed-out waiters
+        // not yet reached), so overflow accounting cannot be gamed by
+        // timeouts freeing capacity while slots still queue internally;
+        // it drops when the slot is consumed, before the caller settles.
+        if (timedOut) { pending -= 1; return; }
+        started = true;
+        if (timer) clearTimeout(timer);
+        try {
+          const value = await fn();
+          pending -= 1;
+          settleCaller.resolve(value);
+        } catch (e) {
+          pending -= 1;
+          settleCaller.reject(e);
         }
-        chain.then(async () => {
-          // Timed out while waiting: never run the job (it must not sign
-          // after the caller was told it was rejected).
-          if (timer && !started && run._timedOut) return;
-          started = true;
-          if (timer) clearTimeout(timer);
-          try { resolve(await fn()); } catch (e) { reject(e); }
-        });
       });
-      // Mark timeout on the promise so the chained starter can skip it.
-      run.catch((e) => { if (e?.code === 'queue_timeout') run._timedOut = true; });
-      // Keep the chain alive across failures; callers see their own result.
-      // The chain advances when this job settles OR times out waiting, so a
-      // timed-out waiter never blocks jobs behind it.
-      chain = run.then(
-        () => { pending -= 1; },
-        () => { pending -= 1; },
-      );
+      tail = slot.then(() => {}, () => {});
       return run;
     },
     get pending() { return pending; },

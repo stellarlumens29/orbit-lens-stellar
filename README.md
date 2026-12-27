@@ -9,8 +9,8 @@ transaction envelopes to grade the x402/MPP protocol shape check by check, and
 pairs the observatory with **Orbit Guard**, a policy firewall for agent
 spending (allowlist, per-call cap, daily cap, human approval threshold,
 receipts for every decision). Allowed payments **settle for real on Stellar
-mainnet** (x402 exact-scheme USDC, self-hosted facilitator) and on testnet,
-with the receipt hash anchored in the transaction memo.
+mainnet** (x402 exact-scheme USDC, self-hosted facilitator) and on testnet;
+the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
 **Live demo:** https://stellarlumens29.github.io/orbit-lens-stellar/
 
@@ -22,10 +22,12 @@ with the receipt hash anchored in the transaction memo.
    [`55be1c69…c7f`](https://stellar.expert/explorer/public/tx/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f).
    Honest scope: `authorize` records the spend and burns the nonce
    on-chain after checking caps/allowlist/pause; it does not itself move
-   USDC. Enforcement comes from requiring that authorize in the same
-   transaction as the payment (facilitator) or from the multisig
-   co-signer setup proven below — a denied payment cannot settle
-   through those paths.
+   USDC and is not bound to a transfer/asset/expiry — on mainnet it is
+   a policy-decision ledger, not payment enforcement. No current code
+   path requires `authorize` in the same transaction as a payment.
+   The enforcement proof is separate and testnet-only: the multisig
+   co-signer setup below, where an agent-only payment is rejected
+   on-chain (`op_bad_auth`) and only a guard co-signature settles.
 2. **Mainnet USDC settle:** the public paid endpoint was paid 0.01 USDC
    end to end, settle tx
    [`c1b92314…bc8`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8).

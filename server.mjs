@@ -73,9 +73,32 @@ async function indexerSync(opts, why) {
   }
 }
 
+// Persist FAILS CLOSED: a mutation (policy, agent kill/pause, ledger
+// reservation, approval consumption) that cannot be persisted must not
+// be reported as done and must never proceed to settlement — a restart
+// would otherwise resurrect spent caps / killed agents / consumed
+// approvals. Throws a classified 503; in-memory state keeps the
+// conservative record (caps still bind in-process). ORBIT_STATE_FILE=none
+// is the explicit in-memory opt-out (store.save() returns false, no throw).
+class PersistError extends Error {
+  constructor(cause) {
+    super('state persistence failed, refusing to continue: ' + String(cause?.message || cause).slice(0, 160));
+    this.name = 'PersistError'; this.code = 'persist_failed'; this.status = 503;
+  }
+}
 function persist() {
   try { store.save(); } catch (e) {
-    console.error('[orbit] WARNING: could not persist state: ' + e.message);
+    console.error('[orbit] ERROR: could not persist state (failing closed): ' + e.message);
+    throw new PersistError(e);
+  }
+}
+// Post-settlement bookkeeping only: the transfer already landed and the
+// replay burn was persisted before settle, so a save failure here is
+// logged loudly but must not turn a landed settlement into an error
+// response the caller might retry as a fresh payment.
+function persistAfterSettle() {
+  try { store.save(); } catch (e) {
+    console.error('[orbit] WARNING: post-settlement state save failed: ' + e.message);
   }
 }
 
@@ -170,7 +193,8 @@ async function settleNow(rec) {
 
 const server = http.createServer(async (req, res) => {
   try { await handle(req, res); } catch (e) {
-    if (!res.headersSent) send(res, 400, { error: String(e.message || e).slice(0, 200) });
+    if (!res.headersSent) send(res, Number.isInteger(e?.status) ? e.status : 400,
+      { error: String(e.message || e).slice(0, 200), ...(e?.code ? { code: e.code } : {}) });
     else res.end();
   }
 });
@@ -179,7 +203,7 @@ const AUTH_POSTS = new Set(['/api/policy', '/api/agent/run', '/api/approve', '/a
 // Reads that expose operator state (policy, ledger, approvals, agent
 // policies + usage): token-required whenever ORBIT_TOKEN is set. Public
 // observatory reads (catalog, scan, evidence, proof) stay open.
-const AUTH_GETS = new Set(['/api/state', '/api/control']);
+const AUTH_GETS = new Set(['/api/state', '/api/control', '/api/alerts/preview', '/api/sdk', '/api/backtest']);
 
 function hostnameOf(hostHeader) {
   const h = String(hostHeader || '').trim().toLowerCase();
@@ -269,7 +293,7 @@ async function handle(req, res) {
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
       auth: auth.required
-        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control'
+        ? 'ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
         : 'loopback-open (no ORBIT_TOKEN set; POSTs unauthenticated on this machine only)',
       persistence: store.file ? 'state persisted to .orbit-state.json (atomic)' : 'in-memory only (ORBIT_STATE_FILE=none)',
       settleQueuePending: settleQueue.pending,
@@ -645,7 +669,7 @@ async function handle(req, res) {
     if (verdict.decision === 'ALLOW') recordSpend(state, rec.amountUsdc);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, category: item.category, id: rec.receipt, result: item.result, expiresAt: Date.now() + 10 * 60 * 1000 });
     persist();
-    if (verdict.decision === 'ALLOW') { await maybeSettle(rec); persist(); }
+    if (verdict.decision === 'ALLOW') { await maybeSettle(rec); persistAfterSettle(); }
     return send(res, 200, { rec, result: verdict.decision === 'ALLOW' ? item.result : null });
   }
 
@@ -677,7 +701,7 @@ async function handle(req, res) {
     state.ledger.unshift(rec);
     if (approveOk) recordSpend(state, rec.amountUsdc);
     persist();
-    if (approveOk) { await maybeSettle(rec); persist(); }
+    if (approveOk) { await maybeSettle(rec); persistAfterSettle(); }
     return send(res, 200, { rec, result: approveOk ? a.result : null });
   }
 
@@ -805,7 +829,7 @@ server.listen(PORT, HOST, () => {
   const { port } = server.address();
   console.log('Orbit Lens http://' + HOST + ':' + port);
   console.log(auth.required
-    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control'
+    ? '[orbit] auth: ORBIT_TOKEN required for POST /api/policy, /api/agent/run, /api/approve, /api/indexer/sync, /api/control/agents, /api/control/evaluate and GET /api/state, /api/control, /api/alerts/preview, /api/sdk, /api/backtest'
     : '[orbit] auth: loopback-open (no ORBIT_TOKEN) — POSTs unauthenticated on this machine only; set ORBIT_TOKEN to expose');
   console.log(store.file
     ? '[orbit] state: persisting policy/ledger/approvals/replay to ' + store.file
