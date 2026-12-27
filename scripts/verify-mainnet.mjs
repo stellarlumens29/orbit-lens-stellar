@@ -6,7 +6,8 @@
 //      Stellar mainnet (Horizon). The Orbit Guard contract explorer
 //      link is printed for eyeballing; Horizon does not expose the
 //      invoked contract id in plain operation JSON.
-//   2. Public paid endpoint answers 402 with pubnet USDC terms unpaid
+//   2. Public paid endpoint answers 402 with exact pubnet USDC terms
+//      unpaid; discovery + OpenAPI live (27 Dec 2026 redeploy)
 // Exits non-zero if any check fails. Nothing is signed or submitted.
 const CONTRACT = 'CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I';
 const ALLOW_TX = '55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f';
@@ -40,9 +41,24 @@ for (const [name, hash] of [['ALLOW authorize tx', ALLOW_TX], ['paid-endpoint se
 
 const unpaid = await get(PAID_URL);
 const accepts = unpaid.json?.accepts?.[0] || {};
-check('paid endpoint 402 unpaid', unpaid.status === 402
-  && accepts.network === 'stellar:pubnet' && accepts.scheme === 'exact',
-  `${PAID_URL} amount=${accepts.amount ?? '?'} asset=${accepts.asset ?? '?'}`);
+// Exact terms, not just shape: a drifted amount/asset/payTo is a
+// different endpoint than the one the proof files describe.
+check('paid endpoint 402 unpaid, exact pubnet terms', unpaid.status === 402
+  && accepts.network === 'stellar:pubnet' && accepts.scheme === 'exact'
+  && accepts.amount === '100000'
+  && accepts.asset === 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
+  && accepts.payTo === 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
+  `${PAID_URL} amount=${accepts.amount ?? '?'} asset=${accepts.asset ?? '?'} payTo=${accepts.payTo ?? '?'}`);
+
+const WORKER = 'https://orbit-lens-paid.shocking-axolotl.workers.dev';
+const disc = await get(WORKER + '/.well-known/x402');
+check('discovery manifest live', disc.status === 200
+  && disc.json?.network === 'stellar:pubnet'
+  && disc.json?.resources?.[0]?.amount === '100000',
+  `status=${disc.status}`);
+const openapi = await get(WORKER + '/openapi.json');
+check('openapi live', openapi.status === 200 && openapi.json?.openapi === '3.1.0',
+  `status=${openapi.status}`);
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll mainnet checks passed (read-only, no keys used).');
 process.exit(failed ? 1 : 0);

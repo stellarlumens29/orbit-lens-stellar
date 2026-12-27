@@ -24,6 +24,10 @@ export function stableLegs(ops, network = null) {
     const opLegs = [];
     for (const c of Array.isArray(op.asset_balance_changes) ? op.asset_balance_changes : []) {
       if (!c || typeof c !== 'object') continue;
+      // Mint/burn/clawback move balances without a payer paying a
+      // payee: counting them would let an issuer mint to the payee
+      // "verify" as a settled payment. Only transfers are legs.
+      if (c.type && c.type !== 'transfer') continue;
       if (!issuersFor(c.asset_code).includes(c.asset_issuer || '')) continue;
       const amount = parseAmount(c.amount);
       if (amount > 0) {
@@ -35,7 +39,7 @@ export function stableLegs(ops, network = null) {
       // A classic payment's balance-change leg is the same movement;
       // counting both would double the leg list.
       const dup = opLegs.some((l) => l.code === op.asset_code && l.amount === amount
-        && l.to === (op.to || null));
+        && l.to === (op.to || null) && l.from === (op.source_account || null));
       if (amount > 0 && !dup) {
         opLegs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account || null, to: op.to || null, opType: op.type });
       }
@@ -59,7 +63,13 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
     ]);
     if (!txRes.ok) return { ok: false, network, txHash: hash, error: 'horizon tx ' + txRes.status };
     tx = await txRes.json();
-    ops = opRes.ok ? (await opRes.json())?._embedded?.records || [] : [];
+    if (tx?.hash && tx.hash !== hash) {
+      return { ok: false, network, txHash: hash, error: 'horizon returned a different transaction hash' };
+    }
+    if (!opRes.ok) {
+      return { ok: false, network, txHash: hash, error: 'horizon operations ' + opRes.status };
+    }
+    ops = (await opRes.json())?._embedded?.records || [];
   } catch (e) {
     return { ok: false, network, txHash: hash, error: 'horizon fetch failed: ' + String(e.message || e).slice(0, 140) };
   }
@@ -67,7 +77,12 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
   const checks = [
     { id: 'successful', pass: tx.successful === true, detail: tx.successful ? 'transaction successful on Horizon' : 'transaction not successful' },
     { id: 'ledger', pass: Number.isSafeInteger(tx.ledger), detail: 'ledger ' + tx.ledger },
-    { id: 'stable-leg', pass: legs.length > 0, detail: legs.length + ' issuer-verified stablecoin leg(s)' },
+    { id: 'stable-leg', pass: legs.length > 0, detail: legs.length + ' issuer-verified stablecoin transfer leg(s)' },
+    // Operations are capped at 200 per page: a tx with more ops than
+    // we read cannot be fully verified from this page alone.
+    { id: 'operations-complete',
+      pass: !Number.isSafeInteger(tx.operation_count) || tx.operation_count <= ops.length,
+      detail: (tx.operation_count ?? ops.length) + ' operation(s), ' + ops.length + ' read' },
   ];
   if (expected?.payTo) {
     const ok = ACCOUNT_RE.test(expected.payTo) && legs.some((l) => l.to === expected.payTo);

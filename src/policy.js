@@ -68,6 +68,7 @@ export function evaluate(policy, spentToday, req) {
   // false against every amount, which would otherwise ALLOW anything.
   const capsOk = policy && ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc']
     .every((k) => Number.isFinite(Number(policy[k])) && Number(policy[k]) >= 0
+      && Number(policy[k]) <= 1_000_000
       && policy[k] !== null && typeof policy[k] !== 'boolean')
     && Array.isArray(policy.allowlist) && Array.isArray(policy.blockedCategories);
   if (!capsOk) return { decision: 'DENY', reasons: ['invalid policy (fail closed)'] };
@@ -79,10 +80,12 @@ export function evaluate(policy, spentToday, req) {
   if (!Number.isFinite(amount) || amount <= 0) {
     return { decision: 'DENY', reasons: ['invalid amount'] };
   }
-  if (!policy.allowlist.includes(String(req?.host || '').toLowerCase())) {
+  const normList = (v) => v.filter((x) => typeof x === 'string')
+    .map((x) => x.trim().toLowerCase());
+  if (!normList(policy.allowlist).includes(String(req?.host || '').trim().toLowerCase())) {
     reasons.push('host not allowlisted');
   }
-  if (policy.blockedCategories.includes(String(req?.category || '').toLowerCase())) {
+  if (normList(policy.blockedCategories).includes(String(req?.category || '').trim().toLowerCase())) {
     reasons.push('category blocked');
   }
   if (amount > policy.perCallCapUsdc) reasons.push('per-call cap exceeded');

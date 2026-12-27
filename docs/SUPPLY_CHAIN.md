@@ -24,8 +24,20 @@ Until then there is no green CI badge to claim, and none is claimed.
   no `pull_request_target`, no secrets, no pipe-to-shell, job
   timeout, `npm ci` + checker + `npm test` +
   `npm audit --audit-level=high` gate.
-- Dependabot (`.github/dependabot.yml`): npm + github-actions,
-  weekly, 7-day cooldown, grouped minor/patch.
+- Dependabot (`.github/dependabot.yml`): npm + github-actions +
+  cargo (both contracts), weekly, 7-day cooldown, grouped
+  minor/patch for npm.
+- Lockfile root mirrors `package.json` pins and resolves to them;
+  no lock package has install scripts; the axios override is
+  verified applied in the lock; no install/prepare scripts.
+- Cargo: `soroban-sdk` exact-pinned (`=25.3.2`, matching the lock)
+  in both contracts; every locked crate is crates.io-sourced with a
+  sha256 checksum (212 per contract, checker-enforced).
+- `sbom.cdx.json`: deterministic CycloneDX 1.5 inventory generated
+  from both lockfiles (`npm run sbom`, 468 components); the checker
+  fails if it drifts. Inventory only — not signed provenance.
+- Tracked-file content scan (not just filenames): Stellar secret
+  keys, PEM private keys, AWS/GitHub token shapes fail the checker.
 - CODEOWNERS on the whole tree; `.gitignore` covers `.keys/`, env
   files, runtime state, `*.pem`/`*.key`; the checker fails if any
   secret/state file becomes tracked.
@@ -39,13 +51,15 @@ Until then there is no green CI badge to claim, and none is claimed.
    policy returned 403 on the audit endpoint, 27 Dec 2026). That is
    *unverified*, not zero vulnerabilities. The prepared CI runs the
    audit gate on GitHub's runners, where the endpoint is reachable.
-3. **No provenance attestation / SBOM** for the Worker bundle or the
-   site build. The deploy script already refuses stale bundles and
-   requires canonical-fingerprint/discovery markers; signed
-   provenance is future work.
-4. **Soroban contract dependencies** (Cargo) are lockfile-pinned
-   (`Cargo.lock` committed) but not covered by the checker or
-   Dependabot yet.
+3. **No signed provenance attestation** for the Worker bundle or
+   the site build (the SBOM above is an unsigned inventory). The
+   deploy script already refuses stale bundles and requires
+   canonical-fingerprint/discovery markers; signed provenance is
+   future work.
+4. **Cargo audit / contract tests are not in the prepared CI** (no
+   `cargo audit` gate; the workflow only reports cargo presence).
+   Contract deps are checker- and Dependabot-covered, but a RustSec
+   advisory would not fail CI today.
 
 ## Activation (owner, one time, ~1 minute)
 

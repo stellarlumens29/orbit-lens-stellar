@@ -8,11 +8,14 @@ import { OrbitLensClient, MCP_TOOLS } from './client.js';
 
 export function createMcpHandler(client) {
   const callTool = async (name, args = {}) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw Object.assign(new Error('tool arguments must be an object'), { code: -32602 });
+    }
     switch (name) {
       case 'orbit_discovery': return (await client.discovery()).body;
       case 'orbit_payment_terms': {
         const t = await client.paymentTerms(args.resource);
-        return { status: t.status, paymentRequired: t.paymentRequired, terms: t.terms };
+        return { status: t.status, paymentRequired: t.paymentRequired, terms: t.body };
       }
       case 'orbit_evaluate_spend': return (await client.evaluateSpend(args)).body;
       case 'orbit_attest_intent': return (await client.attestIntent(args.intent || {})).body;
@@ -33,7 +36,9 @@ export function createMcpHandler(client) {
           serverInfo: { name: 'orbit-lens', version: '1.0.0' },
         });
       }
-      if (method === 'notifications/initialized') return null;
+      // Notifications (no id) never get a response, known or not.
+      if (typeof method === 'string' && method.startsWith('notifications/')) return null;
+      if (id === undefined || id === null) return null;
       if (method === 'ping') return reply({});
       if (method === 'tools/list') return reply({ tools: MCP_TOOLS });
       if (method === 'tools/call') {
@@ -44,7 +49,7 @@ export function createMcpHandler(client) {
           isError: false,
         });
       }
-      return fail(-32601, 'method not found: ' + String(method));
+      return fail(-32601, 'method not found: ' + String(method).slice(0, 64));
     } catch (e) {
       return fail(e.code || -32603, String(e.message || e).slice(0, 300));
     }
@@ -63,7 +68,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   rl.on('line', async (line) => {
     if (!line.trim()) return;
     let msg;
-    try { msg = JSON.parse(line); } catch { return; }
+    try { msg = JSON.parse(line); } catch {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null,
+        error: { code: -32700, message: 'parse error' } }) + '\n');
+      return;
+    }
     const out = await handle(msg);
     if (out) process.stdout.write(JSON.stringify(out) + '\n');
   });

@@ -89,14 +89,19 @@ export const AUDIT_CAP = 5000;
 // outright with a classified error instead of crashing canonical().
 const AUDIT_STRIP_DEPTH = 8;
 export const AUDIT_MAX_DEPTH = 32;
-const SECRET_KEY = /secret|private|seed|password|token|authorization/i;
+const SECRET_KEY = /secret|private|seed|password|passwd|token|authorization|api[-_]?key|credential|mnemonic|bearer/i;
 // Secrets never enter the chain: strip secret-shaped keys by name at
 // every depth (a nested {auth:{token}} must not ride in under a clean
 // top-level key). Beyond the strip depth the value is replaced by a
 // truncation marker — NEVER returned raw, which is how a deeply
 // nested secret previously leaked into the persisted chain.
+// Secret-shaped VALUES under innocent keys ({note: 'S…'}) are redacted
+// too: key-name stripping alone lets a pasted secret ride into the
+// persisted chain.
+const SECRET_VALUE = /\bS[A-Z2-7]{55}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/;
 function stripSecrets(v, depth = 0) {
   if (depth > AUDIT_STRIP_DEPTH) return '[truncated:depth]';
+  if (typeof v === 'string') return SECRET_VALUE.test(v) ? '[redacted:secret-shaped]' : v;
   if (v === null || typeof v !== 'object') return v;
   if (Array.isArray(v)) return v.map((x) => stripSecrets(x, depth + 1));
   const out = {};
@@ -185,7 +190,11 @@ export function auditAppend(chain, entry) {
   return record;
 }
 
-export function auditVerify(chain) {
+// expectedHead/expectedLength: pin the head you last saw (e.g. from
+// /api/security). Without a pinned head, deleting TAIL entries leaves
+// a valid shorter chain — hash links prove edits/deletions in the
+// middle, only an external head proves nothing was truncated.
+export function auditVerify(chain, { expectedHead = null, expectedLength = null } = {}) {
   if (!Array.isArray(chain)) return { ok: false, reason: 'chain must be an array' };
   let prev = GENESIS;
   for (let i = 0; i < chain.length; i++) {
@@ -202,6 +211,12 @@ export function auditVerify(chain) {
     const actual = createHash('sha256').update(canonical(body)).digest('hex');
     if (actual !== hash) return { ok: false, at: i, reason: 'entry edited after append' };
     prev = hash;
+  }
+  if (expectedLength !== null && chain.length !== expectedLength) {
+    return { ok: false, at: chain.length, reason: 'chain length differs from pinned length (truncation or extension)' };
+  }
+  if (expectedHead !== null && prev !== expectedHead) {
+    return { ok: false, at: chain.length, reason: 'chain head differs from pinned head (truncation or extension)' };
   }
   return { ok: true, entries: chain.length, head: prev };
 }

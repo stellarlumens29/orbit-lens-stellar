@@ -103,6 +103,21 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
       return { decision: 'DENY', reasons: ['invalid usage figure (fail closed)'] };
     }
   }
+  // Crafted agent shapes must fail closed, never substring-match:
+  // allowlist as a bare string would .includes() a shorter host, an
+  // unknown status would fall through to active, a >100 evidence
+  // score would clear any floor.
+  if (!AGENT_STATUSES.includes(agent?.status)) return { decision: 'DENY', reasons: ['invalid agent status (fail closed)'] };
+  const listOk = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if ((agent.allowlist !== null && !listOk(agent.allowlist))
+    || !listOk(agent.denylist ?? []) || !listOk(agent.blockedCategories ?? [])) {
+    return { decision: 'DENY', reasons: ['invalid agent policy lists (fail closed)'] };
+  }
+  if (req.evidenceScore !== undefined && req.evidenceScore !== null
+    && (typeof req.evidenceScore !== 'number' || !Number.isFinite(req.evidenceScore)
+      || req.evidenceScore < 0 || req.evidenceScore > 100)) {
+    return { decision: 'DENY', reasons: ['invalid evidence score (fail closed)'] };
+  }
   if (typeof req.amountUsdc !== 'number') return { decision: 'DENY', reasons: ['invalid amount'] };
   const amount = Number(req.amountUsdc);
   if (!Number.isFinite(amount) || amount <= 0) return { decision: 'DENY', reasons: ['invalid amount'] };
@@ -114,13 +129,14 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
     const inside = s <= e ? (h >= s && h <= e) : (h >= s || h <= e);
     if (!inside) reasons.push(`outside active hours ${s}:00-${e}:59 UTC`);
   }
-  const host = String(req.host || '').toLowerCase();
-  if (agent.denylist?.includes(host)) reasons.push('host denylisted');
+  const host = String(req.host || '').trim().toLowerCase();
+  const normList = (v) => (v || []).map((x) => x.trim().toLowerCase());
+  if (normList(agent.denylist).includes(host)) reasons.push('host denylisted');
   // Empty allowlist = deny-all (same rule as src/policy.js). Only an
   // explicit null (backtest replay, where rows have payees not hosts)
   // skips the host check.
-  if (agent.allowlist !== null && !(agent.allowlist || []).includes(host)) reasons.push('host not allowlisted');
-  if (agent.blockedCategories?.includes(String(req.category || '').toLowerCase())) reasons.push('category blocked');
+  if (agent.allowlist !== null && !normList(agent.allowlist).includes(host)) reasons.push('host not allowlisted');
+  if (normList(agent.blockedCategories).includes(String(req.category || '').trim().toLowerCase())) reasons.push('category blocked');
   if (amount > agent.perCallCapUsdc) reasons.push('per-call cap exceeded');
   const u = (v) => (v === undefined ? 0 : Number(v));
   if (u(usage.spentHour) + amount > agent.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');

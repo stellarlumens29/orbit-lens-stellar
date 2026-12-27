@@ -20,6 +20,26 @@ import { evaluateAgent } from './control.js';
 import { isValidStrKey, KNOWN_SAC_CONTRACTS } from './evidence.js';
 
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
+const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
+// Resource must belong to the bound host: an absolute path (never
+// protocol-relative //host or /\host, which browsers resolve to a
+// foreign origin), or an http(s) URL on exactly `host` with no
+// embedded credentials. Shared by normalizeIntent and the shape
+// re-validation in verifyIntentBinding — a self-computed id over a
+// foreign resource must not verify.
+function resourceBindingError(resource, host) {
+  if (resource.startsWith('//') || resource.startsWith('/\\')) {
+    return 'resource must not be protocol-relative';
+  }
+  if (resource.startsWith('/')) return null;
+  let u = null;
+  try { u = new URL(resource); } catch { /* not a URL */ }
+  if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')
+    || u.hostname.toLowerCase() !== host || u.username || u.password) {
+    return 'resource must be an absolute path or an http(s) URL on the bound host without credentials';
+  }
+  return null;
+}
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 export const INTENT_VERSION = 'orbit-intent/v1';
 export const MAX_INTENT_TTL_SEC = 3600;
@@ -60,18 +80,10 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   if (!resource || resource.length > 512 || /[\s\u0000-\u001f]/.test(resource)) {
     return { error: 'resource must be a non-empty string <=512 chars, no whitespace/control' };
   }
-  // Resource must belong to the bound host: an absolute path, or a URL
-  // whose host equals `host`. A foreign URL attested against an
-  // allowlisted host is exactly the drift this binding exists to catch.
-  if (!resource.startsWith('/')) {
-    let u = null;
-    try { u = new URL(resource); } catch { /* not a URL */ }
-    if (!u || u.hostname.toLowerCase() !== host) {
-      return { error: 'resource must be an absolute path or a URL on the bound host' };
-    }
-  }
+  const resourceError = resourceBindingError(resource, host);
+  if (resourceError) return { error: resourceError };
   const method = String(raw.method || 'GET').trim().toUpperCase();
-  if (!/^[A-Z]{3,10}$/.test(method)) return { error: 'method must be an HTTP method' };
+  if (!METHODS.has(method)) return { error: 'method must be a standard HTTP method' };
   const nonce = String(raw.nonce || '').trim();
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce)) {
     return { error: 'nonce must be 8..128 chars [A-Za-z0-9_-]' };
@@ -265,8 +277,8 @@ function intentShapeError(intent) {
     || intent.issuer !== 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN') {
     return 'assetContract/issuer must be Circle USDC on pubnet (impostor USDC rejected)';
   }
-  if (typeof intent.method !== 'string' || !/^[A-Z]{3,10}$/.test(intent.method)) {
-    return 'method must be an HTTP method';
+  if (typeof intent.method !== 'string' || !METHODS.has(intent.method)) {
+    return 'method must be a standard HTTP method';
   }
   if (typeof intent.host !== 'string' || intent.host !== intent.host.toLowerCase()
     || !HOST_RE.test(intent.host)) {
@@ -277,6 +289,8 @@ function intentShapeError(intent) {
     || /[\s\u0000-\u001f]/.test(intent.resource)) {
     return 'resource must be a non-empty string <=512 chars, no whitespace/control';
   }
+  const resourceError = resourceBindingError(intent.resource, intent.host);
+  if (resourceError) return resourceError;
   if (typeof intent.category !== 'string'
     || !/^[a-z0-9_-]{1,64}$/.test(intent.category)) {
     return 'category must be [a-z0-9_-] <=64 chars';
@@ -336,7 +350,7 @@ export function createNonceRegistry({ max = 10000, initial = [] } = {}) {
   // Restore persisted claims (restart must not resurrect a nonce inside
   // its TTL). Only well-shaped, unexpired entries are restored.
   const bootNow = Date.now();
-  for (const e of Array.isArray(initial) ? initial.slice(0, max) : []) {
+  for (const e of (Array.isArray(initial) ? [...initial].sort((a, b) => (b?.exp || 0) - (a?.exp || 0)).slice(0, max) : [])) {
     if (e && typeof e.key === 'string' && Number.isFinite(e.exp)
       && e.exp > bootNow && e.exp <= bootNow + (MAX_INTENT_TTL_SEC + 300) * 1000
       && /^[GC][A-Z2-7]{55}:[A-Za-z0-9_-]{8,128}$/.test(e.key)) {
@@ -357,6 +371,10 @@ export function createNonceRegistry({ max = 10000, initial = [] } = {}) {
       seen.set(key, Date.parse(expiresAt) || now + 300_000);
       return true;
     },
+    // Undo a claim whose persistence failed before any attestation was
+    // answered: the client got a 503, so the nonce must be retryable,
+    // not burned by a decision nobody received.
+    release(agent, nonce) { return seen.delete(`${agent}:${nonce}`); },
     size: () => seen.size,
   };
 }

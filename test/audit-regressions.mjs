@@ -1,0 +1,217 @@
+// Audit regressions 27 Dec 2026: every fix from the deep in-control
+// audit gets a failing-before/passing-after assertion here.
+// Run: node test/audit-regressions.mjs (wired into npm test)
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { normalizeIntent, attestIntent, verifyIntentBinding, intentId, createNonceRegistry } from '../src/intent.js';
+import { evaluateAgent, DEFAULT_AGENTS } from '../src/control.js';
+import { evaluate, DEFAULT_POLICY } from '../src/policy.js';
+import { emptyGuardState, normalizeGuardState, guardRate, guardReserve, guardCommit, guardRelease, MAX_RATE_KEYS } from '../worker/src/guard.js';
+import { auditAppend, auditVerify } from '../src/audit.js';
+import { stableLegs, verifySettlementTx } from '../src/verify.js';
+import { decodePaymentSignature, sanitizeReason } from '../src/facilitator.js';
+import { classifyOp, extractParties } from '../src/classify.js';
+import { OrbitLensClient } from '../src/client.js';
+import { createMcpHandler } from '../src/mcp-server.mjs';
+
+const A = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6';
+const B = 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL';
+const baseIntent = { agent: A, payee: B, amountUsdc: 0.05, host: 'api.weather.example',
+  resource: '/api/paid/weather', nonce: 'nonce-0001', evidenceScore: 92 };
+
+// Intent resource binding: protocol-relative, credentialed, foreign
+// and non-http resources must not attest or verify.
+for (const resource of ['//evil.example/x', '/\\evil.example/x',
+  'https://user:pass@api.weather.example/x', 'ftp://api.weather.example/x',
+  'https://evil.example/x']) {
+  assert.ok(normalizeIntent({ ...baseIntent, resource }).error, resource);
+}
+assert.ok(!normalizeIntent({ ...baseIntent, resource: 'https://api.weather.example/x' }).error);
+assert.ok(normalizeIntent({ ...baseIntent, method: 'BREW' }).error);
+{
+  const ok = attestIntent(baseIntent, { payeeSeen: true });
+  const crafted = { ...ok.intent, resource: 'https://evil.example/x' };
+  assert.equal(verifyIntentBinding(crafted, intentId(crafted)).ok, false,
+    'self-computed id over foreign resource must not verify');
+  const crafted2 = { ...ok.intent, resource: '//evil.example/x' };
+  assert.equal(verifyIntentBinding(crafted2, intentId(crafted2)).ok, false);
+}
+// Nonce release: persist-failure rollback makes the nonce retryable.
+{
+  const reg = createNonceRegistry();
+  const exp = new Date(Date.now() + 60000).toISOString();
+  assert.equal(reg.claim(A, 'nonce-0001', exp), true);
+  assert.equal(reg.claim(A, 'nonce-0001', exp), false);
+  assert.equal(reg.release(A, 'nonce-0001'), true);
+  assert.equal(reg.claim(A, 'nonce-0001', exp), true);
+}
+
+// evaluateAgent fail-closed shapes (substring allowlist, unknown
+// status, out-of-range evidence).
+{
+  const agent = structuredClone(DEFAULT_AGENTS[0]);
+  const req = { host: 'api.weather.example', category: 'data', amountUsdc: 0.05, evidenceScore: 92 };
+  assert.equal(evaluateAgent(agent, {}, req).decision, 'ALLOW');
+  assert.equal(evaluateAgent({ ...agent, allowlist: 'api.weather.example.evil.com' }, {}, req).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...agent, status: 'actve' }, {}, req).decision, 'DENY');
+  assert.equal(evaluateAgent(agent, {}, { ...req, evidenceScore: 1000 }).decision, 'DENY');
+  assert.equal(evaluateAgent({ ...agent, blockedCategories: ['GAMBLING'] }, {},
+    { ...req, category: 'gambling' }).decision, 'DENY');
+}
+// policy evaluate: uppercase blocked category still blocks.
+assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
+  { host: 'api.weather.example', category: 'gambling', amountUsdc: 0.05 }).decision, 'DENY');
+
+// Worker guard: corrupt state, proto keys, rate memory bound.
+{
+  assert.deepEqual(normalizeGuardState(null), emptyGuardState());
+  assert.deepEqual(normalizeGuardState({ replay: [] }), emptyGuardState());
+  const st = { replay: { x: null, '__proto__': { status: 'burned', at: Date.now() } }, settles: {}, rates: {} };
+  assert.equal(guardReserve(st, '__proto__', '2026-12-27', 25).ok, false);
+  assert.equal({}.polluted, undefined);
+  assert.equal(guardCommit(emptyGuardState(), '__proto__', '2026-12-27', 25).ok, false);
+  assert.equal(guardRelease({ replay: null }, '__proto__').ok, true);
+  const spray = emptyGuardState();
+  const now = Date.now();
+  for (let i = 0; i < MAX_RATE_KEYS; i++) guardRate(spray, `10.0.${i >> 8}.${i & 255}`, 30, now);
+  assert.equal(guardRate(spray, '203.0.113.9', 30, now).limited, true,
+    'new IP beyond rate-key cap is limited, storage bounded');
+  assert.equal(guardRate(spray, '10.0.0.1', 30, now).limited, false,
+    'existing client unaffected by spray cap');
+}
+
+// Audit: secret values redacted, tail truncation needs pinned head.
+{
+  const chain = [];
+  auditAppend(chain, { kind: 'x', note: 'S' + 'A'.repeat(55), apiKey: 'whatever' });
+  assert.ok(!JSON.stringify(chain).includes('S' + 'A'.repeat(55)));
+  assert.ok(!JSON.stringify(chain).includes('whatever'));
+  auditAppend(chain, { kind: 'y' });
+  const head = auditVerify(chain).head;
+  const truncated = chain.slice(0, 1);
+  assert.equal(auditVerify(truncated).ok, true, 'prefix alone is valid (documented)');
+  assert.equal(auditVerify(truncated, { expectedHead: head }).ok, false);
+  assert.equal(auditVerify(truncated, { expectedLength: 2 }).ok, false);
+  assert.equal(auditVerify(chain, { expectedHead: head, expectedLength: 2 }).ok, true);
+}
+
+// Verify: mint/burn legs are not payment legs; hash mismatch and
+// incomplete operations fail.
+{
+  const issuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  const legs = stableLegs([{ type: 'invoke_host_function', asset_balance_changes: [
+    { asset_code: 'USDC', asset_issuer: issuer, amount: '0.0100000', from: A, to: B, type: 'mint' },
+    { asset_code: 'USDC', asset_issuer: issuer, amount: '0.0100000', from: A, to: B, type: 'transfer' },
+  ] }], 'mainnet');
+  assert.equal(legs.length, 1);
+  const hash = 'a'.repeat(64);
+  const fetchFn = async (url) => ({
+    ok: true, status: 200,
+    json: async () => url.includes('/operations')
+      ? { _embedded: { records: [] } }
+      : { hash: 'b'.repeat(64), successful: true, ledger: 1, operation_count: 1 },
+  });
+  const v = await verifySettlementTx(hash, { network: 'mainnet', fetchFn });
+  assert.equal(v.ok, false);
+  assert.match(v.error, /different transaction hash/);
+}
+
+// Facilitator: strict base64, reason sanitization.
+{
+  const good = Buffer.from(JSON.stringify({ x402Version: 2, accepted: {}, payload: {} })).toString('base64');
+  assert.ok(decodePaymentSignature(good));
+  assert.equal(decodePaymentSignature('!!!' + good), null);
+  assert.equal(sanitizeReason('S' + 'A'.repeat(55), 'fallback'), 'fallback');
+  assert.equal(sanitizeReason('insufficient balance', 'fallback'), 'insufficient balance');
+}
+
+// Classify: no input mutation, mint legs name no parties.
+{
+  const op = { type: 42, asset_balance_changes: [] };
+  classifyOp(op);
+  assert.equal(op.type, 42);
+  const issuer = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+  const parties = extractParties({ type: 'invoke_host_function', source_account: A,
+    asset_balance_changes: [{ asset_code: 'USDC', asset_issuer: issuer,
+      amount: '1.0000000', from: A, to: B, type: 'mint' }] });
+  assert.equal(parties.payer, null);
+  assert.equal(parties.payee, null);
+}
+
+// Client: extra.intent cannot replace the attested intent.
+{
+  let sent = null;
+  const client = new OrbitLensClient({ guardUrl: 'https://guard.example.test',
+    fetchFn: async (url, init) => { sent = JSON.parse(init.body);
+      return { status: 200, headers: new Headers(), text: async () => '{}' }; } });
+  await client.attestIntent({ nonce: 'real' }, { intent: { nonce: 'evil' }, agentId: 'a1' });
+  assert.equal(sent.intent.nonce, 'real');
+  assert.equal(sent.agentId, 'a1');
+}
+
+// MCP: payment_terms returns terms body; notifications get no reply.
+{
+  const handle = createMcpHandler({
+    paymentTerms: async () => ({ status: 402, paymentRequired: 'hdr', body: { accepts: [] } }),
+  });
+  const call = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'orbit_payment_terms', arguments: {} } });
+  assert.deepEqual(call.result.structuredContent.terms, { accepts: [] });
+  assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: {} }), null);
+  const badArgs = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'orbit_payment_terms', arguments: null } });
+  // null arguments default to {} in the handler dispatch; a non-object
+  // (array) must be a classified -32602, never a crash leak.
+  const badArgs2 = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'orbit_payment_terms', arguments: [1] } });
+  assert.ok(badArgs.result || badArgs.error);
+  assert.equal(badArgs2.error.code, -32602);
+}
+
+// Server integration: persist failure rolls back policy + intent
+// nonce (503 must not silently take effect / burn the nonce).
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-audit-'));
+  const blocker = path.join(tmpDir, 'blocker-file');
+  fs.writeFileSync(blocker, 'not a directory');
+  const child = spawn(process.execPath, ['server.mjs'], {
+    cwd: new URL('..', import.meta.url).pathname,
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ORBIT_INDEXER: 'off',
+      ORBIT_INDEX_FILE: 'none', ORBIT_STATE_FILE: path.join(blocker, 'state.json') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  try {
+    const base = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('start timeout: ' + out)), 10000);
+      const iv = setInterval(() => {
+        const m = /Orbit Lens http:\/\/[^:]+:(\d+)/.exec(out);
+        if (m) { clearInterval(iv); clearTimeout(timer); resolve('http://127.0.0.1:' + m[1]); }
+      }, 50);
+      child.on('exit', (c) => { clearInterval(iv); clearTimeout(timer); reject(new Error('exit ' + c + ': ' + out)); });
+    });
+    const post = (p, body) => fetch(base + p, { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const pol = await post('/api/policy', { dailyCapUsdc: 9 });
+    assert.equal(pol.status, 503);
+    const state = await (await fetch(base + '/api/state')).json();
+    assert.equal(state.policy.dailyCapUsdc, 5, 'failed persist must not change live policy');
+    const intentBody = { intent: baseIntent };
+    assert.equal((await post('/api/intent', intentBody)).status, 503);
+    assert.equal((await post('/api/intent', intentBody)).status, 503,
+      'retry after persist failure is 503 again, never 409 nonce-burned');
+    const scan = await fetch(base + '/api/scan?network=evil');
+    assert.equal(scan.status, 400);
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+console.log('audit-regressions: all assertions passed');

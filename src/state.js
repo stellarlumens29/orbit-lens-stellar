@@ -228,11 +228,14 @@ function normalise(parsed, now) {
     // Shape-filter only, deliberately NOT re-verified-and-dropped here:
     // a tampered chain must stay visible as auditVerify ok:false on
     // /api/security, not be silently reset to a clean-looking empty one.
+    // Over-cap only happens crafted/corrupt (append fails closed at
+    // the cap): keep the TAIL so seq starts non-zero and auditVerify
+    // fails loudly, instead of a valid-looking truncated prefix.
     data.auditChain = parsed.auditChain
       .filter((x) => x && typeof x === 'object' && !Array.isArray(x)
         && Number.isInteger(x.seq) && typeof x.prev === 'string'
         && typeof x.hash === 'string')
-      .slice(0, AUDIT_CHAIN_CAP);
+      .slice(-AUDIT_CHAIN_CAP);
   }
   if (Array.isArray(parsed.intentNonces)) {
     const seenNonce = new Set();
@@ -242,6 +245,9 @@ function normalise(parsed, now) {
         && Number.isFinite(x.exp) && x.exp > now && x.exp <= now + 3900e3
         && !seenNonce.has(x.key) && seenNonce.add(x.key))
       .map((x) => ({ key: x.key, exp: x.exp }))
+      // Over cap, keep the longest-lived claims (replayable longest),
+      // never silently drop the newest burns.
+      .sort((a, b) => b.exp - a.exp)
       .slice(0, INTENT_NONCE_CAP);
   }
   if (Array.isArray(parsed.agents)) {
@@ -280,6 +286,7 @@ export function createStateStore(file, { now = Date.now, logger = console } = {}
     }
     if (Array.isArray(data.intentNonces)) {
       const live = data.intentNonces.filter((x) => x && x.exp > t)
+        .sort((a, b) => b.exp - a.exp)
         .slice(0, INTENT_NONCE_CAP);
       data.intentNonces.length = 0; data.intentNonces.push(...live);
     }

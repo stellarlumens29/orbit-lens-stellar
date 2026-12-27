@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node scripts/check-supply-chain.mjs",
+    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node test/audit-regressions.mjs && node scripts/check-supply-chain.mjs",
     "settle": "node scripts/settle.mjs",
     "usdc": "node scripts/usdc-testnet.mjs",
     "usdc-mainnet": "node scripts/usdc-mainnet-settle.mjs",
@@ -29,7 +29,8 @@
     "smoke": "node scripts/judge-smoke.mjs",
     "demo:intent": "node scripts/intent-demo.mjs",
     "test:hardening": "node test/client-worker-hardening.mjs",
-    "check:supply": "node scripts/check-supply-chain.mjs"
+    "check:supply": "node scripts/check-supply-chain.mjs",
+    "sbom": "node scripts/generate-sbom.mjs"
   },
   "type": "module",
   "version": "1.0.0",

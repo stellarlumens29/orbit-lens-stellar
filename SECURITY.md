@@ -24,10 +24,14 @@ has to reverse-engineer which claims are enforced and which are not.
   across restarts. This is tamper-evidence between decision and
   settlement — a hash binding is **not a signature**.
 - **Audit chain** (`src/audit.js`): every intent decision hash-links
-  to the previous one; edits/deletions break verification at that
-  link, a tampered persisted chain is reported (never silently
-  reset), secret-shaped fields are stripped at every depth, and a
-  full chain (5,000) fails closed instead of evicting history.
+  to the previous one; edits and mid-chain deletions break
+  verification at that link, a tampered persisted chain is reported
+  (never silently reset), secret-shaped keys and values are stripped/
+  redacted at every depth, and a full chain (5,000) fails closed
+  instead of evicting history. Tail truncation is only detectable
+  against a pinned head/length (`auditVerify(chain, {expectedHead})`,
+  head exposed on `GET /api/security`) — hash links alone cannot
+  prove nothing was cut from the end.
 - **Key separation guard**: declared facilitator / contractAdmin /
   deployer / merchant public keys must not be reused across roles;
   `ORBIT_REQUIRE_KEY_SEPARATION=1` fails startup closed on reuse.
@@ -59,10 +63,11 @@ has to reverse-engineer which claims are enforced and which are not.
 4. **Classifier grades protocol shape, not agent intent.** On-chain
    data cannot prove intent; golden-fixture F1 is same-author
    synthetic evidence with Wilson intervals, not field accuracy.
-5. **Local upgrade surfaces** (`/api/intent`, `/api/pricing`,
-   `/api/mcp`, `/api/security`, SDK/stdio MCP server) are code-complete
-   and tested locally but **not pushed/deployed** until the owner
-   approves; the live site/endpoint do not serve them yet.
+5. **Operator upgrade surfaces** (`/api/intent`, `/api/pricing`,
+   `/api/mcp`, `/api/security`, SDK/stdio MCP server) are pushed in
+   this repo and run self-hosted (`npm start`); the public Worker
+   (paid endpoint + discovery + OpenAPI) and Pages site do not serve
+   them.
 
 ## Reporting
 

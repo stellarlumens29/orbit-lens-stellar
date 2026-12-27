@@ -125,6 +125,26 @@ function persist() {
     throw new PersistError(e);
   }
 }
+// Transactional persist for mutations with NO external effect yet:
+// if the save fails, roll the in-memory mutation back before the 503,
+// so a policy/agent change the operator was told failed does not
+// silently take effect, a reservation does not consume cap for a
+// payment that never settled, and an approval is not lost. (Spend
+// reservations are safe to roll back precisely because settlement
+// only ever happens after a successful persist.)
+function persistOrRollback(rollback) {
+  try { persist(); } catch (e) { rollback(); throw e; }
+}
+const snapshotSpend = () => ({
+  ledger: [...state.ledger], approvals: [...state.approvals],
+  spentDays: structuredClone(state.spentDays),
+  agentUsage: structuredClone(state.agentUsage),
+});
+const restoreSpend = (snap) => {
+  state.ledger.length = 0; state.ledger.push(...snap.ledger);
+  state.approvals.length = 0; state.approvals.push(...snap.approvals);
+  state.spentDays = snap.spentDays; state.agentUsage = snap.agentUsage;
+};
 // Post-settlement bookkeeping only: the transfer already landed and the
 // replay burn was persisted before settle, so a save failure here is
 // logged loudly but must not turn a landed settlement into an error
@@ -346,8 +366,9 @@ async function handle(req, res) {
   if (u.pathname === '/api/policy' && req.method === 'POST') {
     const { policy: next, error } = validatePolicyPatch(state.policy, await body(req));
     if (error) return send(res, 400, { error });
+    const prevPolicy = state.policy;
     state.policy = next;
-    persist();
+    persistOrRollback(() => { state.policy = prevPolicy; });
     return send(res, 200, { policy: state.policy });
   }
 
@@ -548,17 +569,19 @@ async function handle(req, res) {
   }
   if (u.pathname === '/api/control/agents' && req.method === 'POST') {
     const b = await body(req);
+    const prevAgents = structuredClone(state.agents);
+    const rollbackAgents = () => { state.agents = prevAgents; };
     if (b.action === 'delete') {
       if (!state.agents.some((a) => a.id === b.id)) return send(res, 404, { error: 'agent not found' });
       if (state.agents.length <= 1) return send(res, 400, { error: 'cannot delete the last agent' });
       state.agents = state.agents.filter((a) => a.id !== b.id);
-      persist(); return send(res, 200, { agents: state.agents });
+      persistOrRollback(rollbackAgents); return send(res, 200, { agents: state.agents });
     }
     if (['pause', 'resume', 'kill'].includes(b.action)) {
       const a = state.agents.find((x) => x.id === b.id);
       if (!a) return send(res, 404, { error: 'agent not found' });
       a.status = b.action === 'kill' ? 'killed' : b.action === 'pause' ? 'paused' : 'active';
-      persist(); return send(res, 200, { agent: a, agents: state.agents });
+      persistOrRollback(rollbackAgents); return send(res, 200, { agent: a, agents: state.agents });
     }
     const { agent, error } = validateAgent(b.agent || b);
     if (error) return send(res, 400, { error });
@@ -568,7 +591,7 @@ async function handle(req, res) {
       if (state.agents.length >= 50) return send(res, 400, { error: 'agent limit 50' });
       state.agents.push(agent);
     }
-    persist(); return send(res, 200, { agent, agents: state.agents });
+    persistOrRollback(rollbackAgents); return send(res, 200, { agent, agents: state.agents });
   }
   if (u.pathname === '/api/control/evaluate' && req.method === 'POST') {
     const b = await body(req);
@@ -589,10 +612,11 @@ async function handle(req, res) {
     if (reserve) {
       // SDK path: an ALLOW reserves budget in the ledger so velocity
       // caps bind across calls. UI dry-runs send no reserve flag.
+      const snap = snapshotSpend();
       state.ledger.unshift(rec);
       recordSpend(state, rec.amountUsdc);
       recordAgentSpend(state, agent.id, rec.amountUsdc);
-      persist();
+      persistOrRollback(() => restoreSpend(snap));
     }
     return send(res, 200, { agentId: agent.id, ...verdict, receipt: rec.receipt,
       reserved: reserve,
@@ -633,8 +657,16 @@ async function handle(req, res) {
     });
     // Persist nonce burn + audit link before answering, fail closed:
     // a restart must not resurrect this nonce or lose this decision.
+    // On save failure roll both back: the client got a 503 and never
+    // received an attestation, so its retry must not hit a burned
+    // nonce / phantom audit link.
+    const prevNonces = state.intentNonces;
     state.intentNonces = intentNonces.entries();
-    persist();
+    persistOrRollback(() => {
+      auditChain.length -= 1;
+      intentNonces.release(out.intent.agent, out.intent.nonce);
+      state.intentNonces = prevNonces;
+    });
     return send(res, 200, { ...out, audit: { seq: rec.seq, hash: rec.hash,
       verify: auditVerify(auditChain) } });
   }
@@ -767,10 +799,13 @@ async function handle(req, res) {
     // Reserve synchronously BEFORE awaiting settlement: evaluate + ledger
     // insert is one atomic step, so concurrent runs cannot both pass the
     // daily cap, and the decision is persisted even if we die mid-settle.
+    // Persist failure rolls the reservation back (no settlement has
+    // happened yet) instead of consuming daily cap for a 503.
+    const snapRun = snapshotSpend();
     state.ledger.unshift(rec);
     if (verdict.decision === 'ALLOW') recordSpend(state, rec.amountUsdc);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, category: item.category, id: rec.receipt, result: item.result, expiresAt: Date.now() + 10 * 60 * 1000 });
-    persist();
+    persistOrRollback(() => restoreSpend(snapRun));
     if (verdict.decision === 'ALLOW') { await maybeSettle(rec); persistAfterSettle(); }
     return send(res, 200, { rec, result: verdict.decision === 'ALLOW' ? item.result : null });
   }
@@ -784,7 +819,7 @@ async function handle(req, res) {
     }
     store.prune(); // drop expired approvals
     const a = state.approvals.find((x) => x.id === id);
-    if (!a) { persist(); return send(res, 404, { error: 'not found or expired' }); }
+    if (!a) { persistAfterSettle(); return send(res, 404, { error: 'not found or expired' }); }
     state.approvals.splice(state.approvals.indexOf(a), 1);
     // Re-check policy at approval time: budget may have been spent (or the
     // allowlist changed) while the request waited. Approval only waives the
@@ -795,6 +830,10 @@ async function handle(req, res) {
       const recheck = evaluate(state.policy, spent(), { host: a.host, category: a.category, amountUsdc: a.amountUsdc });
       if (recheck.decision === 'DENY') { approveOk = false; denyReason = recheck.reasons; }
     }
+    const snapApprove = snapshotSpend();
+    // snapshotSpend captured approvals AFTER the splice above; restore
+    // must bring the consumed approval back, so re-add it to the snap.
+    snapApprove.approvals.unshift(a);
     const rec = { ...a, decision: approveOk ? 'APPROVED' : 'DENIED', at: new Date().toISOString(), ...(denyReason ? { reasons: ['approval blocked: ' + denyReason.join(', ')] } : {}) };
     delete rec.result; delete rec.id; delete rec.expiresAt; delete rec.category;
     rec.receipt = receiptHash(rec);
@@ -802,7 +841,7 @@ async function handle(req, res) {
     // decision persisted before any settlement await.
     state.ledger.unshift(rec);
     if (approveOk) recordSpend(state, rec.amountUsdc);
-    persist();
+    persistOrRollback(() => restoreSpend(snapApprove));
     if (approveOk) { await maybeSettle(rec); persistAfterSettle(); }
     return send(res, 200, { rec, result: approveOk ? a.result : null });
   }
@@ -842,7 +881,11 @@ async function handle(req, res) {
   }
 
   if (u.pathname === '/api/scan') {
-    const net = u.searchParams.get('network') === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
+    const scanNetwork = u.searchParams.get('network');
+    if (scanNetwork !== null && !['mainnet', 'testnet'].includes(scanNetwork)) {
+      return send(res, 400, { error: 'network must be mainnet or testnet' });
+    }
+    const net = scanNetwork === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
     const limit = Math.min(1000, Math.max(10, +u.searchParams.get('limit') || 500));
     try {
       let ops = [];

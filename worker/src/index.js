@@ -22,7 +22,7 @@
 import { createEd25519Signer } from '@x402/stellar';
 import { ExactStellarScheme } from '@x402/stellar/exact/facilitator';
 import {
-  emptyGuardState, guardRate, guardReserve, guardRelease, guardCommit,
+  emptyGuardState, normalizeGuardState, guardRate, guardReserve, guardRelease, guardCommit,
   fingerprintMaterial, canonicalJson,
 } from './guard.js';
 
@@ -394,7 +394,7 @@ export class OrbitGuard {
     const body = await request.json().catch(() => ({}));
     const run = this.chain.then(async () => {
       if (!this.data) {
-        this.data = (await this.storage.get('guard')) || emptyGuardState();
+        this.data = normalizeGuardState(await this.storage.get('guard'));
       }
       const now = Date.now();
       let out;
@@ -403,7 +403,15 @@ export class OrbitGuard {
       else if (body.op === 'release') out = guardRelease(this.data, body.fp);
       else if (body.op === 'commit') out = guardCommit(this.data, body.fp, body.day, DAILY_SETTLE_CAP, now);
       else out = { ok: false, reason: 'unknown op' };
-      await this.storage.put('guard', this.data);
+      try {
+        await this.storage.put('guard', this.data);
+      } catch (e) {
+        // The mutation above was never persisted: drop the cached copy
+        // so the next op reloads durable state instead of acting on a
+        // burn/reservation that exists only in this isolate's memory.
+        this.data = null;
+        throw e;
+      }
       return out;
     });
     this.chain = run.then(() => {}, () => {});

@@ -56,8 +56,23 @@ function jsonDepth(v, cap = 32) {
 }
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
+// Same rule as the Worker: facilitator reasons are untrusted strings
+// (RPC URLs, account ids, secret-shaped material). Only a short plain
+// code-like reason is echoed; anything else is classified generic.
+export function sanitizeReason(reason, fallback) {
+  if (typeof reason !== 'string') return fallback;
+  const clean = reason.trim();
+  if (!clean || clean.length > 120) return fallback;
+  if (!/^[A-Za-z0-9][A-Za-z0-9 _.:/-]*$/.test(clean)) return fallback;
+  if (/S[A-Z2-7]{55}/.test(clean) || /[A-Za-z0-9+/=_-]{40,}/.test(clean)) return fallback;
+  return clean;
+}
+
 export function decodePaymentSignature(header) {
   if (!header || typeof header !== 'string' || header.length > 65536) return null;
+  // Strict base64: Buffer.from silently ignores junk characters, so
+  // '!!!<valid>' would decode — a malformed header must be malformed.
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(header.trim()) || header.trim().length % 4 === 1) return null;
   try {
     const payload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
     if (!isPlainObj(payload) || payload.x402Version !== 2
@@ -129,6 +144,9 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
   // client's copy for amount/recipient/asset. (Cheap rejects stay outside
   // the queue so garbage never blocks a real settlement.)
   const a = payload.accepted;
+  if (!requirements || typeof requirements !== 'object') {
+    return { ok: false, error: 'payment requirements missing' };
+  }
   if (a.scheme !== requirements.scheme || a.network !== requirements.network
     || String(a.amount) !== String(requirements.amount)
     || a.asset !== requirements.asset || a.payTo !== requirements.payTo
@@ -163,7 +181,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
       return { ok: false, error: 'facilitator verify failed' };
     }
     if (!verified?.isValid) {
-      return { ok: false, error: 'facilitator verify failed: ' + (verified?.invalidReason || 'invalid payment') };
+      return { ok: false, error: 'facilitator verify failed: ' + sanitizeReason(verified?.invalidReason, 'invalid payment') };
     }
     // Burn the payload (persisted by the injected guard) BEFORE settling:
     // a crash or a settle failure must never make it reusable, because the
@@ -183,7 +201,7 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
       return { ok: false, error: 'facilitator settle failed' };
     }
     if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
-      return { ok: false, error: 'facilitator settle failed: ' + (settled?.errorReason || 'no transaction hash returned') };
+      return { ok: false, error: 'facilitator settle failed: ' + sanitizeReason(settled?.errorReason, 'no transaction hash returned') };
     }
     return {
       ok: true,

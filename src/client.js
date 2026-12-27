@@ -231,9 +231,13 @@ export class OrbitLensClient {
   // Attest a payment intent + counterfactual policy replay (operator server).
   async attestIntent(intent, extra = {}, opts = {}) {
     if (!this.guardUrl) throw new Error('guardUrl required for attestIntent (operator server)');
+    // extra may carry agentId/variants only: spreading it after
+    // `intent` would let extra.intent silently replace the intent the
+    // caller meant to attest.
+    const { agentId, variants } = extra && typeof extra === 'object' ? extra : {};
     return this.#json(`${this.guardUrl}/api/intent`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ intent, ...extra }),
+      body: JSON.stringify({ intent, agentId, variants }),
     }, { ...opts, auth: true });
   }
 

@@ -3,7 +3,8 @@
 Two surfaces. Do not confuse them: the **public Worker** is live on
 Stellar mainnet today; the **operator server** (`npm start`,
 `127.0.0.1:4177`) is local code, including the newest upgrade
-surfaces, which are not pushed/deployed until the owner approves.
+surfaces, which are pushed in this repo and self-hosted — the public
+Worker/Pages site do not serve them.
 
 ## Public Worker (live, mainnet)
 
@@ -39,7 +40,7 @@ Paid locally (testnet terms by design, so a laptop never silently
 spends real funds): `GET /api/paid/weather` and siblings under
 `/api/paid/` — 402 terms, own facilitator verifies + settles.
 
-### Upgrade surfaces (local, tested, not deployed)
+### Upgrade surfaces (pushed, self-hosted; not on the public Worker/site)
 
 - `POST /api/intent` — payment-intent attestation: hash-bound intent
   (agent, payee, amount, asset, network, host, resource, category,

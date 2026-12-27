@@ -96,6 +96,18 @@ headers present, paid resource still 402 pubnet USDC); check with
   `npm run demo:intent`. API map: [`docs/API.md`](docs/API.md),
   threat model: [`SECURITY.md`](SECURITY.md), runnable integration:
   [`examples/agent-integration.mjs`](examples/agent-integration.mjs).
+- **Supply chain (offline-enforced, CI pending owner activation):**
+  exact-pinned npm deps + lockfile integrity/registry checks, no
+  install scripts, exact-pinned `soroban-sdk` with crates.io +
+  checksum verification for both contracts, Dependabot (npm +
+  actions + cargo, weekly + cooldown), deterministic CycloneDX SBOM
+  (`sbom.cdx.json`, 468 components, drift-checked), tracked-file
+  secret-content scan — all inside `npm test`
+  (`scripts/check-supply-chain.mjs`). Honest gaps: GitHub CI is not
+  active yet (prepared SHA-pinned workflow in `docs/workflows/`,
+  token has no `workflow` scope), `npm audit` is unverified in this
+  environment (registry 403), and the SBOM is an unsigned inventory,
+  not provenance. Detail: [`docs/SUPPLY_CHAIN.md`](docs/SUPPLY_CHAIN.md).
 
 ## Traction, honestly (no fake users)
 

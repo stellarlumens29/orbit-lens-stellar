@@ -33,10 +33,28 @@ export function emptyGuardState() {
   return { replay: {}, settles: {}, rates: {} };
 }
 
+export const MAX_RATE_KEYS = 4096;
+// Real fingerprints are sha256 hex; the pure transitions accept any
+// safe key shape but never prototype-polluting names.
+const FP_RE = /^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]{1,128}$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// DO storage is trusted-but-corruptible: a hand-edited or partially
+// written state must degrade to empty buckets, never crash the guard
+// (a crash on the money path is a 500; empty + cap checks fail safe
+// because the on-chain auth nonce is the replay backstop).
+export function normalizeGuardState(state) {
+  const bucket = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const src = bucket(state);
+  return { replay: bucket(src.replay), settles: bucket(src.settles), rates: bucket(src.rates) };
+}
+
 function prune(state, now) {
+  Object.assign(state, normalizeGuardState(state));
   for (const [fp, e] of Object.entries(state.replay)) {
-    const ttl = e.status === 'burned' ? BURN_TTL_MS : RESERVATION_TTL_MS;
-    if (!e || !Number.isFinite(e.at) || now - e.at > ttl) delete state.replay[fp];
+    const ttl = e?.status === 'burned' ? BURN_TTL_MS : RESERVATION_TTL_MS;
+    if (!FP_RE.test(fp) || !e || typeof e !== 'object'
+      || !Number.isFinite(e.at) || now - e.at > ttl) delete state.replay[fp];
   }
   const today = new Date(now).toISOString().slice(0, 10);
   for (const day of Object.keys(state.settles)) {
@@ -51,7 +69,13 @@ function prune(state, now) {
 // Returns { limited, count }. Counts this request.
 export function guardRate(state, ip, limit, now = Date.now()) {
   prune(state, now);
-  const key = `${ip}:${Math.floor(now / 60000)}`;
+  const key = `${String(ip || 'unknown').slice(0, 64)}:${Math.floor(now / 60000)}`;
+  // Memory bound under IP spray: a brand-new bucket beyond the cap is
+  // limited (fail closed for the sprayer, existing clients unaffected)
+  // instead of growing DO storage without bound inside one minute.
+  if (!(key in state.rates) && Object.keys(state.rates).length >= MAX_RATE_KEYS) {
+    return { limited: true, count: limit + 1 };
+  }
   const count = (Number(state.rates[key]) || 0) + 1;
   state.rates[key] = count;
   return { limited: count > limit, count };
@@ -68,6 +92,11 @@ function reservedOn(state, day) {
 // Returns { ok:true } or { ok:false, reason:'replay'|'cap' }.
 export function guardReserve(state, fp, day, cap, now = Date.now()) {
   prune(state, now);
+  // fp/day are object keys: '__proto__' & friends must never reach the
+  // state maps (prototype pollution / cap-count corruption).
+  if (!FP_RE.test(String(fp || '')) || !DAY_RE.test(String(day || ''))) {
+    return { ok: false, reason: 'replay' };
+  }
   if (state.replay[fp]) return { ok: false, reason: 'replay' };
   const used = (Number(state.settles[day]) || 0) + reservedOn(state, day);
   if (used >= cap) return { ok: false, reason: 'cap' };
@@ -76,7 +105,9 @@ export function guardReserve(state, fp, day, cap, now = Date.now()) {
 }
 
 export function guardRelease(state, fp) {
-  if (state.replay[fp]?.status === 'reserved') delete state.replay[fp];
+  Object.assign(state, normalizeGuardState(state));
+  if (FP_RE.test(String(fp || ''))
+    && state.replay[fp]?.status === 'reserved') delete state.replay[fp];
   return { ok: true };
 }
 
@@ -89,6 +120,9 @@ export function guardRelease(state, fp) {
 // walk straight past the daily cap (PoC: cap=1, 3 commits, 3 settles).
 export function guardCommit(state, fp, day, cap, now = Date.now()) {
   prune(state, now);
+  if (!FP_RE.test(String(fp || '')) || !DAY_RE.test(String(day || ''))) {
+    return { ok: false, reason: 'replay' };
+  }
   const e = state.replay[fp];
   if (e?.status === 'burned') return { ok: false, reason: 'replay' };
   if (e?.status !== 'reserved') {
@@ -143,7 +177,7 @@ export function fingerprintMaterial(payload) {
 }
 
 export function canonicalJson(v) {
-  return v === null || typeof v !== 'object' ? JSON.stringify(v)
+  return v === null || typeof v !== 'object' ? (JSON.stringify(v) ?? 'null')
     : Array.isArray(v) ? '[' + v.map(canonicalJson).join(',') + ']'
     : '{' + Object.keys(v).sort()
       .map((k) => JSON.stringify(k) + ':' + canonicalJson(v[k])).join(',') + '}';

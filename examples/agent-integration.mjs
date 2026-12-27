@@ -10,13 +10,14 @@ import { OrbitLensClient, mcpManifest } from '../src/client.js';
 const client = new OrbitLensClient({
   // Public paid endpoint (live, mainnet): discovery + 402 terms.
   baseUrl: 'https://orbit-lens-paid.shocking-axolotl.workers.dev',
-  // Your Orbit Guard operator server (local upgrade, not deployed):
+  // Your Orbit Guard operator server (self-hosted, pushed in this repo):
   guardUrl: process.env.ORBIT_GUARD_URL || 'http://127.0.0.1:4177',
   token: process.env.ORBIT_TOKEN || null, // operator token, if set
 });
 
-// 1. What does the paid endpoint charge, and to whom? (Discovery is
-//    code-ready; if this 404s it is not deployed yet — see judge-smoke.)
+// 1. What does the paid endpoint charge, and to whom? (Discovery +
+//    OpenAPI live since the 27 Dec 2026 worker redeploy, verified 200;
+//    re-check read-only with: node scripts/judge-smoke.mjs)
 console.log('discovery:', (await client.discovery()).body);
 
 // 2. Unpaid probe -> 402 terms for your own x402 exact signer.

@@ -23,7 +23,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Runtime versions (runner-preinstalled Node, no extra action)
-        run: node --version && npm --version
+        run: |
+          node --version && npm --version
+          node -e "const m=+process.versions.node.split('.')[0]; if(m<20){console.error('Node >=20 required, got '+process.versions.node); process.exit(1)}"
+          cargo --version || echo "cargo not on runner: contract tests are local-only, JS suite still gates" 
       - name: Install exact lockfile tree
         run: npm ci
       - name: Supply-chain contract (pins, lockfile integrity, workflow, tracked secrets)

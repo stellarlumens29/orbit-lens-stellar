@@ -64,7 +64,9 @@ function assetParts(asset) {
 export function extractParties(opIn, network = null) {
   const op = safeOp(opIn);
   const changes = safeChanges(op);
-  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  // Mint/burn/clawback legs name no payer->payee payment.
+  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network)
+    && (!c.type || c.type === 'transfer'));
   let payer = null; let payee = null; let amount = null;
   for (const c of known) {
     const amt = parseAmount(c.amount);
@@ -100,7 +102,7 @@ export function extractParties(opIn, network = null) {
 }
 
 export function classifyOp(opIn, network = null) {
-  const op = safeOp(opIn);
+  const op = { ...safeOp(opIn) }; // never mutate the caller's op
   if (typeof op.type !== 'string') op.type = 'unknown';
   const reasons = [];
   const counterevidence = [];
