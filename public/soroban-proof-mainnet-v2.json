@@ -1,0 +1,76 @@
+{
+  "contract": "orbit-guard-policy-opt-noevents",
+  "network": "mainnet",
+  "revision": "v2 instance redeployed 28 Dec 2026 owner ACC 13:11 WIB: distinct cold admin + fresh facilitator, fresh instance from already-uploaded wasm hash (no re-upload)",
+  "wasm_hash": "cd8e4f7772f37a57e6ce99aa79268bbd596b7dccc1ebdabb7faf276a7163a2f9",
+  "payment_bound_status": "NOT live in this wasm: authorize_bound/transfer_admin wasm (10413 B, sha256 41b0defbebddb3ea1f340fa9e25b417125e1bea7b061c7e474bfe56c61d41d42) simulates 16.8737853 XLM upload fee on mainnet RPC, exceeding held balances; goes live only after top-up covers upload",
+  "contract_id": "CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ",
+  "admin": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP",
+  "facilitator_v2": "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I",
+  "legacy_facilitator": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "steps": {
+    "fund_admin": {
+      "hash": "578c428b9a052eb0c68380210cf5a8615150271dd68878fdaac16183a78beac4",
+      "amount_xlm": "1.6"
+    },
+    "fund_facilitator": {
+      "hash": "2a0c005e57462cee65de809b61bb3ac83aefe6bc51636bff0193f2f0a5a995cd",
+      "amount_xlm": "2"
+    },
+    "create": {
+      "hash": "d320d1f8ad1bfdcec1ba30b35eab4fdf2e3e850c8a91dce73d978ed1984fd054",
+      "ledger": 66229417,
+      "sim_min_resource_fee_stroops": "209017"
+    },
+    "init": {
+      "hash": "441482fa9fbc5a9ade41d90fcee82b59046d57d434261f3e1990a51793389e08",
+      "ledger": 66229418,
+      "sim_min_resource_fee_stroops": "222631"
+    },
+    "set_policy": {
+      "hash": "bc748ac2316db552a8addc833b0f7ed28d3f8c17e5f7588ad44dbee07dcb3fb3",
+      "ledger": 66229419,
+      "sim_min_resource_fee_stroops": "716180"
+    },
+    "topup_agent": {
+      "hash": "7beeea6f3668bcb944fd0469242e88e551d53cab97c8fc769ac6012b8d669a30",
+      "amount_xlm": "0.3"
+    },
+    "allow": {
+      "hash": "5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64",
+      "ledger": 66229423,
+      "sim_min_resource_fee_stroops": "597415"
+    },
+    "approved": {
+      "hash": "56dbac126e4d774425b4ac619dc2088d24ff6b8f95504b31a2e08ff731e4525e",
+      "ledger": 66229451,
+      "sim_min_resource_fee_stroops": "418500"
+    }
+  },
+  "state_after": {
+    "spent_today": "OK:4000000",
+    "decision_count": "OK:2"
+  },
+  "balances_end_xlm": {
+    "admin": "1.4746617",
+    "facilitator_v2": "2.0000000",
+    "legacy": "1.8654470",
+    "agent": "1.8681901"
+  },
+  "checks": {
+    "allow_returned_false": true,
+    "needs_approval_error_11": true,
+    "approved_returned_true": true,
+    "deny_cap_error_6": true,
+    "deny_stranger_error_5": true,
+    "spent_final_4000000": true,
+    "count_final_2": true,
+    "admin_distinct_from_facilitator_v2": true,
+    "admin_distinct_from_legacy": true
+  },
+  "all_checks_pass": true,
+  "explorer": "https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ",
+  "verified_at": "2026-12-28T06:19:17.861Z"
+}

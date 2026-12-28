@@ -52,9 +52,13 @@ has to reverse-engineer which claims are enforced and which are not.
    payee+amount+asset+expiry-ledger+intent-hash recorded, expired /
    zero-hash / agent-as-asset / >~58d window rejected before any
    state change, Rust tests 5/5 per contract). The live mainnet
-   contract predates it, so binding is enforced only after an
-   owner-ACC redeploy — until then this limitation stands.
-2. **Facilitator key = contract admin key (live).** Everything
+   v2 contract (`CBFOJAVP…RUSQ`, 28 Dec 2026) is a fresh instance
+   of the already-uploaded wasm, so binding is not live yet: the
+   payment-bound wasm (10,413 B) simulates a 16.8737853 XLM upload
+   fee on mainnet RPC, exceeding held balances (~13–14 XLM top-up
+   to the admin would cover upload + create/init). Until then this
+   limitation stands, honestly.
+2. **Facilitator key = contract admin key (fixed live 28 Dec 2026).** Everything
    inside our control is now maximal and fail-closed: the guard
    covers facilitator/contractAdmin/deployer/merchant/agent,
    `npm run check:keys` dry-runs the declared separation (public
@@ -66,16 +70,20 @@ has to reverse-engineer which claims are enforced and which are not.
    refuses to reuse the facilitator as admin, and the contract
    source now has `get_admin`/`transfer_admin` (current + incoming
    admin must both authenticate, same-address rejected, Rust tests).
-   What code cannot do: the **live** mainnet contract predates
-   `transfer_admin`, so separating live roles needs an owner-ACC
-   redeploy with a distinct admin + Worker secret update + funds.
-   Until then, compromise of that one hot key is compromise of both
-   roles. Runbook: fresh facilitator + admin accounts, fund
-   facilitator minimally (fees only), keep admin cold, declare the
-   `ORBIT_*_PUBKEY` vars, `npm run check:keys` until
-   `provenSeparate=true`, set `ORBIT_REQUIRE_KEY_SEPARATION=1`,
-   redeploy + update Worker secret on owner ACC, verify 402 terms
-   and one settle, retire the shared key.
+   Owner ACC 28 Dec 2026 executed the runbook: fresh cold admin
+   `GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP`,
+   fresh hot facilitator
+   `GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I`
+   (2 XLM, fees only), v2 contract instance
+   `CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ`
+   initialised by the distinct admin, Worker secret rotated under
+   `ORBIT_REQUIRE_KEY_SEPARATION=1`, 402 terms + discovery verified,
+   one 0.01 USDC settle through the new facilitator
+   (tx `25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700`,
+   forged rejected, replay 409). The legacy shared key
+   `GBGEGVP3…7446` no longer serves either live role. Remaining:
+   `transfer_admin` itself is source-only until the payment-bound
+   wasm upload is funded (limitation 1).
 3. **No external users yet.** Every settled payment so far is our own
    agent proving the rails. Self-traffic is never presented as
    adoption anywhere in this repo.
@@ -87,14 +95,11 @@ has to reverse-engineer which claims are enforced and which are not.
    this repo and run self-hosted (`npm start`); the public Worker
    (paid endpoint + discovery + OpenAPI) and Pages site do not serve
    them.
-6. **Worker guard hardening is repo-side until redeploy.** The
-   27 Dec 2026 audit fixes to `worker/src/` (corrupt-state
-   normalisation, rate-key bound, strict base64, signer derive-check)
-   are tested in this repo; the live Worker still runs the
-   27 Dec discovery redeploy until the owner redeploys
-   (`scripts/deploy-paid-worker.py`, now requiring
-   `ORBIT_CF_ACCOUNT_ID`). Discovery/OpenAPI/402 terms live today are
-   unaffected either way.
+6. **Worker guard hardening is live.** The audit fixes to
+   `worker/src/` (corrupt-state normalisation, rate-key bound,
+   strict base64, signer derive-check) were redeployed with the
+   28 Dec 2026 facilitator rotation and verified live (402 pubnet
+   terms, discovery facilitator = rotated key, judge-smoke pass).
 
 ## Reporting
 

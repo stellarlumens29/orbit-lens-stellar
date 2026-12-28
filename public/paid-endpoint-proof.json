@@ -6,8 +6,8 @@
   "usdcIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
   "payer": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
   "payTo": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
-  "facilitator": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
-  "guardContract": "CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I",
+  "facilitator": "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I",
+  "guardContract": "CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ",
   "public402": {
     "status": 402,
     "accepts": [
@@ -31,8 +31,8 @@
   "buyUsdc": null,
   "paid200": {
     "status": 200,
-    "txHash": "c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8",
-    "explorer": "https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8"
+    "txHash": "25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700",
+    "explorer": "https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700"
   },
   "replayRejected": {
     "status": 409,
@@ -42,23 +42,10 @@
   "settleFeeStroops": "12104",
   "balances_start": {
     "facilitator": {
-      "xlm": 5.7664874
+      "xlm": 2
     },
     "agent": {
-      "xlm": 1.6198228,
-      "usdc": 0.1
-    },
-    "merchant": {
-      "xlm": 1.60009,
-      "usdc": 0.1
-    }
-  },
-  "balances_end": {
-    "facilitator": {
-      "xlm": 5.765277
-    },
-    "agent": {
-      "xlm": 1.6198228,
+      "xlm": 1.8681901,
       "usdc": 0.09
     },
     "merchant": {
@@ -66,5 +53,18 @@
       "usdc": 0.11
     }
   },
-  "at": "2026-12-26T16:18:25.362Z"
+  "balances_end": {
+    "facilitator": {
+      "xlm": 1.9987896
+    },
+    "agent": {
+      "xlm": 1.8681901,
+      "usdc": 0.08
+    },
+    "merchant": {
+      "xlm": 1.60009,
+      "usdc": 0.12
+    }
+  },
+  "at": "2026-12-28T06:21:11.278Z"
 }

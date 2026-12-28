@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # apart; default is the current live facilitator. Deploy refuses a
 # facilitator that equals any other declared role, and refuses an
 # unproven declaration when ORBIT_REQUIRE_KEY_SEPARATION=1.
-EXPECTED_FACILITATOR = os.environ.get("ORBIT_FACILITATOR_PUBKEY", "").strip() or "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446"
+EXPECTED_FACILITATOR = os.environ.get("ORBIT_FACILITATOR_PUBKEY", "").strip() or "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I"
 if not re.fullmatch(r"G[A-Z2-7]{55}", EXPECTED_FACILITATOR):
     raise SystemExit("ORBIT_FACILITATOR_PUBKEY shape invalid, refusing deploy")
 _ROLE_ENV = {"contractAdmin": "ORBIT_CONTRACT_ADMIN_PUBKEY", "merchant": "ORBIT_MERCHANT_PUBKEY",

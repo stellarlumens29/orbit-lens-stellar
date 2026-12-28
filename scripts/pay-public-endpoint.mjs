@@ -20,7 +20,7 @@ if (process.env.ORBIT_CONFIRM_MAINNET_PAY !== '1') {
   throw new Error('set ORBIT_CONFIRM_MAINNET_PAY=1 to run this mainnet spend script (rerun pays again)');
 }
 const EXPECT = {
-  facilitator: 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446',
+  facilitator: 'GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I',
   agent: 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6',
   merchant: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
 };
@@ -168,7 +168,7 @@ const proof = {
   payer: EXPECT.agent,
   payTo: EXPECT.merchant,
   facilitator: EXPECT.facilitator,
-  guardContract: 'CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I',
+  guardContract: 'CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ',
   public402: { status: r402.status, accepts: body402.accepts },
   forgedRejected: { status: rForged.status, error: forgedBody.error || null },
   buyUsdc: buyStep,

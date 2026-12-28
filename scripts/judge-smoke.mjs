@@ -62,7 +62,7 @@ check('discovery terms match paid terms',
   disc.json?.resources?.[0]?.amount === EXPECT.amount
   && disc.json?.resources?.[0]?.payTo === EXPECT.payTo
   && disc.json?.resources?.[0]?.asset === EXPECT.asset
-  && disc.json?.resources?.[0]?.facilitator === 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446'
+  && disc.json?.resources?.[0]?.facilitator === 'GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I'
   && typeof disc.json?.resources?.[0]?.url === 'string'
   && disc.json.resources[0].url.endsWith('/api/paid/orbit-snapshot')
   && disc.json?.network === EXPECT.network);

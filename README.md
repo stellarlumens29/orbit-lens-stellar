@@ -18,10 +18,14 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
 ## Judge path (60 seconds, read-only, no keys)
 
-1. **Mainnet contract:** Orbit Guard policy contract
-   [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I)
-   on Stellar mainnet. ALLOW `authorize` tx
-   [`55be1c69…c7f`](https://stellar.expert/explorer/public/tx/55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f).
+1. **Mainnet contract (v2, admin-distinct):** Orbit Guard policy contract
+   [`CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ`](https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ)
+   on Stellar mainnet, redeployed 28 Dec 2026 with a distinct cold admin
+   (`GBSXF7SL…Q6ZSP`) and a fresh hot facilitator (`GBLIFPUX…IJV7I`,
+   Worker secret rotated, settle-proven below); ALLOW `authorize` tx
+   [`5109263c…b64`](https://stellar.expert/explorer/public/tx/5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64),
+   proof [`public/soroban-proof-mainnet-v2.json`](public/soroban-proof-mainnet-v2.json).
+   The v1 contract `CCK5PKUX…FWTC4I` remains on-chain as history.
    Honest scope: `authorize` records the spend and burns the nonce
    on-chain after checking caps/allowlist/pause; it does not itself move
    USDC and is not bound to a transfer/asset/expiry — on mainnet it is
@@ -31,8 +35,9 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
    co-signer setup below, where an agent-only payment is rejected
    on-chain (`op_bad_auth`) and only a guard co-signature settles.
 2. **Mainnet USDC settle:** the public paid endpoint was paid 0.01 USDC
-   end to end, settle tx
-   [`c1b92314…bc8`](https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8).
+   end to end through the rotated facilitator (28 Dec 2026), settle tx
+   [`25c521fc…700`](https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700)
+   (forged rejected, replay 409; earlier v1 settle `c1b92314…bc8`).
 3. **402 terms, unpaid:**
    `curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot`
    answers `402` with `stellar:pubnet` USDC terms; forged payloads are
@@ -80,8 +85,10 @@ headers present, paid resource still 402 pubnet USDC); check with
   `transfer_admin` (both admins authenticate). Every intent decision
   hash-links into a tamper-evident audit chain (secret-shaped fields
   stripped). Undeclared roles are unknown, not proven separate — the
-  live contract predates `transfer_admin`, so separating live keys
-  still needs an owner-ACC redeploy (see SECURITY.md).
+  live v2 contract (28 Dec 2026) runs a distinct cold admin and a
+  fresh facilitator; `transfer_admin`/`authorize_bound` source is
+  not in the live wasm yet — its upload simulates 16.87 XLM, above
+  held balances, so that step waits on a top-up (see SECURITY.md).
 - **SDK + stdio MCP server + pricing model** (`src/client.js`, `src/mcp-server.mjs`,
   `src/pricing.js`, `GET /api/mcp`, `GET /api/pricing`): zero-dependency
   client and MCP-shaped decision/read tools (no signing, no custody),
