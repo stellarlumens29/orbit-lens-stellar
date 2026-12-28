@@ -105,9 +105,9 @@ export function keyRotationPlan(roles = {}) {
       'fund facilitator minimally for fees only; keep contract admin cold/offline',
       'declare ORBIT_FACILITATOR_PUBKEY, ORBIT_CONTRACT_ADMIN_PUBKEY, ORBIT_MERCHANT_PUBKEY (and ORBIT_AGENT_PUBKEY/ORBIT_DEPLOYER_PUBKEY when known)',
       'run npm run check:keys until provenSeparate=true, then set ORBIT_REQUIRE_KEY_SEPARATION=1',
-      'owner ACC required: redeploy guard contract with the separate admin (live contract has no transfer_admin), update worker FACILITATOR_SECRET, verify 402 terms + one settle, retire the shared key',
+      'owner ACC required for any live change: redeploy/rotate with the separate admin, update worker FACILITATOR_SECRET, verify 402 terms + one settle, retire the shared key (done live 28 Dec 2026: v2 contract CBFOJAVP…CRUSQ, cold admin GBSXF7SL…Q6ZSP, hot facilitator GBLIFPUX…IJV7I, settle 25c521fc…; transfer_admin/authorize_bound remain source-only until the payment-bound wasm upload is funded)',
     ],
-    scope: 'declared public keys only; live rotation needs owner ACC, funds and deploy — this plan proves declaration shape, not on-chain state',
+    scope: 'declared public keys only; this plan proves declaration shape, not on-chain state — live separation is proven by public/soroban-proof-mainnet-v2.json + scripts/verify-mainnet.mjs',
   };
 }
 

@@ -70,9 +70,22 @@ has to reverse-engineer which claims are enforced and which are not.
    v2 contract (`CBFOJAVP…RUSQ`, 28 Dec 2026) is a fresh instance
    of the already-uploaded wasm, so binding is not live yet: the
    payment-bound wasm (10,413 B) simulates a 16.8737853 XLM upload
-   fee on mainnet RPC, exceeding held balances (~13–14 XLM top-up
-   to the admin would cover upload + create/init). Until then this
-   limitation stands, honestly.
+   fee on mainnet RPC, exceeding held balances. Re-verified live
+   28 Dec 2026 evening: all five demo accounts hold 8.8071784 XLM
+   total (admin 1.4746617, facilitator 1.9987896, legacy 1.8654470,
+   agent 1.8681901, merchant 1.6000900), so pooling every demo
+   wallet still cannot fund the upload without breaking reserves
+   and key separation. A micro variant (tuple bound record, two
+   getters dropped, Rust tests 5/5) measured 9,477 B / 16.2759447
+   XLM simulated — only ~0.6 XLM cheaper for a worse API, rejected.
+   soroban-sdk 30.1.0 passes `cargo test` 5/5 on that variant but
+   its wasm build requires stellar-cli v30 tooling, so the live
+   25.3.2 build path stays. Exact unblock: transfer 16 XLM to the
+   cold admin `GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP`
+   (admin then holds ~17.47 XLM, covering the 16.87 XLM simulated
+   upload plus create/init/set_policy/authorize_bound invokes),
+   then upload + fresh instance + proof + docs in one run. Until
+   then this limitation stands, honestly.
 2. **Facilitator key = contract admin key (fixed live 28 Dec 2026).** Everything
    inside our control is now maximal and fail-closed: the guard
    covers facilitator/contractAdmin/deployer/merchant/agent,
