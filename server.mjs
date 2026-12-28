@@ -21,7 +21,7 @@ import { createIndexer, resolveIndexFile, resolveHorizon, queryCatalog, toCsv } 
 import { validateAgent, evaluateAgent, usageFromLedger, mergeUsage, backtest, walletRisk, planRoute, alertPayload, sdkSnippet, STELLAR_ACCOUNT_RE } from './src/control.js';
 import { attestIntent, createNonceRegistry } from './src/intent.js';
 import { unitEconomics } from './src/pricing.js';
-import { checkKeySeparation, assertKeySeparation, auditAppend, auditVerify, AUDIT_CAP } from './src/audit.js';
+import { checkKeySeparation, assertKeySeparation, keyRotationPlan, auditAppend, auditVerify, AUDIT_CAP } from './src/audit.js';
 import { mcpManifest } from './src/client.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +55,7 @@ const keyRoles = {
   contractAdmin: envTrim(process.env.ORBIT_CONTRACT_ADMIN_PUBKEY),
   deployer: envTrim(process.env.ORBIT_DEPLOYER_PUBKEY),
   merchant: envTrim(process.env.ORBIT_MERCHANT_PUBKEY),
+  agent: envTrim(process.env.ORBIT_AGENT_PUBKEY),
 };
 try {
   assertKeySeparation(keyRoles,
@@ -781,6 +782,7 @@ async function handle(req, res) {
   if (u.pathname === '/api/security') {
     return send(res, 200, {
       keySeparation: checkKeySeparation(keyRoles),
+      keyRotation: keyRotationPlan(keyRoles),
       requireKeySeparation: process.env.ORBIT_REQUIRE_KEY_SEPARATION === '1',
       auditChain: auditVerify(auditChain),
       honestScope: 'undeclared roles are unknown, not proven separate; live facilitator/admin rotation still needs the owner',

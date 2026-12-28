@@ -29,13 +29,25 @@ const kp = (n) => {
   }
   return pair;
 };
-const admin = kp('facilitator'), agent = kp('agent'), merchant = kp('merchant');
+// Key separation (28 Dec 2026): a future mainnet deploy must NOT
+// reuse the hot facilitator key as contract admin. Requires a
+// distinct keys.admin entry; the live contract predates
+// transfer_admin, so separation = redeploy with this distinct admin.
+const admin = kp('admin'), agent = kp('agent'), merchant = kp('merchant');
+const facilitatorPub = keys?.facilitator?.publicKey;
+if (!facilitatorPub || [admin, agent, merchant].some((k) => k.publicKey() === facilitatorPub)) {
+  throw new Error('key separation violated: admin/agent/merchant must differ from facilitator, refusing mainnet deploy');
+}
+if (new Set([admin, agent, merchant].map((k) => k.publicKey())).size !== 3) {
+  throw new Error('key separation violated: admin/agent/merchant not pairwise distinct, refusing mainnet deploy');
+}
 
 const EXPECTED = {
-  admin: 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446',
+  admin: (process.env.ORBIT_CONTRACT_ADMIN_PUBKEY || '').trim(),
   agent: 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6',
   merchant: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
 };
+if (!EXPECTED.admin) throw new Error('set ORBIT_CONTRACT_ADMIN_PUBKEY to the distinct contract admin, refusing mainnet deploy');
 for (const [name, k] of [['admin', admin], ['agent', agent], ['merchant', merchant]]) {
   if (k.publicKey() !== EXPECTED[name]) throw new Error(`key mismatch ${name}`);
 }

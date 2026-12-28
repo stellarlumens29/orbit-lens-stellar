@@ -23,7 +23,26 @@ CONNECTION = "custom.cloudflare"
 HOSTS = ["api.cloudflare.com"]
 SCRIPT = "orbit-lens-paid"
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_FACILITATOR = "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446"
+# Rotation-ready: pin the facilitator via env after rotating keys
+# apart; default is the current live facilitator. Deploy refuses a
+# facilitator that equals any other declared role, and refuses an
+# unproven declaration when ORBIT_REQUIRE_KEY_SEPARATION=1.
+EXPECTED_FACILITATOR = os.environ.get("ORBIT_FACILITATOR_PUBKEY", "").strip() or "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446"
+if not re.fullmatch(r"G[A-Z2-7]{55}", EXPECTED_FACILITATOR):
+    raise SystemExit("ORBIT_FACILITATOR_PUBKEY shape invalid, refusing deploy")
+_ROLE_ENV = {"contractAdmin": "ORBIT_CONTRACT_ADMIN_PUBKEY", "merchant": "ORBIT_MERCHANT_PUBKEY",
+             "agent": "ORBIT_AGENT_PUBKEY", "deployer": "ORBIT_DEPLOYER_PUBKEY"}
+_declared = {r: os.environ.get(n, "").strip() for r, n in _ROLE_ENV.items()}
+for _role, _val in _declared.items():
+    if _val and not re.fullmatch(r"[GC][A-Z2-7]{55}", _val):
+        raise SystemExit(f"{_ROLE_ENV[_role]} shape invalid, refusing deploy")
+    if _val and _val == EXPECTED_FACILITATOR:
+        raise SystemExit(f"facilitator key equals {_role} key, refusing deploy (rotate keys apart first)")
+_vals = [v for v in _declared.values() if v]
+if len(_vals) != len(set(_vals)):
+    raise SystemExit("declared role keys are not pairwise distinct, refusing deploy")
+if os.environ.get("ORBIT_REQUIRE_KEY_SEPARATION") == "1" and not (_declared["contractAdmin"] and _declared["merchant"]):
+    raise SystemExit("ORBIT_REQUIRE_KEY_SEPARATION=1 but contractAdmin/merchant undeclared, refusing deploy")
 ACCT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 

@@ -436,4 +436,28 @@ assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
   assert.match(supply, /\.github\/workflows\/ci\.yml/, 'supply checker validates real workflow');
 }
 
+
+{
+  // Key separation maximal (28 Dec): agent role, rotation plan,
+  // deploy-script refusals, contract transfer_admin source.
+  const { checkKeySeparation, keyRotationPlan } = await import('../src/audit.js');
+  assert.equal(checkKeySeparation({ facilitator: A, agent: A }).ok, false,
+    'facilitator=agent reuse detected');
+  const sharedPlan = keyRotationPlan({ facilitator: A, contractAdmin: A, merchant: B });
+  assert.equal(sharedPlan.provenSeparate, false);
+  assert.ok(sharedPlan.blockers.some((x) => x.includes('facilitator+contractAdmin')));
+  const emptyPlan = keyRotationPlan({});
+  assert.equal(emptyPlan.provenSeparate, false, 'undeclared never proves separation');
+  assert.equal(emptyPlan.missing.length, 3);
+  const okPlan = keyRotationPlan({ facilitator: A, contractAdmin: B, merchant: 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446' });
+  assert.equal(okPlan.provenSeparate, true);
+  assert.equal(okPlan.blockers.length, 0);
+  const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+  assert.match(read('scripts/deploy-paid-worker.py'), /facilitator key equals/);
+  assert.match(read('scripts/soroban-deploy-mainnet.mjs'), /must differ from facilitator/);
+  assert.match(read('contracts/orbit-guard-policy/src/lib.rs'), /transfer_admin/);
+  assert.match(read('contracts/orbit-guard-policy-opt/src/lib.rs'), /transfer_admin/);
+  assert.match(read('scripts/key-separation-check.mjs'), /secret-shaped/);
+}
+
 console.log('audit-regressions: all assertions passed');

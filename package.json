@@ -30,7 +30,8 @@
     "demo:intent": "node scripts/intent-demo.mjs",
     "test:hardening": "node test/client-worker-hardening.mjs",
     "check:supply": "node scripts/check-supply-chain.mjs",
-    "sbom": "node scripts/generate-sbom.mjs"
+    "sbom": "node scripts/generate-sbom.mjs",
+    "check:keys": "node scripts/key-separation-check.mjs"
   },
   "type": "module",
   "version": "1.0.0",

@@ -17,6 +17,7 @@ pub enum Error {
     DuplicateNonce = 10,
     NeedsApproval = 11,
     SelfPayment = 12,
+    SameAdmin = 13,
 }
 
 const TTL_THRESHOLD: u32 = 50_000;
@@ -88,6 +89,20 @@ impl OrbitGuardPolicy {
     #[inline(never)]
     fn extend_instance(env: &Env) {
         env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    pub fn get_admin(env: Env) -> Result<Address, Error> {
+        env.storage().instance().get(&1u32).ok_or(Error::NotInitialized)
+    }
+
+    pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), Error> {
+        let current: Address = env.storage().instance().get(&1u32).ok_or(Error::NotInitialized)?;
+        current.require_auth();
+        if new_admin == current { return Err(Error::SameAdmin); }
+        new_admin.require_auth();
+        env.storage().instance().set(&1u32, &new_admin);
+        Self::extend_instance(&env);
+        Ok(())
     }
 
     pub fn set_policy(env: Env, agent: Address, policy: Policy) -> Result<(), Error> {
@@ -218,6 +233,17 @@ mod test {
         assert_eq!(client.authorize_approved(&agent, &payee, &3_000_000, &2), true);
         assert_eq!(client.spent_today(&agent), 4_000_000);
         assert_eq!(client.decision_count(), 2);
+    }
+
+    #[test]
+    fn transfer_admin_rotates_and_rejects_same() {
+        let (env, client, admin, agent, payee) = setup();
+        assert_eq!(client.get_admin(), admin);
+        assert!(client.try_transfer_admin(&admin).is_err());
+        let fresh = Address::generate(&env);
+        client.transfer_admin(&fresh);
+        assert_eq!(client.get_admin(), fresh);
+        assert_eq!(client.authorize_approved(&agent, &payee, &3_000_000, &42), true);
     }
 
     #[test]

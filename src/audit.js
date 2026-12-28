@@ -21,9 +21,9 @@ const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 // contractAdmin may be a G account or C contract admin. A checksum-
 // invalid declaration proves nothing and counts as invalid.
 const ROLE_VERSIONS = {
-  facilitator: [48], merchant: [48], deployer: [48], contractAdmin: [48, 16],
+  facilitator: [48], merchant: [48], deployer: [48], contractAdmin: [48, 16], agent: [48],
 };
-export const KEY_ROLES = ['facilitator', 'contractAdmin', 'deployer', 'merchant'];
+export const KEY_ROLES = ['facilitator', 'contractAdmin', 'deployer', 'merchant', 'agent'];
 // Roles that must be declared (valid + pairwise distinct) before
 // required mode may pass. deployer is optional — a deployment may not
 // know it — but if declared it must also differ from every other role.
@@ -82,6 +82,33 @@ export function assertKeySeparation(roles, { required = false } = {}) {
     }
   }
   return r;
+}
+
+// Dry-run rotation plan from declared public keys only. Pure: no
+// secrets, no network, no signing. provenSeparate is true only when
+// every required role is declared valid and no declared role shares
+// a key — anything less is a blocker list, never a pass.
+export function keyRotationPlan(roles = {}) {
+  const r = checkKeySeparation(roles);
+  const missing = REQUIRED_KEY_ROLES.filter((role) => !r.declaredRoles.includes(role));
+  const blockers = [
+    ...missing.map((role) => 'undeclared required role: ' + role),
+    ...r.invalid.map((role) => 'invalid role key: ' + role),
+    ...r.shared.map((s) => 'shared key across roles: ' + s.roles.join('+')),
+  ];
+  return {
+    provenSeparate: blockers.length === 0,
+    declaredRoles: r.declaredRoles, missing, invalid: r.invalid, shared: r.shared,
+    blockers,
+    steps: [
+      'create fresh facilitator and contract-admin accounts (never reuse agent/merchant/deployer)',
+      'fund facilitator minimally for fees only; keep contract admin cold/offline',
+      'declare ORBIT_FACILITATOR_PUBKEY, ORBIT_CONTRACT_ADMIN_PUBKEY, ORBIT_MERCHANT_PUBKEY (and ORBIT_AGENT_PUBKEY/ORBIT_DEPLOYER_PUBKEY when known)',
+      'run npm run check:keys until provenSeparate=true, then set ORBIT_REQUIRE_KEY_SEPARATION=1',
+      'owner ACC required: redeploy guard contract with the separate admin (live contract has no transfer_admin), update worker FACILITATOR_SECRET, verify 402 terms + one settle, retire the shared key',
+    ],
+    scope: 'declared public keys only; live rotation needs owner ACC, funds and deploy — this plan proves declaration shape, not on-chain state',
+  };
 }
 
 const canonical = (v, depth = 0, ancestors = new Set()) => {

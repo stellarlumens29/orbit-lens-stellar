@@ -72,13 +72,16 @@ headers present, paid resource still 402 pubnet USDC); check with
   nonce replay all fail closed. Off-chain simulation: it does not move
   USDC and a hash binding is not a signature.
 - **Key-separation guard + audit chain** (`src/audit.js`,
-  `GET /api/security`): declared facilitator/contractAdmin/deployer/
-  merchant public keys must not be reused across roles;
-  `ORBIT_REQUIRE_KEY_SEPARATION=1` fails startup closed on reuse.
-  Every intent decision hash-links into a tamper-evident audit chain
-  (secret-shaped fields stripped). Undeclared roles are unknown, not
-  proven separate — rotating the live facilitator key away from the
-  contract admin still needs the owner.
+  `GET /api/security`, `npm run check:keys`): declared
+  facilitator/contractAdmin/deployer/merchant/agent public keys must
+  not be reused across roles; `ORBIT_REQUIRE_KEY_SEPARATION=1` fails
+  startup closed on reuse or undeclared required roles, deploy
+  scripts refuse facilitator=admin, and the contract source has
+  `transfer_admin` (both admins authenticate). Every intent decision
+  hash-links into a tamper-evident audit chain (secret-shaped fields
+  stripped). Undeclared roles are unknown, not proven separate — the
+  live contract predates `transfer_admin`, so separating live keys
+  still needs an owner-ACC redeploy (see SECURITY.md).
 - **SDK + stdio MCP server + pricing model** (`src/client.js`, `src/mcp-server.mjs`,
   `src/pricing.js`, `GET /api/mcp`, `GET /api/pricing`): zero-dependency
   client and MCP-shaped decision/read tools (no signing, no custody),
