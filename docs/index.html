@@ -5,6 +5,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Orbit Lens — Agent Payments Observatory for Stellar</title>
 <meta name="description" content="Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every local guard decision (mainnet contract records ALLOW/APPROVED only).">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Orbit Lens — Agent Payments Graded + Guarded, Live on Stellar Mainnet">
+<meta property="og:description" content="Evidence-and-policy layer for agent payments on Stellar: grades x402/MPP payments check by check, gates spend behind allowlists/caps/approval, settles USDC on mainnet. Judge path: ALLOW → SETTLE → RECEIPT → EXPLORER → 402. No external users claimed yet.">
+<meta property="og:url" content="https://stellarlumens29.github.io/orbit-lens-stellar/">
+<meta property="og:image" content="https://stellarlumens29.github.io/orbit-lens-stellar/assets/orbit-thumbnail.png">
+<meta property="og:image:width" content="1280"><meta property="og:image:height" content="720">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Orbit Lens — Live on Stellar Mainnet (x402 USDC)">
+<meta name="twitter:description" content="Agent payments graded + guarded. ALLOW → SETTLE → RECEIPT → EXPLORER → 402→200. Read-only judge path, no keys.">
+<meta name="twitter:image" content="https://stellarlumens29.github.io/orbit-lens-stellar/assets/orbit-thumbnail.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='16' fill='%23ffd166'/%3E%3Cellipse cx='50' cy='50' rx='44' ry='18' fill='none' stroke='%238fd3ff' stroke-width='6' transform='rotate(-24 50 50)'/%3E%3C/svg%3E">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://horizon.stellar.org https://mainnet.sorobanrpc.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'">
@@ -179,7 +189,7 @@
       <div><p class="step">Step 2b · Control plane</p><h2>Agents, wallets &amp; kill switch <span class="dim">non-custodial</span></h2></div>
       <span class="chip warn">No keys held · watch-only</span>
     </div>
-    <p class="hint">Wallet apps custody your keys. Orbit Lens is the control plane around any wallet: per-agent velocity caps, pause and kill switch, a watch-only live portfolio with activity risk, policy backtesting against real indexed payments, Telegram/webhook alert payloads, cross-chain USDC route planning, passkey human approval, and a copy-paste SDK guard. Orbit Lens never holds user/agent secret keys or custodies user funds; its own facilitator fee-sponsor secret lives in Cloudflare secrets (rotation pending).</p>
+    <p class="hint">Wallet apps custody your keys. Orbit Lens is the control plane around any wallet: per-agent velocity caps, pause and kill switch, a watch-only live portfolio with activity risk, policy backtesting against real indexed payments, Telegram/webhook alert payloads, cross-chain USDC route planning, passkey human approval, and a copy-paste SDK guard. Orbit Lens never holds user/agent secret keys or custodies user funds; its own facilitator fee-sponsor secret lives in Cloudflare secrets (rotated 28 Dec 2026 with the distinct cold admin / hot facilitator split).</p>
     <div id="agentGrid" class="agentGrid"><div class="skeleton">Loading agents…</div></div>
     <div class="controlGrid">
       <div class="controlBox">

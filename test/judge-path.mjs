@@ -56,4 +56,19 @@ const pkg = JSON.parse(read('package.json'));
 assert.match(pkg.description, /mainnet/, 'package description must name mainnet');
 assert.ok(!/testnet settlement proof/i.test(pkg.description), 'package description stale testnet headline');
 assert.ok(!/real testnet settlement proof/i.test(read('README.md').slice(0, 2000)), 'README headline stale testnet wording');
+
+// Thumbnail / OG / paste-ready pack gate: judge-facing preview must
+// exist, be 1280x720, and keep honest caps (no fake traction/bound).
+const thumb = fs.readFileSync(path.join(root, 'public/assets/orbit-thumbnail.png'));
+assert.equal(thumb.subarray(1, 4).toString(), 'PNG');
+assert.equal(thumb.readUInt32BE(16), 1280, 'thumbnail width');
+assert.equal(thumb.readUInt32BE(20), 720, 'thumbnail height');
+assert.match(read('public/index.html'), /og:image.*orbit-thumbnail\.png/);
+assert.match(read('public/index.html'), /twitter:card.*summary_large_image/);
+const pack = read('docs/YOUTUBE-DORAHACKS-PACK.md');
+for (const needle of [V2, SETTLE, 'No external users', 'not payment-bound', 'only on stellar']) {
+  assert.ok(pack.toLowerCase().includes(needle.toLowerCase()), `pack must keep ${needle.slice(0, 24)}`);
+}
+assert.ok(!/rotation pending/i.test(read('public/index.html') + read('docs/dorahacks-submission-draft.md')), 'stale rotation-pending wording');
+
 console.log('judge-path ok: v2 contract + latest settle on every judge surface, honest caps intact');

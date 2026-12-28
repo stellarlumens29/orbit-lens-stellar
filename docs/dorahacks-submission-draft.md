@@ -67,7 +67,7 @@ live wallet inspection (balances, payments, signers, activity-risk
 factors, policy backtest) for any public key; policy backtesting against
 real indexed payments; CCTP-aware cross-chain USDC route planning with
 destination validation; Telegram/webhook alert payloads; WebAuthn passkey
-human-approval gate; copy-paste SDK guard. Orbit Lens never holds user/agent keys or custodies user funds; its own facilitator fee-sponsor secret lives in Cloudflare secrets (rotation pending, see SECURITY.md).
+human-approval gate; copy-paste SDK guard. Orbit Lens never holds user/agent keys or custodies user funds; its own facilitator fee-sponsor secret lives in Cloudflare secrets (rotated 28 Dec 2026, see SECURITY.md).
 Mobile overflow-audited 320-1920px, zero overflowing elements.
 
 Official Stellar rails: Horizon operation shapes drive the classifier, Soroban
@@ -104,7 +104,7 @@ public/paid-endpoint-proof.json).
 ## On-chain proof (Stellar mainnet contract + mainnet USDC settlement)
 - Orbit Guard mainnet contract v2: CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
   https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
-  allow tx 55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f,
+  ALLOW tx 5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64, APPROVED tx 56dbac12 (see public/soroban-proof-mainnet-v2.json), v1 allow tx 55be1c69 is history,
   needs-approval Error(Contract,#11) records nothing, authorize_approved tx
   24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f,
   deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5),
