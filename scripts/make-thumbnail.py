@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Code-built 1280x720 thumbnail / OG image for Orbit Lens.
-No AI image, no redrawn Stellar logo: typography + orbit rings only.
-Run: python3 scripts/make-thumbnail.py
-Writes public/assets/orbit-thumbnail.png (build:public syncs to docs/).
+"""DEPRECATED 28 Dec 2026: superseded by thumbnail v5
+(public/assets/orbit-thumbnail-v5.png, Muse Image 2 + official
+Stellar symbol composited unmodified), which is the YouTube
+thumbnail and site OG/Twitter image. This generator is kept for
+reference only and refuses to run so the old code-built image
+cannot silently resurface as the OG image.
 """
+import sys as _sys
+_sys.exit("deprecated: thumbnail v5 is canonical (public/assets/orbit-thumbnail-v5.png)")
 from PIL import Image, ImageDraw, ImageFont
 import math, os
 

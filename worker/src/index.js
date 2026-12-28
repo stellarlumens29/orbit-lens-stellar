@@ -521,14 +521,13 @@ export default {
         headers: { ...SECURITY, ...CORS, 'x-request-id': crypto.randomUUID() },
       });
     }
-    // HEAD mirrors GET (same status/headers, no body) on the free
-    // read-only routes only. HEAD on the paid route is 405: it must
-    // never consume a guard slot or settle.
+    // HEAD mirrors GET (same status/headers, no body). On the paid
+    // route an UNPAID HEAD mirrors the unpaid GET: 402 + terms in the
+    // PAYMENT-REQUIRED header, so discovery/uptime tooling sees the
+    // real status instead of a misleading 405 — without consuming a
+    // guard/rate slot. A HEAD carrying PAYMENT-SIGNATURE is 405: it
+    // must never settle, burn a replay fingerprint, or unlock data.
     const isHead = request.method === 'HEAD';
-    if (request.method !== 'GET'
-      && !(isHead && url.pathname !== '/api/paid/orbit-snapshot')) {
-      return json(405, { error: 'method not allowed' });
-    }
     const respond = async (res) => {
       if (!isHead) return res;
       const text = await res.text();
@@ -536,6 +535,22 @@ export default {
       headers.set('content-length', String(new TextEncoder().encode(text).byteLength));
       return new Response(null, { status: res.status, headers });
     };
+    if (request.method !== 'GET' && !isHead) {
+      return json(405, { error: 'method not allowed' }, { allow: 'GET, HEAD, OPTIONS' });
+    }
+    if (isHead && url.pathname === '/api/paid/orbit-snapshot') {
+      if (request.headers.get('payment-signature')) {
+        return respond(json(405, { error: 'method not allowed: HEAD never settles; use GET with PAYMENT-SIGNATURE' },
+          { allow: 'GET, HEAD, OPTIONS' }));
+      }
+      const t = terms(url.origin + url.pathname);
+      return respond(json(402, {
+        error: 'payment required',
+        x402Version: 2,
+        accepts: t.accepts,
+        resource: t.resource,
+      }, { 'payment-required': b64encode(JSON.stringify(t)) }));
+    }
 
     // Machine discovery: an agent should find price, terms and the
     // honest scope without reading a README or signing up. Free,

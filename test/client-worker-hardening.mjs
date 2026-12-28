@@ -199,14 +199,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     assert.match(head.headers.get('x-request-id'), UUID);
     assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
   }
-  // HEAD never settles / consumes the paid route; POST stays 405
+  // Unpaid HEAD on the paid route mirrors unpaid GET: 402 + terms
+  // header, empty body, and no guard/env needed (no slot consumed).
   const headPaid = await worker.fetch(
     new Request('https://x.example/api/paid/orbit-snapshot', { method: 'HEAD' }), {});
-  assert.equal(headPaid.status, 405);
+  assert.equal(headPaid.status, 402, 'unpaid HEAD mirrors GET 402');
+  assert.ok(headPaid.headers.get('payment-required'), 'HEAD 402 carries terms header');
+  assert.equal(await headPaid.text(), '', 'HEAD paid body empty');
   assert.match(headPaid.headers.get('x-request-id'), UUID);
+  // HEAD with a payment signature never settles: 405 + Allow.
+  const headSigned = await worker.fetch(
+    new Request('https://x.example/api/paid/orbit-snapshot',
+      { method: 'HEAD', headers: { 'payment-signature': 'AAAA' } }), {});
+  assert.equal(headSigned.status, 405, 'signed HEAD never settles');
+  assert.match(headSigned.headers.get('allow') || '', /GET, HEAD, OPTIONS/);
   const post = await worker.fetch(
     new Request('https://x.example/health', { method: 'POST' }), {});
   assert.equal(post.status, 405);
+  assert.match(post.headers.get('allow') || '', /GET, HEAD, OPTIONS/);
   const options = await worker.fetch(
     new Request('https://x.example/health', { method: 'OPTIONS' }), {});
   assert.equal(options.status, 204);

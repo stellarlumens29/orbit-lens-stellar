@@ -100,12 +100,17 @@ export function keyRotationPlan(roles = {}) {
     provenSeparate: blockers.length === 0,
     declaredRoles: r.declaredRoles, missing, invalid: r.invalid, shared: r.shared,
     blockers,
-    steps: [
+    steps: blockers.length === 0 ? [
+      'separation already declared and distinct (live mainnet since 28 Dec 2026: v2 contract CBFOJAVP…CRUSQ, cold admin GBSXF7SL…Q6ZSP, hot facilitator GBLIFPUX…IJV7I, settle 25c521fc…)',
+      'keep contract admin cold/offline; facilitator holds fees only',
+      'verify on-chain state read-only: node scripts/verify-mainnet.mjs',
+      'transfer_admin/authorize_bound remain source-only until the payment-bound wasm upload is funded; any live rotation needs owner ACC',
+    ] : [
       'create fresh facilitator and contract-admin accounts (never reuse agent/merchant/deployer)',
       'fund facilitator minimally for fees only; keep contract admin cold/offline',
       'declare ORBIT_FACILITATOR_PUBKEY, ORBIT_CONTRACT_ADMIN_PUBKEY, ORBIT_MERCHANT_PUBKEY (and ORBIT_AGENT_PUBKEY/ORBIT_DEPLOYER_PUBKEY when known)',
       'run npm run check:keys until provenSeparate=true, then set ORBIT_REQUIRE_KEY_SEPARATION=1',
-      'owner ACC required for any live change: redeploy/rotate with the separate admin, update worker FACILITATOR_SECRET, verify 402 terms + one settle, retire the shared key (done live 28 Dec 2026: v2 contract CBFOJAVP…CRUSQ, cold admin GBSXF7SL…Q6ZSP, hot facilitator GBLIFPUX…IJV7I, settle 25c521fc…; transfer_admin/authorize_bound remain source-only until the payment-bound wasm upload is funded)',
+      'owner ACC required for any live change: redeploy/rotate with the separate admin, update worker FACILITATOR_SECRET, verify 402 terms + one settle, retire the shared key',
     ],
     scope: 'declared public keys only; this plan proves declaration shape, not on-chain state — live separation is proven by public/soroban-proof-mainnet-v2.json + scripts/verify-mainnet.mjs',
   };

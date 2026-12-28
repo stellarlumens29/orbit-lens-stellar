@@ -59,16 +59,24 @@ assert.ok(!/real testnet settlement proof/i.test(read('README.md').slice(0, 2000
 
 // Thumbnail / OG / paste-ready pack gate: judge-facing preview must
 // exist, be 1280x720, and keep honest caps (no fake traction/bound).
-const thumb = fs.readFileSync(path.join(root, 'public/assets/orbit-thumbnail.png'));
+const thumb = fs.readFileSync(path.join(root, 'public/assets/orbit-thumbnail-v5.png'));
 assert.equal(thumb.subarray(1, 4).toString(), 'PNG');
 assert.equal(thumb.readUInt32BE(16), 1280, 'thumbnail width');
 assert.equal(thumb.readUInt32BE(20), 720, 'thumbnail height');
-assert.match(read('public/index.html'), /og:image.*orbit-thumbnail\.png/);
+assert.match(read('public/index.html'), /og:image.*orbit-thumbnail-v5\.png/);
+assert.match(read('public/index.html'), /twitter:image.*orbit-thumbnail-v5\.png/);
+assert.ok(!fs.existsSync(path.join(root, 'public/assets/orbit-thumbnail.png')), 'superseded code-built thumbnail must not resurface');
 assert.match(read('public/index.html'), /twitter:card.*summary_large_image/);
 const pack = read('docs/YOUTUBE-DORAHACKS-PACK.md');
-for (const needle of [V2, SETTLE, 'No external users', 'not payment-bound', 'only on stellar']) {
+for (const needle of [V2, SETTLE, 'No external users', 'not payment-bound', 'uploaded on stellar acc']) {
   assert.ok(pack.toLowerCase().includes(needle.toLowerCase()), `pack must keep ${needle.slice(0, 24)}`);
 }
+for (const f of ['README.md','JUDGE-DOSSIER.md','public/index.html','docs/YOUTUBE-DORAHACKS-PACK.md']) assert.ok(read(f).includes('youtu.be/95CmLMSA_fw'), `${f} must link v15 demo video`);
 assert.ok(!/rotation pending/i.test(read('public/index.html') + read('docs/dorahacks-submission-draft.md')), 'stale rotation-pending wording');
 
+// check:keys defaults must be the live proof keys, never stale/empty.
+const keysScript = read('scripts/key-separation-check.mjs');
+for (const k of [proof.admin, proof.facilitator_v2, proof.merchant, proof.agent]) {
+  assert.ok(keysScript.includes(k), 'check:keys default must match proof key ' + k.slice(0, 8));
+}
 console.log('judge-path ok: v2 contract + latest settle on every judge surface, honest caps intact');

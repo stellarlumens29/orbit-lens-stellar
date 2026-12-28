@@ -1,13 +1,14 @@
-# Orbit Lens — YouTube + DoraHacks paste-ready pack (NOT uploaded/submitted)
+# Orbit Lens — YouTube + DoraHacks pack (v15 uploaded + DoraHacks updated 28 Dec 2026)
 
 Prepared 28 Dec 2026 for the v15 judge-path demo
 (`orbit-lens-demo-v15-judge-path-20261228.mp4`, 60s, 1920×1080, 24fps,
 score 90/100: visual 90, motion 89, VO 92, demo proof 92, technical 90).
-Upload, thumbnail set, and any DoraHacks edit happen **only on stellar
-ACC for that exact action**. Current public video stays
-https://youtu.be/2lbDqJd0lBI until then. Thumbnail:
-`public/assets/orbit-thumbnail.png` (1280×720, code-built by
-`scripts/make-thumbnail.py`, also the site OG image).
+Uploaded on stellar ACC 28 Dec 2026: https://youtu.be/95CmLMSA_fw
+(thumbnail v5 set, DoraHacks build 56747 video link updated to match).
+Thumbnail: `public/assets/orbit-thumbnail-v5.png` (1280×720, Muse
+Image 2, official Stellar symbol composited unmodified inside the
+orbit ring; also the site OG/Twitter image). The earlier code-built
+thumbnail was superseded and removed.
 
 ## YouTube title (pick 1, recommended first)
 1. Orbit Lens — Agent Payments Graded + Guarded, Live on Stellar Mainnet (x402 USDC)
@@ -47,8 +48,8 @@ Orbit Lens — live on Stellar mainnet. Agent payments graded and guarded. Judge
 ## DoraHacks short description (paste-ready, edit only on ACC)
 Orbit Lens is the evidence-and-policy layer for agent payments on Stellar. Observatory: a persistent Horizon mainnet indexer grades x402/MPP-shaped payments check by check with counter-evidence shown (233,154 ops seen, 211 envelopes graded, honest rare-traffic wedge). Guard: Orbit Guard v2 live on mainnet 28 Dec 2026 with distinct cold admin and fresh hot facilitator — ALLOW/APPROVED recorded, over-cap and stranger payee rejected. Facilitator: exact-scheme USDC settled on mainnet through our own facilitator; public paid endpoint answers 402 pubnet terms, forged rejected, replay 409, latest settle 25c521fc. Receipt: every local guard decision hashed; mainnet contract records ALLOW/APPROVED only. Judge path (60s, read-only): live demo → discovery → 402 terms → v2 contract → settle tx → node scripts/verify-mainnet.mjs. Honest caps: external users none yet, authorize is a policy ledger not payment-bound (authorize_bound tested, upload waits on a 16.87 XLM top-up), enforcement proof is testnet multisig.
 
-## Pre-upload checklist (ACC gate)
-- [ ] stellar ACC exact: upload v15 + set thumbnail + title/description above
-- [ ] stellar ACC exact: replace DoraHacks video link + short description
-- [ ] After upload: verify title/thumbnail/description live, update README/JUDGE-DOSSIER video link, push
+## Upload checklist (done 28 Dec 2026)
+- [x] stellar ACC exact: upload v15 + set thumbnail v5 + title/description above
+- [x] stellar ACC exact: replace DoraHacks video link (build 56747 updated)
+- [x] Verified live: https://youtu.be/95CmLMSA_fw
 - [ ] Never claim external payer, payment-bound live, or traction that is self-traffic
