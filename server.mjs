@@ -381,7 +381,7 @@ async function handle(req, res) {
   if (u.pathname.startsWith('/api/paid/')) {
     const item = catalog.find((x) => x.id === u.pathname.split('/').pop());
     if (!item) return send(res, 404, { error: 'unknown api' });
-    const merchant = loadKeys()?.merchant.publicKey;
+    const merchant = loadKeys()?.merchant.publicKey || process.env.ORBIT_MERCHANT_PUBKEY;
     if (!merchant) {
       return send(res, 503, { error: 'facilitator not configured; run npm run settle first' });
     }
