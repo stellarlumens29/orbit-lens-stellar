@@ -160,11 +160,13 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
   // skips the host check.
   if (agent.allowlist !== null && !normList(agent.allowlist).includes(host)) reasons.push('host not allowlisted');
   if (normList(agent.blockedCategories).includes(String(req.category || '').trim().toLowerCase())) reasons.push('category blocked');
-  if (amount > agent.perCallCapUsdc) reasons.push('per-call cap exceeded');
+  const stroops = (v, ceil) => (ceil ? Math.ceil(v * 1e7 - 1e-6) : Math.floor(v * 1e7 + 1e-6));
+  const amtS = stroops(amount, true);
+  if (amtS > stroops(agent.perCallCapUsdc, false)) reasons.push('per-call cap exceeded');
   const u = (v) => (v === undefined ? 0 : Number(v));
-  if (u(usage.spentHour) + amount > agent.hourlyCapUsdc) reasons.push('hourly velocity cap exceeded');
-  if (u(usage.spentToday) + amount > agent.dailyCapUsdc) reasons.push('daily cap exceeded');
-  if (u(usage.spentWeek) + amount > agent.weeklyCapUsdc) reasons.push('weekly cap exceeded');
+  if (stroops(u(usage.spentHour), true) + amtS > stroops(agent.hourlyCapUsdc, false)) reasons.push('hourly velocity cap exceeded');
+  if (stroops(u(usage.spentToday), true) + amtS > stroops(agent.dailyCapUsdc, false)) reasons.push('daily cap exceeded');
+  if (stroops(u(usage.spentWeek), true) + amtS > stroops(agent.weeklyCapUsdc, false)) reasons.push('weekly cap exceeded');
   if (u(usage.callsHour) + 1 > agent.maxCallsPerHour) reasons.push('hourly call limit exceeded');
   if (u(usage.callsToday) + 1 > agent.maxCallsPerDay) reasons.push('daily call limit exceeded');
   if (agent.minEvidenceScore > 0) {
@@ -173,7 +175,7 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
     else if (ev < agent.minEvidenceScore) reasons.push(`merchant evidence ${ev}/100 below floor ${agent.minEvidenceScore}`);
   }
   if (reasons.length) return { decision: 'DENY', reasons };
-  if (amount > agent.approvalAboveUsdc) return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
+  if (amtS > stroops(agent.approvalAboveUsdc, false)) return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
   return { decision: 'ALLOW', reasons: ['within policy'] };
 }
 
@@ -188,7 +190,7 @@ export function usageFromLedger(ledger, agentId, now = new Date()) {
     const at = Date.parse(x.at || ''); if (Number.isNaN(at)) continue;
     const amt = Number(x.amountUsdc);
     if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) continue;
-    const micro = Math.round(amt * 1e6);
+    const micro = Math.ceil(amt * 1e6 - 1e-9); // ceil: sub-micro spend still counts
     // Future-dated rows (beyond clock skew) must not occupy the rolling
     // hour/week windows forever.
     const notFuture = at <= t + 5 * 60e3;

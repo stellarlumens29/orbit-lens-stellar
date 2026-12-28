@@ -75,7 +75,7 @@ export function recordAgentSpend(data, agentId, amountUsdc, at = new Date()) {
     ? data.agentUsage[agentId] : (data.agentUsage[agentId] = {});
   const minute = String(Math.floor(at.getTime() / 60000));
   const cur = Array.isArray(buckets[minute]) ? buckets[minute] : [0, 0];
-  buckets[minute] = [(Number(cur[0]) || 0) + Math.round(amt * 1e6), (Number(cur[1]) || 0) + 1];
+  buckets[minute] = [(Number(cur[0]) || 0) + Math.ceil(amt * 1e6 - 1e-9), (Number(cur[1]) || 0) + 1];
 }
 
 // Floor usage for one agent from the persistent buckets, same shape as
@@ -108,7 +108,7 @@ export function recordSpend(data, amountUsdc, at = new Date()) {
   if (!Number.isFinite(amt) || amt <= 0) return;
   const day = at.toISOString().slice(0, 10);
   if (!data.spentDays || typeof data.spentDays !== 'object') data.spentDays = {};
-  data.spentDays[day] = (Number(data.spentDays[day]) || 0) + Math.round(amt * 1e6);
+  data.spentDays[day] = (Number(data.spentDays[day]) || 0) + Math.ceil(amt * 1e6 - 1e-9);
 }
 export function spentFloorUsdc(data, day = new Date().toISOString().slice(0, 10)) {
   const micro = Number(data?.spentDays?.[day]);
@@ -193,7 +193,7 @@ function normalise(parsed, now) {
         data.spentDays[day] = Math.max(data.spentDays[day] || 0,
           data.ledger.filter((x) => String(x.at).slice(0, 10) === day
             && (x.decision === 'ALLOW' || x.decision === 'APPROVED'))
-            .reduce((a, x) => a + Math.round(x.amountUsdc * 1e6), 0));
+            .reduce((a, x) => a + Math.ceil(x.amountUsdc * 1e6 - 1e-9), 0));
       }
     }
   }

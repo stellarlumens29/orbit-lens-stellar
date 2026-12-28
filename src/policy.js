@@ -90,10 +90,15 @@ export function evaluate(policy, spentToday, req) {
   if (normList(policy.blockedCategories).includes(String(req?.category || '').trim().toLowerCase())) {
     reasons.push('category blocked');
   }
-  if (amount > policy.perCallCapUsdc) reasons.push('per-call cap exceeded');
-  if (spentNum + amount > policy.dailyCapUsdc) reasons.push('daily cap exceeded');
+  // Integer stroop math (7dp): float 0.3+0.2>0.5 must not deny an
+  // exact-boundary spend, and a sub-stroop amount ceils to 1 stroop
+  // so it can never slip under a cap uncounted. Caps floor.
+  const stroops = (v, ceil) => (ceil ? Math.ceil(v * 1e7 - 1e-6) : Math.floor(v * 1e7 + 1e-6));
+  const amtS = stroops(amount, true);
+  if (amtS > stroops(policy.perCallCapUsdc, false)) reasons.push('per-call cap exceeded');
+  if (stroops(spentNum, true) + amtS > stroops(policy.dailyCapUsdc, false)) reasons.push('daily cap exceeded');
   if (reasons.length) return { decision: 'DENY', reasons };
-  if (amount > policy.approvalAboveUsdc) {
+  if (amtS > stroops(policy.approvalAboveUsdc, false)) {
     return { decision: 'NEEDS_APPROVAL', reasons: ['above approval threshold'] };
   }
   return { decision: 'ALLOW', reasons: ['within policy'] };

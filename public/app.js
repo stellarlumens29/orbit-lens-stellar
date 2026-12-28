@@ -321,7 +321,7 @@ async function run(id) {
     rec.receipt = await receiptHash(rec);
     state.ledger.unshift(rec);
     if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, id: rec.receipt, result: item.result });
-    state.spentToday = +spentLocal().toFixed(2);
+    state.spentToday = +spentLocal().toFixed(7);
     showDecision(rec, verdict.decision === 'ALLOW' ? item.result : null);
     toast(verdictWord(rec.decision) + ' · ' + rec.api + ' · receipt ' + rec.receipt);
     render();
@@ -354,7 +354,7 @@ async function approve(id, ok) {
     rec.receipt = await receiptHash(rec);
     if (ok) rec.settlement = 'gate decision in your browser · real mainnet settlement proof at the top of this page';
     state.ledger.unshift(rec);
-    state.spentToday = +spentLocal().toFixed(2);
+    state.spentToday = +spentLocal().toFixed(7);
     showDecision(rec, ok ? a.result : null);
     toast('Human decision: ' + rec.decision);
     render();

@@ -280,4 +280,36 @@ assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
   assert.deepEqual(queryCatalog([], { sort: '__proto__' }), []);
 }
 
+{
+  // Pass 3: integer stroop caps, sub-micro accounting, self-transfer
+  // verify, MCP schema enforcement, public bundle drift.
+  const pol = { ...DEFAULT_POLICY, dailyCapUsdc: 0.5, perCallCapUsdc: 0.5, approvalAboveUsdc: 0.5 };
+  assert.equal(evaluate(pol, 0.3, { host: 'api.weather.example', category: 'data', amountUsdc: 0.2 }).decision,
+    'ALLOW', 'exact boundary 0.3+0.2=0.5 not float-denied');
+  assert.equal(evaluate({ ...pol, perCallCapUsdc: 0, approvalAboveUsdc: 0 }, 0,
+    { host: 'api.weather.example', category: 'data', amountUsdc: 0.00000001 }).decision,
+    'DENY', 'sub-stroop amount ceils, never under zero cap');
+  const { recordSpend, spentFloorUsdc, recordAgentSpend, agentUsageFloor } = await import('../src/state.js');
+  const st = { spentDays: {}, agentUsage: {} };
+  recordSpend(st, 0.0000001); recordAgentSpend(st, 'agent-a', 0.0000001);
+  assert.ok(spentFloorUsdc(st) >= 0.000001, 'sub-micro spend counted (ceil)');
+  assert.ok(agentUsageFloor(st, 'agent-a').spentToday >= 0.000001);
+  const issuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  assert.equal(stableLegs([{ type: 'payment', asset_code: 'USDC', asset_issuer: issuer,
+    amount: '0.05', source_account: B, to: B }], 'mainnet').length, 0,
+    'self-transfer is not a payment leg');
+  const handler = createMcpHandler({ discovery: async () => ({ body: null }),
+    pricing: async () => ({ body: {} }) });
+  const bad = await handler({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'orbit_pricing', arguments: { evil: 1 } } });
+  assert.equal(bad.error.code, -32602, 'MCP additionalProperties enforced');
+  const nullOut = await handler({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'orbit_discovery', arguments: {} } });
+  assert.deepEqual(nullOut.result.structuredContent, { result: null });
+  const bundle = fs.readFileSync(new URL('../public/orbit-evidence.js', import.meta.url), 'utf8');
+  const classifySrc = fs.readFileSync(new URL('../src/classify.js', import.meta.url), 'utf8')
+    .replace(/^export\s+/gm, '');
+  assert.ok(bundle.includes(classifySrc), 'public evidence bundle must not drift from src/classify.js');
+}
+
 console.log('audit-regressions: all assertions passed');

@@ -168,7 +168,7 @@ const spent = () => {
   const micro = state.ledger
     .filter((x) => (x.decision === 'ALLOW' || x.decision === 'APPROVED')
       && String(x.at || '').slice(0, 10) === today)
-    .reduce((a, x) => a + (Number.isFinite(Number(x.amountUsdc)) && Number(x.amountUsdc) > 0 ? Math.round(Number(x.amountUsdc) * 1e6) : 0), 0);
+    .reduce((a, x) => a + (Number.isFinite(Number(x.amountUsdc)) && Number(x.amountUsdc) > 0 ? Math.ceil(Number(x.amountUsdc) * 1e6 - 1e-9) : 0), 0);
   // Floor from the persistent per-day aggregate: ledger rows are
   // capped/evictable, the aggregate is not.
   return Math.max(micro / 1e6, spentFloorUsdc(state));
@@ -349,7 +349,7 @@ async function handle(req, res) {
     return send(res, 200, {
       policy: state.policy, catalog, ledger: state.ledger,
       approvals: state.approvals.map(({ result, ...a }) => a),
-      spentToday: +spent().toFixed(2),
+      spentToday: +spent().toFixed(7),
       network: 'stellar:testnet',
       mode: loadKeys() ? 'LIVE testnet settlement enabled (local key present)' : 'SIMULATION - run npm run settle to enable live testnet settlement',
       auth: auth.required

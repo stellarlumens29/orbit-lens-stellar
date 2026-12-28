@@ -43,8 +43,11 @@ const STABLE_CODES = ['USDC', 'EURC', 'USDT0', 'USDE', 'MGUSD', 'YLDS', 'PYUSD']
 const code = (c) => (typeof c === 'string' ? c : '').toUpperCase();
 const isStableCode = (c) => STABLE_CODES.includes(code(c));
 const isKnownStable = (c, issuer, network = null) => {
-  const table = network && Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
-    ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : KNOWN_STABLE_ISSUERS;
+  // Unknown network = no issuer is verified there (fail closed);
+  // only an explicit null (network-agnostic triage) uses both.
+  const table = network === null ? KNOWN_STABLE_ISSUERS
+    : Object.hasOwn(KNOWN_STABLE_ISSUERS_BY_NETWORK, network)
+      ? KNOWN_STABLE_ISSUERS_BY_NETWORK[network] : {};
   return (table[code(c)] || []).includes(typeof issuer === 'string' ? issuer : '');
 };
 // Strict Horizon decimal: parseFloat('0.05evil') === 0.05 and
@@ -68,7 +71,9 @@ function assetParts(asset) {
 function extractParties(opIn, network = null) {
   const op = safeOp(opIn);
   const changes = safeChanges(op);
-  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  // Mint/burn/clawback legs name no payer->payee payment.
+  const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network)
+    && (!c.type || c.type === 'transfer'));
   let payer = null; let payee = null; let amount = null;
   for (const c of known) {
     const amt = parseAmount(c.amount);
@@ -104,12 +109,16 @@ function extractParties(opIn, network = null) {
 }
 
 function classifyOp(opIn, network = null) {
-  const op = safeOp(opIn);
+  const op = { ...safeOp(opIn) }; // never mutate the caller's op
   if (typeof op.type !== 'string') op.type = 'unknown';
   const reasons = [];
   const counterevidence = [];
   const changes = safeChanges(op);
-  const knownChanges = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  const knownAll = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network));
+  // Amounts/parties/self-leg logic uses transfer legs only: a mint
+  // leg beside a small transfer must not inflate amountUsdc or
+  // manufacture distinct parties.
+  const knownChanges = knownAll.filter((c) => !c.type || c.type === 'transfer');
   const codeOnlyChanges = changes.filter(
     (c) => isStableCode(c.asset_code) && !isKnownStable(c.asset_code, c.asset_issuer, network),
   );
@@ -148,6 +157,14 @@ function classifyOp(opIn, network = null) {
     if (codeOnlyAmounts.length) {
       counterevidence.push('stablecoin code moved but issuer unverified (spoofable)');
     }
+    // Mint/burn/clawback-only issuer-verified movement is positive
+    // counter-evidence, not a neutral OTHER.
+    const mintBurnOnlyEarly = knownAll.length > 0
+      && knownAll.every((c) => c.type === 'mint' || c.type === 'burn' || c.type === 'clawback');
+    if (mintBurnOnlyEarly) {
+      counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
+      return done('OTHER', 1, 'COUNTEREVIDENCE');
+    }
     return done('OTHER', codeOnlyAmounts.length ? 1 : 0, 'OTHER');
   }
   reasons.push('issuer-verified stablecoin moved');
@@ -171,8 +188,8 @@ function classifyOp(opIn, network = null) {
     counterevidence.push('path payment to self is a DEX conversion, not a payment');
     return done('OTHER', 1, 'COUNTEREVIDENCE');
   }
-  const mintBurnOnly = knownChanges.length > 0
-    && knownChanges.every((c) => c.type === 'mint' || c.type === 'burn');
+  const mintBurnOnly = knownAll.length > 0
+    && knownAll.every((c) => c.type === 'mint' || c.type === 'burn' || c.type === 'clawback');
   if (mintBurnOnly) {
     counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
     return done('OTHER', 1, 'COUNTEREVIDENCE');
@@ -191,8 +208,16 @@ function classifyOp(opIn, network = null) {
     if (amt <= 1) { score += 2; reasons.push('micropayment <= $1'); }
     else if (amt <= 25) { score += 1; reasons.push('small payment <= $25'); }
     score = Math.min(10, score);
-    return done(score >= 6 ? 'CANDIDATE_AGENT_PAYMENT' : 'POSSIBLE_AGENT_PAYMENT',
-      score, score >= 6 ? 'CANDIDATE' : 'POSSIBLE');
+    // A candidate needs distinct payer AND payee in the legs: an invoke
+    // moving stablecoin with no identifiable parties (missing/truncated
+    // balance changes) is POSSIBLE at best, never envelope-graded as a
+    // payment between parties we cannot name.
+    const candidate = score >= 6 && payer && payee && payer !== payee;
+    if (!candidate && score >= 6) {
+      counterevidence.push('invoke legs do not name distinct payer and payee');
+    }
+    return done(candidate ? 'CANDIDATE_AGENT_PAYMENT' : 'POSSIBLE_AGENT_PAYMENT',
+      score, candidate ? 'CANDIDATE' : 'POSSIBLE');
   }
   let score = 4;
   if (op.type === 'payment') reasons.push('classic stablecoin payment (not a SAC transfer invocation)');
@@ -342,6 +367,19 @@ const contractKey = (raw32) => strKeyEncode(16, raw32); // C
 // Raw ed25519 payload of a G strkey as hex, to bind an auth-entry
 // signature's public_key to the payer account (length alone proves
 // nothing). Returns null on any malformed input.
+function isValidStrKey(strkey, versions = [48, 16]) {
+  if (typeof strkey !== 'string' || strkey.length !== 56) return false;
+  let bits = 0; let value = 0; const bytes = [];
+  for (const ch of strkey) {
+    const idx = B32.indexOf(ch);
+    if (idx < 0) return false;
+    value = (value << 5) | idx; bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  if (bytes.length !== 35 || !versions.includes(bytes[0])) return false;
+  const crc = crc16(Uint8Array.from(bytes.slice(0, 33)));
+  return bytes[33] === (crc & 0xff) && bytes[34] === ((crc >> 8) & 0xff);
+}
 function strKeyRawHex(strkey) {
   if (typeof strkey !== 'string' || strkey.length !== 56) return null;
   let bits = 0; let value = 0; const bytes = [];
@@ -441,6 +479,16 @@ function readScVal(x, depth = 0) {
       return { type: 'map', value: entries };
     }
     case 18: return { type: 'address', value: readScAddress(x) };
+    case 19: { // ledger key contract instance: executable + optional storage map
+      const ex = x.u32();
+      if (ex === 0) x.bytes(32); else if (ex !== 1) throw new Error('unknown executable type');
+      if (x.opt()) { const n = x.vecLen(); for (let i = 0; i < n; i++) { readScVal(x, depth + 1); readScVal(x, depth + 1); } }
+      return { type: 'contract_instance', value: null };
+    }
+    case 20: return { type: 'ledger_key_contract_instance', value: null };
+    case 21: return { type: 'ledger_key_nonce', value: x.i64().toString() };
+    case 22: return { type: 'executable_tag', value: x.string() };
+    case 2: { const et = x.u32(); x.u32(); return { type: 'error', value: et }; }
     default: throw new Error('unsupported ScVal type ' + type);
   }
 }
@@ -475,8 +523,10 @@ function signatureInfo(scval) {
     if (!Array.isArray(first)) return { present: false };
     let publicKey = null; let signature = null;
     for (const [k, v] of first) {
-      if (k?.value === 'public_key') publicKey = v?.value;
-      if (k?.value === 'signature') signature = v?.value;
+      // Bytes-typed values only: a string ScVal carrying 128 hex
+      // chars is not a signature, whatever its length.
+      if (k?.value === 'public_key' && v?.type === 'bytes') publicKey = v?.value;
+      if (k?.value === 'signature' && v?.type === 'bytes') signature = v?.value;
     }
     return {
       present: Boolean(signature && signature.length >= 128),
@@ -553,6 +603,41 @@ const OP_TYPES = [
   'invoke_host_function', 'extend_footprint_ttl', 'restore_footprint',
 ];
 
+function skipAccountId(x) { const pk = x.u32(); if (pk !== 0) throw new Error('unknown public key type'); x.bytes(32); }
+function skipAsset(x) {
+  const t = x.u32();
+  if (t === 0) return;
+  if (t === 1) { x.bytes(4); skipAccountId(x); return; }
+  if (t === 2) { x.bytes(12); skipAccountId(x); return; }
+  throw new Error('unknown asset type ' + t);
+}
+function skipLedgerKey(x) {
+  const t = x.u32();
+  if (t === 0) { skipAccountId(x); return; } // account
+  if (t === 1) { skipAccountId(x); skipAsset(x); return; } // trustline
+  if (t === 2) { skipAccountId(x); x.i64(); return; } // offer
+  if (t === 3) { skipAccountId(x); x.string(); return; } // data
+  if (t === 4) { const bt = x.u32(); if (bt !== 0) throw new Error('unknown balance id type'); x.bytes(32); return; }
+  if (t === 5) { x.bytes(32); return; } // liquidity pool
+  if (t === 6) { readScAddress(x); readScVal(x); x.u32(); return; } // contract data
+  if (t === 7) { x.bytes(32); return; } // contract code
+  if (t === 8) { x.u32(); return; } // config setting
+  if (t === 9) { x.bytes(32); return; } // ttl
+  throw new Error('unknown ledger key type ' + t);
+}
+function readSorobanData(x) {
+  const ext = x.u32();
+  if (ext !== 0) throw new Error('unsupported soroban data ext ' + ext);
+  const footprint = {};
+  for (const name of ['readOnly', 'readWrite']) {
+    const n = x.vecLen(); footprint[name] = n;
+    for (let i = 0; i < n; i++) skipLedgerKey(x);
+  }
+  const instructions = x.u32(); const diskReadBytes = x.u32(); const writeBytes = x.u32();
+  const resourceFee = x.i64().toString();
+  return { footprint, instructions, diskReadBytes, writeBytes, resourceFee };
+}
+
 function readTransaction(x) {
   const source = muxedAccount(readMuxed(x));
   const fee = x.u32();
@@ -587,7 +672,24 @@ function readTransaction(x) {
       invoke: { contract, function: fn, args }, auth,
     });
   }
-  return { source, fee, sequence, preconditions, memo, operationCount: opCount, operations, truncated: false };
+  // Transaction ext union must be present and consumed: v0 empty,
+  // v1 carries SorobanTransactionData (footprint + resources + fee).
+  const ext = x.u32();
+  let sorobanData = null;
+  if (ext === 1) sorobanData = readSorobanData(x);
+  else if (ext !== 0) throw new Error('unsupported transaction ext ' + ext);
+  return { source, fee, sequence, preconditions, memo, operationCount: opCount, operations, sorobanData, truncated: false };
+}
+
+function readSignatures(x) {
+  const count = x.vecLen();
+  const sigs = [];
+  for (let i = 0; i < count; i++) {
+    const hint = [...x.bytes(4)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const sig = x.bytes(x.u32());
+    sigs.push({ hint, bytes: sig.length });
+  }
+  return sigs;
 }
 
 function decodeEnvelope(envelopeXdrBase64) {
@@ -602,7 +704,13 @@ function decodeEnvelope(envelopeXdrBase64) {
   const envType = x.u32();
   if (envType === 2) {
     const tx = readTransaction(x);
-    return { envelopeType: 'tx', feeBump: null, ...tx };
+    const signatures = tx.truncated ? [] : readSignatures(x);
+    // Exact consumption: a truncated or padded envelope must never
+    // grade as verified — trailing bytes are a different transaction.
+    if (!tx.truncated && x.o !== bin.length) {
+      throw new Error('envelope has trailing bytes');
+    }
+    return { envelopeType: 'tx', feeBump: null, signatures, ...tx };
   }
   if (envType === 5) {
     const feeSource = muxedAccount(readMuxed(x));
@@ -610,7 +718,15 @@ function decodeEnvelope(envelopeXdrBase64) {
     const innerType = x.u32();
     if (innerType !== 2) throw new Error('fee bump inner is not a v1 transaction');
     const tx = readTransaction(x);
-    return { envelopeType: 'fee_bump', feeBump: { feeSource, fee }, ...tx };
+    const innerSignatures = tx.truncated ? [] : readSignatures(x);
+    let signatures = [];
+    if (!tx.truncated) {
+      const ext = x.u32();
+      if (ext !== 0) throw new Error('unsupported fee bump ext ' + ext);
+      signatures = readSignatures(x);
+      if (x.o !== bin.length) throw new Error('envelope has trailing bytes');
+    }
+    return { envelopeType: 'fee_bump', feeBump: { feeSource, fee }, signatures, innerSignatures, ...tx };
   }
   if (envType === 0) return { envelopeType: 'tx_v0', feeBump: null, operationCount: null, operations: [], truncated: true };
   throw new Error('unsupported envelope type ' + envType);
@@ -776,9 +892,18 @@ function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
       'operation row carries no asset_balance_changes');
     counter.push('balance changes do not match the transfer call');
   }
-  if (changes && knownSac && payer && payee && amountUsdc !== null) {
+  if (op && tx?.hash && op.transaction_hash && op.transaction_hash !== tx.hash) {
+    // An operation row from a DIFFERENT transaction must not supply
+    // the balance legs that promote this envelope to VERIFIED.
+    balanceMatch = false;
+    check('balance_match', 'Horizon balance changes match the call', 'fail',
+      'operation row belongs to a different transaction');
+    counter.push('balance changes do not match the transfer call');
+  } else if (changes && knownSac && payer && payee && amountUsdc !== null) {
+    // Transfer legs only: a mint to the payee + burn from the payer
+    // is not a payer->payee payment (same rule as verify/classify).
     const legs = changes.filter((c) => c && c.asset_code === knownSac.asset
-      && c.asset_issuer === knownSac.issuer);
+      && c.asset_issuer === knownSac.issuer && (!c.type || c.type === 'transfer'));
     // Exact decimal -> base units (float compare loses precision on
     // large amounts and parseFloat accepts trailing junk).
     const toBase = (a) => {
@@ -798,6 +923,10 @@ function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     if (!balanceMatch) counter.push('balance changes do not match the transfer call');
   }
 
+  if (balanceMatch === null && knownSac && payer && payee) {
+    check('balance_match', 'Horizon balance changes match the call', 'unknown',
+      'no operation row supplied; balance legs not cross-checked');
+  }
   const hardShape = successful && single && isTransfer && payer !== payee
     && amountBase !== null && BigInt(amountBase) > 0n && authMode !== 'none'
     && balanceMatch !== false && expiryOk !== false;
@@ -812,7 +941,7 @@ function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   }
   let tier; let protocol;
   if (hardShape && knownSac && payerIsAccount && payeeIsAccount
-    && authMode === 'payer_signed_auth_entry'
+    && authMode === 'payer_signed_auth_entry' && balanceMatch === true
     && payerAuth._sigBound && sponsored) {
     tier = 'VERIFIED_PROTOCOL_SHAPE';
     protocol = 'x402 exact / MPP sponsored-charge shape (facilitator or server sponsored)';
@@ -844,7 +973,9 @@ function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     if (c.status === 'pass') earned += w;
     else if (c.status === 'unknown') earned += w * 0.25;
   }
-  const evidenceScore = possible ? Math.round((earned / possible) * 100) : 0;
+  let evidenceScore = possible ? Math.round((earned / possible) * 100) : 0;
+  if (balanceMatch !== true) evidenceScore = Math.min(evidenceScore, 92);
+  if (!knownSac && invoke) evidenceScore = Math.min(evidenceScore, 85);
 
   return {
     tier, evidenceScore, protocol, authMode, sponsored,

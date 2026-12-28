@@ -31,8 +31,10 @@ export function stableLegs(ops, network = null) {
       if (c.type && c.type !== 'transfer') continue;
       if (!issuersFor(c.asset_code).includes(c.asset_issuer || '')) continue;
       const amount = parseAmount(c.amount);
-      if (amount > 0) {
-        opLegs.push({ code: c.asset_code, issuer: c.asset_issuer, amount, from: c.from || null, to: c.to || null, opType: op.type });
+      // Self-transfer is not a payment to a payee.
+      if (amount > 0 && c.from && c.to && c.from !== c.to
+        && ACCOUNT_RE.test(c.from) && ACCOUNT_RE.test(c.to)) {
+        opLegs.push({ code: c.asset_code, issuer: c.asset_issuer, amount, from: c.from, to: c.to, opType: op.type });
       }
     }
     if (op.type === 'payment' && issuersFor(op.asset_code).includes(op.asset_issuer || '')) {
@@ -41,8 +43,10 @@ export function stableLegs(ops, network = null) {
       // counting both would double the leg list.
       const dup = opLegs.some((l) => l.code === op.asset_code && l.amount === amount
         && l.to === (op.to || null) && l.from === (op.source_account || null));
-      if (amount > 0 && !dup) {
-        opLegs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account || null, to: op.to || null, opType: op.type });
+      if (amount > 0 && !dup && op.source_account && op.to
+        && op.source_account !== op.to
+        && ACCOUNT_RE.test(op.source_account) && ACCOUNT_RE.test(op.to)) {
+        opLegs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account, to: op.to, opType: op.type });
       }
     }
     legs.push(...opLegs);
@@ -93,8 +97,12 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
   }
   if (expected?.amountUsdc != null) {
     const want = Number(expected.amountUsdc);
-    const ok = Number.isFinite(want) && want > 0 && legs.some((l) => Math.abs(l.amount - want) < 1e-9
-      && (!expected.payTo || l.to === expected.payTo));
+    const stroops = (v) => Math.round(v * 1e7);
+    const ok = Number.isFinite(want) && want > 0
+      && Math.abs(want * 1e7 - stroops(want)) < 1e-6
+      && legs.some((l) => l.code === 'USDC' && stroops(l.amount) === stroops(want)
+        && Math.abs(l.amount * 1e7 - stroops(l.amount)) < 1e-6
+        && (!expected.payTo || l.to === expected.payTo));
     checks.push({ id: 'amount', pass: ok, detail: ok ? 'exact amount leg present' : 'no exact-amount leg' });
   }
   return {

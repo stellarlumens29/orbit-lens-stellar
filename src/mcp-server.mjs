@@ -8,9 +8,21 @@ import { pathToFileURL } from 'node:url';
 import { OrbitLensClient, MCP_TOOLS } from './client.js';
 
 export function createMcpHandler(client) {
+  const ALLOWED_ARGS = {
+    orbit_discovery: [], orbit_payment_terms: ['resource'],
+    orbit_evaluate_spend: ['agentId', 'host', 'category', 'amountUsdc', 'evidenceScore', 'reserve'],
+    orbit_attest_intent: ['intent', 'agentId', 'variants'],
+    orbit_pricing: ['callsPerDay', 'priceUsdc'],
+  };
   const callTool = async (name, args = {}) => {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       throw Object.assign(new Error('tool arguments must be an object'), { code: -32602 });
+    }
+    // additionalProperties:false in the advertised schemas is enforced,
+    // not decorative: unknown keys never reach the client/server.
+    if (Object.hasOwn(ALLOWED_ARGS, name)
+      && Object.keys(args).some((k) => !ALLOWED_ARGS[name].includes(k))) {
+      throw Object.assign(new Error('unknown tool argument'), { code: -32602 });
     }
     switch (name) {
       case 'orbit_discovery': return (await client.discovery()).body;
@@ -38,7 +50,7 @@ export function createMcpHandler(client) {
       if (id === undefined || id === null) return null;
       if (method === 'initialize') {
         return reply({
-          protocolVersion: params?.protocolVersion || '2024-11-05',
+          protocolVersion: typeof params?.protocolVersion === 'string' && params.protocolVersion.length <= 32 ? params.protocolVersion : '2024-11-05',
           capabilities: { tools: {} },
           serverInfo: { name: 'orbit-lens', version: '1.0.0' },
         });
@@ -48,8 +60,9 @@ export function createMcpHandler(client) {
       if (method === 'tools/call') {
         const out = await callTool(params?.name, params?.arguments || {});
         return reply({
-          content: [{ type: 'text', text: JSON.stringify(out) }],
-          structuredContent: out,
+          content: [{ type: 'text', text: JSON.stringify(out ?? null) }],
+          // MCP structuredContent must be an object.
+          structuredContent: out && typeof out === 'object' && !Array.isArray(out) ? out : { result: out ?? null },
           isError: false,
         });
       }
