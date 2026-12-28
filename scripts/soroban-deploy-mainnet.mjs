@@ -6,7 +6,7 @@
 // Progress is persisted after each step (.mainnet-progress.json, local only)
 // so a rerun resumes instead of double-spending.
 // Keys: .keys/testnet.json (gitignored, same keypairs reused on mainnet).
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, statSync, renameSync, chmodSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as StellarSdk from '@stellar/stellar-sdk';
 
@@ -15,8 +15,20 @@ const HORIZON = 'https://horizon.stellar.org';
 const PASS = StellarSdk.Networks.PUBLIC;
 const server = new StellarSdk.rpc.Server(RPC);
 const horizon = new StellarSdk.Horizon.Server(HORIZON);
-const keys = JSON.parse(readFileSync(new URL('../.keys/testnet.json', import.meta.url)));
-const kp = (n) => StellarSdk.Keypair.fromSecret(keys[n].secret);
+if (process.env.ORBIT_CONFIRM_MAINNET_DEPLOY !== '1') {
+  throw new Error('set ORBIT_CONFIRM_MAINNET_DEPLOY=1 to run this mainnet deploy script');
+}
+const keysUrl = new URL('../.keys/testnet.json', import.meta.url);
+if (statSync(keysUrl).size > 65536) throw new Error('keys file too large, refusing');
+const keys = JSON.parse(readFileSync(keysUrl, 'utf8'));
+const kp = (n) => {
+  if (!keys?.[n]?.secret) throw new Error(`missing ${n} secret, refusing`);
+  const pair = StellarSdk.Keypair.fromSecret(keys[n].secret);
+  if (keys[n].publicKey && keys[n].publicKey !== pair.publicKey()) {
+    throw new Error(`${n} secret does not derive stored public key, refusing`);
+  }
+  return pair;
+};
 const admin = kp('facilitator'), agent = kp('agent'), merchant = kp('merchant');
 
 const EXPECTED = {
@@ -33,8 +45,33 @@ if (sha !== 'cd8e4f7772f37a57e6ce99aa79268bbd596b7dccc1ebdabb7faf276a7163a2f9') 
 console.log('wasm ok', wasm.length, 'bytes sha256', sha);
 
 const PROGRESS_URL = new URL('../.mainnet-progress.json', import.meta.url);
-let progress = existsSync(PROGRESS_URL) ? JSON.parse(readFileSync(PROGRESS_URL)) : { steps: {} };
-const save = () => writeFileSync(PROGRESS_URL, JSON.stringify(progress, null, 2) + '\n');
+let progress = { steps: {} };
+if (existsSync(PROGRESS_URL)) {
+  if (statSync(PROGRESS_URL).size > 1048576) throw new Error('progress file too large, refusing');
+  const parsed = JSON.parse(readFileSync(PROGRESS_URL, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || !parsed.steps || typeof parsed.steps !== 'object' || Array.isArray(parsed.steps)) {
+    throw new Error('progress file malformed, refusing mainnet deploy');
+  }
+  progress = parsed;
+  for (const [name, step] of Object.entries(progress.steps)) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)
+      || (step.hash !== undefined && !/^[0-9a-f]{64}$/.test(String(step.hash)))) {
+      throw new Error(`progress step ${name} malformed, refusing mainnet deploy`);
+    }
+  }
+  if (progress.salt_hex !== undefined
+    && !(/^[0-9a-f]{64}$/.test(String(progress.salt_hex))
+      || /^(\d{1,3},){31}\d{1,3}$/.test(String(progress.salt_hex)))) {
+    throw new Error('progress salt malformed, refusing mainnet deploy');
+  }
+}
+const save = () => {
+  const tmp = new URL('../.mainnet-progress.json.tmp-' + process.pid, import.meta.url);
+  writeFileSync(tmp, JSON.stringify(progress, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, PROGRESS_URL);
+  try { chmodSync(PROGRESS_URL, 0o600); } catch {}
+};
 
 const stroopsToXlm = (s) => (Number(s) / 1e7).toFixed(7);
 async function balance(pub) {
@@ -100,6 +137,9 @@ async function send(step, tx, signers) {
   if (progress.steps[step]?.hash) {
     console.log(step, 'already done', progress.steps[step].hash);
     const got = await server.getTransaction(progress.steps[step].hash);
+    if (got.status !== 'SUCCESS') {
+      throw new Error(step + ' recorded hash is not SUCCESS on-chain (' + got.status + '), refusing to trust progress file');
+    }
     return { hash: progress.steps[step].hash, returnValue: got.returnValue, ledger: got.ledger };
   }
   const sim = await server.simulateTransaction(tx);
@@ -223,7 +263,12 @@ const proof = {
   explorer: 'https://stellar.expert/explorer/public/contract/' + contractId,
   verified_at: new Date().toISOString(),
 };
-writeFileSync(new URL('../public/soroban-proof-mainnet.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
+for (const rel of ['../public/soroban-proof-mainnet.json', '../docs/soroban-proof-mainnet.json']) {
+  const file = new URL(rel, import.meta.url);
+  const tmp = new URL(rel + '.tmp-' + process.pid, import.meta.url);
+  writeFileSync(tmp, JSON.stringify(proof, null, 2) + '\n');
+  renameSync(tmp, file);
+}
 console.log(JSON.stringify(proof, null, 2));
 if (!allPass) { console.error('CHECKS FAILED', checks); process.exit(2); }
 console.log('ALL CHECKS PASS');

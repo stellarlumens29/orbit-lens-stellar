@@ -29,7 +29,12 @@ async function getScheme(netIn = TESTNET) {
     schemePromises.set(net.network, (async () => {
       const SDK = await import('@stellar/stellar-sdk');
       const keys = await ensureKeys(SDK);
-      if (!keys?.facilitator) return null;
+      if (!keys?.facilitator) {
+        // Do not cache "not configured" forever: keys created after
+        // process start must become usable without a restart.
+        schemePromises.delete(net.network);
+        return null;
+      }
       const { createEd25519Signer } = await import('@x402/stellar');
       const { ExactStellarScheme } = await import('@x402/stellar/exact/facilitator');
       const signer = createEd25519Signer(keys.facilitator.secret, net.network);
@@ -126,9 +131,18 @@ export function paymentFingerprint(payload) {
   const inner = isPlainObj(payload?.payload) ? payload.payload : payload;
   const material = typeof inner?.transaction === 'string'
     ? { transaction: canonicalTransaction(inner.transaction) } : inner;
-  const canon = (v) => v === null || typeof v !== 'object' ? JSON.stringify(v)
-    : Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
-    : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  const canon = (v, depth = 0, ancestors = new Set()) => {
+    if (depth > 32) throw new Error('payment payload too deeply nested');
+    if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+    if (ancestors.has(v)) throw new Error('payment payload is cyclic');
+    ancestors.add(v);
+    try {
+      return Array.isArray(v)
+        ? '[' + v.map((x) => canon(x, depth + 1, ancestors)).join(',') + ']'
+        : '{' + Object.keys(v).sort()
+          .map((k) => JSON.stringify(k) + ':' + canon(v[k], depth + 1, ancestors)).join(',') + '}';
+    } finally { ancestors.delete(v); }
+  };
   return createHash('sha256').update(canon(material)).digest('hex');
 }
 
@@ -139,7 +153,8 @@ export function paymentFingerprint(payload) {
 // markReplay are injected by server.mjs (shared settle queue + persistent
 // replay guard); getScheme is a test seam. Returns {ok:true, payer, txHash,
 // explorer, facilitator} or {ok:false, error}.
-export async function verifyAndSettle(header, requirements, opts = {}) {
+export async function verifyAndSettle(header, requirements, optsIn = {}) {
+  const opts = optsIn && typeof optsIn === 'object' && !Array.isArray(optsIn) ? optsIn : {};
   const net = NETWORKS[(opts.net || TESTNET)?.network];
   if (!net) return { ok: false, error: 'unknown network' };
   const payload = decodePaymentSignature(header);
@@ -160,7 +175,16 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
       && a.extra.areFeesSponsored !== requirements.extra?.areFeesSponsored)) {
     return { ok: false, error: 'payment terms do not match issued requirements' };
   }
-  const fingerprint = paymentFingerprint(payload);
+  let fingerprint;
+  try { fingerprint = paymentFingerprint(payload); } catch {
+    return { ok: false, error: 'malformed PAYMENT-SIGNATURE' };
+  }
+  if ((opts.hasReplay !== undefined && typeof opts.hasReplay !== 'function')
+    || (opts.markReplay !== undefined && typeof opts.markReplay !== 'function')
+    || (opts.getScheme !== undefined && typeof opts.getScheme !== 'function')
+    || (opts.queue !== undefined && typeof opts.queue?.enqueue !== 'function')) {
+    return { ok: false, error: 'facilitator unavailable (guard misconfigured)' };
+  }
   const hasReplay = opts.hasReplay || ((fp) => seenPayloads.has(fp));
   const markReplay = opts.markReplay || ((fp) => {
     seenPayloads.add(fp);
@@ -173,10 +197,21 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
   // settlement (Orbit Guard receipts share this queue in server.mjs).
   try {
     return await queue.enqueue(async () => {
-    if (hasReplay(fingerprint)) {
+    let replayed;
+    try { replayed = hasReplay(fingerprint); } catch {
+      return { ok: false, error: 'facilitator unavailable (replay guard failed)' };
+    }
+    if (replayed) {
       return { ok: false, error: 'payment payload already used (replay)' };
     }
-    const ctx = await (opts.getScheme || getScheme)(net);
+    let ctx;
+    try { ctx = await (opts.getScheme || getScheme)(net); } catch {
+      return { ok: false, error: 'facilitator unavailable (scheme setup failed)' };
+    }
+    if (!ctx || typeof ctx.scheme?.verify !== 'function'
+      || typeof ctx.scheme?.settle !== 'function') {
+      return { ok: false, error: 'facilitator not configured (no local key)' };
+    }
     if (!ctx) return { ok: false, error: 'facilitator not configured (no local key)' };
 
     let verified;
@@ -208,7 +243,14 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     if (!settled?.success || !/^[0-9a-f]{64}$/.test(String(settled.transaction || ''))) {
       return { ok: false, error: 'facilitator settle failed: ' + sanitizeReason(settled?.errorReason, 'no transaction hash returned') };
     }
-    const payerRaw = settled.payer || verified.payer || null;
+    const verifiedPayer = /^[GC][A-Z2-7]{55}$/.test(String(verified.payer || ''))
+      ? verified.payer : null;
+    const settledPayer = /^[GC][A-Z2-7]{55}$/.test(String(settled.payer || ''))
+      ? settled.payer : null;
+    if (verifiedPayer && settledPayer && verifiedPayer !== settledPayer) {
+      return { ok: false, error: 'facilitator settle failed: payer mismatch' };
+    }
+    const payerRaw = settledPayer || verifiedPayer;
     return {
       ok: true,
       // Receipt payer is display data: only a well-shaped account id
@@ -229,7 +271,9 @@ export async function verifyAndSettle(header, requirements, opts = {}) {
     if (e?.code === 'queue_full' || e?.code === 'queue_timeout') {
       return { ok: false, error: 'settle queue ' + (e.code === 'queue_full' ? 'full' : 'timeout') + ', retry later', code: e.code };
     }
-    throw e;
+    // Internal guard/queue failures are classified, never raw-thrown
+    // into a server 500 that echoes paths or stack detail.
+    return { ok: false, error: 'facilitator unavailable (internal guard failure)' };
   }
 }
 

@@ -3,7 +3,7 @@
 // orbit-guard-policy-opt-noevents.wasm (7,193 B), proof written to
 // public/soroban-proof-opt-testnet.json (does NOT touch soroban-proof.json).
 // Keys: .keys/testnet.json (gitignored). Facilitator=admin, agent, merchant=payee.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as StellarSdk from '@stellar/stellar-sdk';
 
@@ -11,7 +11,14 @@ const RPC = 'https://soroban-testnet.stellar.org';
 const PASS = StellarSdk.Networks.TESTNET;
 const server = new StellarSdk.rpc.Server(RPC);
 const keys = JSON.parse(readFileSync(new URL('../.keys/testnet.json', import.meta.url)));
-const kp = (n) => StellarSdk.Keypair.fromSecret(keys[n].secret);
+const kp = (n) => {
+  if (!keys?.[n]?.secret) throw new Error(`missing ${n} secret, refusing`);
+  const pair = StellarSdk.Keypair.fromSecret(keys[n].secret);
+  if (keys[n].publicKey && keys[n].publicKey !== pair.publicKey()) {
+    throw new Error(`${n} secret does not derive stored public key, refusing`);
+  }
+  return pair;
+};
 const admin = kp('facilitator'), agent = kp('agent'), merchant = kp('merchant');
 
 const EXPECTED = {
@@ -145,7 +152,12 @@ const proof = {
   explorer: 'https://stellar.expert/explorer/testnet/contract/' + contractId,
   verified_at: new Date().toISOString(),
 };
-writeFileSync(new URL('../public/soroban-proof-opt-testnet.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
+for (const rel of ['../public/soroban-proof-opt-testnet.json', '../docs/soroban-proof-opt-testnet.json']) {
+  const file = new URL(rel, import.meta.url);
+  const tmp = new URL(rel + '.tmp-' + process.pid, import.meta.url);
+  writeFileSync(tmp, JSON.stringify(proof, null, 2) + '\n');
+  renameSync(tmp, file);
+}
 console.log(JSON.stringify(proof, null, 2));
 if (!allPass) { console.error('CHECKS FAILED', checks); process.exit(2); }
 console.log('ALL CHECKS PASS');

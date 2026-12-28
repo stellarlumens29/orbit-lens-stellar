@@ -48,13 +48,15 @@ export function resolveIndexFile(env, root) {
 // Only the two public Horizon origins are ever fetched — an env value can
 // pick mainnet/testnet, never point the indexer at an arbitrary host (SSRF).
 export function resolveHorizon(env) {
-  const net = String(env?.ORBIT_INDEX_NETWORK || 'mainnet').toLowerCase();
+  const net = String(env?.ORBIT_INDEX_NETWORK || 'mainnet').trim().toLowerCase();
   if (!Object.hasOwn(HORIZONS, net)) throw new Error('ORBIT_INDEX_NETWORK must be mainnet or testnet');
   return { network: net, horizon: HORIZONS[net] };
 }
 
 const tokenCmp = (a, b) => {
-  const x = BigInt(a); const y = BigInt(b);
+  const x = typeof a === 'string' && /^\d{1,25}$/.test(a) ? a.replace(/^0+(?=\d)/, '') : '0';
+  const y = typeof b === 'string' && /^\d{1,25}$/.test(b) ? b.replace(/^0+(?=\d)/, '') : '0';
+  if (x.length !== y.length) return x.length < y.length ? -1 : 1;
   return x < y ? -1 : x > y ? 1 : 0;
 };
 
@@ -88,7 +90,8 @@ export function extractPayee(opIn, network = null) {
   return best ? best.to : null;
 }
 
-export function opToRow(op, network = null) {
+export function opToRow(opIn, network = null) {
+  const op = opIn && typeof opIn === 'object' && !Array.isArray(opIn) ? opIn : {};
   const c = classifyOp(op, network);
   return {
     id: String(op.id),
@@ -144,14 +147,39 @@ export function cleanRow(r) {
     && (!Number.isFinite(r.amountUsdc) || r.amountUsdc < 0 || r.amountUsdc > 1e9)) return null;
   const strList = (v, cap, len) => (Array.isArray(v)
     ? v.filter((x) => typeof x === 'string').slice(0, cap).map((x) => x.slice(0, len)) : []);
+  // Label/tier/status consistency: a hand-edited index file must not
+  // mint a catalog/verified-looking row by pairing an OTHER label with
+  // a VERIFIED tier, or a graded tier with no graded evidence behind it.
+  const tier = r.evidenceTier || tierOf(r);
+  const status = EVIDENCE_STATUSES.has(r.evidenceStatus) ? r.evidenceStatus
+    : (r.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable');
+  const allowedTiers = {
+    OTHER: ['OTHER', 'COUNTEREVIDENCE'],
+    POSSIBLE_AGENT_PAYMENT: ['POSSIBLE', 'COUNTEREVIDENCE'],
+    CANDIDATE_AGENT_PAYMENT: ['CANDIDATE', 'STRONG_SAC_TRANSFER',
+      'VERIFIED_PROTOCOL_SHAPE', 'COUNTEREVIDENCE'],
+  };
+  if (!allowedTiers[r.label]?.includes(tier)) return null;
+  if ((tier === 'VERIFIED_PROTOCOL_SHAPE' || tier === 'STRONG_SAC_TRANSFER')
+    && (status !== 'graded' || !Number.isFinite(r.evidenceScore)
+      || !payee || !payer || payee === payer)) return null;
+  if (tier === 'VERIFIED_PROTOCOL_SHAPE' && r.evidenceScore < 80) return null;
+  if (status === 'graded' && r.label !== 'CANDIDATE_AGENT_PAYMENT') return null;
+  // Display-only fields: control characters reject the row, overlong
+  // values truncate (strCap below) instead of dropping a valid row.
+  if (r.protocol !== undefined && r.protocol !== null
+    && (typeof r.protocol !== 'string'
+      || /[\u0000-\u001f\u007f]/.test(r.protocol))) return null;
+  if (r.function !== undefined && r.function !== null
+    && (typeof r.function !== 'string'
+      || /[\u0000-\u001f\u007f]/.test(r.function))) return null;
   return {
     id: r.id, pagingToken: r.pagingToken, tx: r.tx, type: r.type, at: r.at,
     source, payer, payee, sponsor, contract,
     score: r.score, label: r.label,
-    evidenceTier: r.evidenceTier || tierOf(r),
+    evidenceTier: tier,
     evidenceScore: r.evidenceScore ?? null,
-    evidenceStatus: EVIDENCE_STATUSES.has(r.evidenceStatus) ? r.evidenceStatus
-      : (r.label === 'CANDIDATE_AGENT_PAYMENT' ? 'pending' : 'not_applicable'),
+    evidenceStatus: status,
     evidenceAttempts: Number.isInteger(r.evidenceAttempts)
       ? Math.min(10, Math.max(0, r.evidenceAttempts)) : 0,
     protocol: strCap(r.protocol, 160),
@@ -185,14 +213,16 @@ const median = (xs) => {
 // demoted by envelope evidence to COUNTEREVIDENCE is removed from the
 // catalog entirely. Volume/median count catalog-tier rows only.
 export function tierOf(r) {
-  if (r.evidenceTier) return r.evidenceTier;
+  if (!r || typeof r !== 'object') return 'OTHER';
+  if (TIERS.has(r.evidenceTier)) return r.evidenceTier;
   if (r.label === 'CANDIDATE_AGENT_PAYMENT' || r.label === 'LIKELY_AGENT_PAYMENT') return 'CANDIDATE';
   if (r.label === 'POSSIBLE_AGENT_PAYMENT') return 'POSSIBLE';
   return 'OTHER';
 }
 export function buildCatalog(rows) {
   const byPayee = new Map();
-  for (const r of rows) {
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || typeof r !== 'object') continue;
     const tier = tierOf(r);
     if (!CATALOG_TIERS.has(tier) || !r.payee || r.payee === r.payer || r.payee === r.source) continue;
     let e = byPayee.get(r.payee);
@@ -210,12 +240,12 @@ export function buildCatalog(rows) {
     if (Number.isFinite(r.amountUsdc) && r.amountUsdc > 0 && r.amountUsdc <= 1e9) { e.volumeMicro += Math.round(r.amountUsdc * 1e6); e.amounts.push(r.amountUsdc); }
     if (r.payer || r.source) e.payers.add(r.payer || r.source);
     if (r.sponsor) e.sponsors.add(r.sponsor);
-    if (Number.isFinite(r.evidenceScore)) { e.evidenceSum += r.evidenceScore; e.evidenceCount++; }
+    if (Number.isFinite(r.evidenceScore) && r.evidenceScore >= 0 && r.evidenceScore <= 100) { e.evidenceSum += r.evidenceScore; e.evidenceCount++; }
     e.scoreSum += Number.isFinite(r.score) ? r.score : 0;
     const rank = { VERIFIED_PROTOCOL_SHAPE: 3, STRONG_SAC_TRANSFER: 2, CANDIDATE: 1 };
     if (rank[tier] > rank[e.bestTier]) e.bestTier = tier;
-    if (r.at < e.firstSeen) e.firstSeen = r.at;
-    if (r.at > e.lastSeen) { e.lastSeen = r.at; e.sampleTx = r.tx; }
+    if (Date.parse(r.at) < Date.parse(e.firstSeen)) e.firstSeen = r.at;
+    if (Date.parse(r.at) > Date.parse(e.lastSeen)) { e.lastSeen = r.at; e.sampleTx = r.tx; }
   }
   return [...byPayee.values()].map((e) => ({
       payee: e.payee, payments: e.payments,
@@ -223,8 +253,8 @@ export function buildCatalog(rows) {
       likely: e.payments, possible: 0, bestTier: e.bestTier,
       volumeUsdc: +(e.volumeMicro / 1e6).toFixed(6),
       medianUsdc: e.amounts.length ? +median(e.amounts).toFixed(6) : null,
-      minUsdc: e.amounts.length ? +Math.min(...e.amounts).toFixed(6) : null,
-      maxUsdc: e.amounts.length ? +Math.max(...e.amounts).toFixed(6) : null,
+      minUsdc: e.amounts.length ? +e.amounts.reduce((a, b) => Math.min(a, b)).toFixed(6) : null,
+      maxUsdc: e.amounts.length ? +e.amounts.reduce((a, b) => Math.max(a, b)).toFixed(6) : null,
       avgEvidenceScore: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount) : null,
       avgConfidencePct: e.evidenceCount ? Math.round(e.evidenceSum / e.evidenceCount)
         : Math.round((e.scoreSum / e.payments) * 10),
@@ -241,19 +271,27 @@ export function buildCatalog(rows) {
 // Bucket width adapts to the retained window unless explicitly requested:
 // <=2h span -> 5m, <=48h -> 1h, else 1d. Empty buckets inside the window
 // are emitted as zeros so the chart never invents continuity.
-export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } = {}) {
-  const scored = rows.filter((r) => r.label !== 'OTHER' && !Number.isNaN(Date.parse(r.at)));
-  const all = rows.filter((r) => !Number.isNaN(Date.parse(r.at)));
+export function buildHistory(rows, opts = {}) {
+  const { bucketMinutes = null, limitBuckets: limitIn = 96 } =
+    opts && typeof opts === 'object' ? opts : {};
+  const limitBuckets = Number.isInteger(limitIn)
+    ? Math.min(512, Math.max(1, limitIn)) : 96;
+  const safeRows = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && typeof r === 'object' && typeof r.at === 'string');
+  const scored = safeRows.filter((r) => r.label !== 'OTHER' && !Number.isNaN(Date.parse(r.at)));
+  const all = safeRows.filter((r) => !Number.isNaN(Date.parse(r.at)));
   if (!all.length) return { bucketMinutes: bucketMinutes || 60, buckets: [] };
   const times = all.map((r) => Date.parse(r.at));
-  const spanMin = Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000);
+  const minTime = times.reduce((a, b) => Math.min(a, b));
+  const maxTime = times.reduce((a, b) => Math.max(a, b));
+  const spanMin = Math.max(1, (maxTime - minTime) / 60000);
   let bm = bucketMinutes;
   if (![5, 15, 60, 360, 1440].includes(bm)) {
     bm = spanMin <= 120 ? 5 : spanMin <= 2880 ? 60 : 1440;
   }
   const sizeMs = bm * 60000;
-  const start = Math.floor(Math.min(...times) / sizeMs) * sizeMs;
-  const end = Math.floor(Math.max(...times) / sizeMs) * sizeMs;
+  const start = Math.floor(minTime / sizeMs) * sizeMs;
+  const end = Math.floor(maxTime / sizeMs) * sizeMs;
   const count = Math.min(limitBuckets, Math.floor((end - start) / sizeMs) + 1);
   const firstStart = end - (count - 1) * sizeMs;
   const buckets = Array.from({ length: count }, (_, i) => ({
@@ -296,15 +334,17 @@ export function buildHistory(rows, { bucketMinutes = null, limitBuckets = 96 } =
   };
 }
 
-export function queryCatalog(catalog, { q = '', sort = 'likely', minLikely = 0, limit = 50 } = {}) {
+export function queryCatalog(catalog, opts = {}) {
+  const { q = '', sort = 'likely', minLikely = 0, limit = 50 } =
+    opts && typeof opts === 'object' ? opts : {};
   const needle = String(q || '').trim().toUpperCase().slice(0, 128);
   const sorts = {
-    likely: (a, b) => (b.verified||0) - (a.verified||0) || (b.strong||0) - (a.strong||0) || b.likely - a.likely || b.volumeUsdc - a.volumeUsdc,
-    evidence: (a, b) => (b.avgEvidenceScore||0) - (a.avgEvidenceScore||0) || b.likely - a.likely,
-    volume: (a, b) => b.volumeUsdc - a.volumeUsdc,
+    likely: (a, b) => (b.verified||0) - (a.verified||0) || (b.strong||0) - (a.strong||0) || (b.likely||0) - (a.likely||0) || (b.volumeUsdc||0) - (a.volumeUsdc||0),
+    evidence: (a, b) => (b.avgEvidenceScore||0) - (a.avgEvidenceScore||0) || (b.likely||0) - (a.likely||0),
+    volume: (a, b) => (b.volumeUsdc||0) - (a.volumeUsdc||0),
     median: (a, b) => (b.medianUsdc || 0) - (a.medianUsdc || 0),
-    recent: (a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)),
-    payers: (a, b) => b.uniquePayers - a.uniquePayers || b.likely - a.likely,
+    recent: (a, b) => (Date.parse(b.lastSeen) || 0) - (Date.parse(a.lastSeen) || 0),
+    payers: (a, b) => (b.uniquePayers||0) - (a.uniquePayers||0) || (b.likely||0) - (a.likely||0),
     confidence: (a, b) => (b.avgConfidencePct || 0) - (a.avgConfidencePct || 0),
   };
   const n = Math.min(500, Math.max(1, Math.floor(Number(limit)) || 50));
@@ -322,7 +362,8 @@ export function toCsv(rows, columns) {
     let t = v === null || v === undefined ? '' : String(v);
     // Formula injection incl. leading-whitespace and DDE starters;
     // header names get the same treatment as cells.
-    if (/^\s*[=+\-@|%]/.test(t) || /^[\t\r]/.test(t)) t = "'" + t;
+    if (/^[\s\u00a0\u2000-\u200b\ufeff]*[=+\-@|%]/.test(t)
+      || /^[\t\r]/.test(t) || /^'\s*[=+\-@|%]/.test(t)) t = "'" + t;
     return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
   };
   const cols = Array.isArray(columns) ? columns : [];
@@ -335,7 +376,9 @@ export function toCsv(rows, columns) {
 // Scored rows (likely/possible agent payments) are kept long-term;
 // unscored operations roll in a bounded recent window.
 export function pruneRows(rows) {
-  const sorted = [...rows].sort((a, b) => tokenCmp(b.pagingToken, a.pagingToken));
+  const sorted = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && typeof r === 'object')
+    .sort((a, b) => tokenCmp(b.pagingToken, a.pagingToken));
   let other = 0; let scored = 0;
   return sorted.filter((r) => (r.label === 'OTHER'
     ? ++other <= INDEX_ROW_CAP
@@ -349,22 +392,27 @@ export function pruneRows(rows) {
 // commits to exactly those rows — tampering with the count or chain
 // breaks recomputation. Raw rows roll; the commitment never does.
 export const PRUNE_GENESIS = 'orbit-lens-prune-genesis-v1';
-export function rowDigest(r) {
-  return createHash('sha256').update([r.id, r.pagingToken, r.tx, r.at, r.label,
-    r.evidenceTier || '', r.amountUsdc ?? '', r.payer || '', r.payee || ''].join('|')).digest('hex');
+export function rowDigest(rIn) {
+  const r = rIn && typeof rIn === 'object' ? rIn : {};
+  return createHash('sha256').update([r.id || '', r.pagingToken || '', r.tx || '',
+    r.at || '', r.label || '', r.evidenceTier || '', r.amountUsdc ?? '',
+    r.payer || '', r.payee || ''].join('|')).digest('hex');
 }
 export function foldPruneChain(prevChain, prunedRows) {
   let chain = prevChain || PRUNE_GENESIS;
-  const oldestFirst = [...prunedRows].sort((a, b) => tokenCmp(a.pagingToken, b.pagingToken));
+  const oldestFirst = (Array.isArray(prunedRows) ? prunedRows : [])
+    .filter((r) => r && typeof r === 'object')
+    .sort((a, b) => tokenCmp(a.pagingToken, b.pagingToken));
   for (const r of oldestFirst) {
     chain = createHash('sha256').update(chain + '|' + rowDigest(r)).digest('hex');
   }
   return chain;
 }
 export function pruneWithProof(rows, prevChain) {
-  const kept = pruneRows(rows);
+  const safeRows = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object');
+  const kept = pruneRows(safeRows);
   const keptSet = new Set(kept);
-  const pruned = rows.filter((r) => !keptSet.has(r));
+  const pruned = safeRows.filter((r) => !keptSet.has(r));
   return { kept, pruned, chain: foldPruneChain(prevChain, pruned) };
 }
 
@@ -404,6 +452,7 @@ function defaults(network, horizon) {
     prunedTotal: 0, // rows rolled out by retention caps
     pruneChain: PRUNE_GENESIS, // hash-chain commitment to pruned rows
     lastSyncAt: null, lastSyncAdded: 0, lastSyncError: null,
+    seedIncomplete: false, // seed (desc) walk not finished: forward cursor must not skip older seed pages
     rows: [], // newest first; two-tier retention (see pruneRows)
   };
 }
@@ -425,9 +474,18 @@ export function createIndexer({
   function load() {
     if (!file || !fs.existsSync(file)) { data = defaults(network, horizon); return data; }
     try {
+      if (fs.statSync(file).size > 64 * 1024 * 1024) throw new Error('index file too large');
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('index file is not a JSON object');
+      }
+      // Rows/cursors from another network must never be presented as
+      // this network's evidence: quarantine on mismatch, start empty.
+      if ((parsed.network !== undefined && parsed.network !== network)
+        || (parsed.horizon !== undefined && parsed.horizon !== horizon)
+        || (parsed.version !== undefined && parsed.version !== 1
+          && parsed.version !== INDEX_VERSION)) {
+        throw new Error(`index file network/horizon/version mismatch (file=${parsed.network}/${parsed.horizon}/v${parsed.version}, configured=${network}/${horizon}/v${INDEX_VERSION})`);
       }
       const d = defaults(network, horizon);
       if (ID_RE.test(parsed.cursor || '')) d.cursor = parsed.cursor;
@@ -435,10 +493,19 @@ export function createIndexer({
       if (Number.isSafeInteger(parsed.seenTotal) && parsed.seenTotal >= 0) d.seenTotal = parsed.seenTotal;
       if (Number.isSafeInteger(parsed.prunedTotal) && parsed.prunedTotal >= 0) d.prunedTotal = parsed.prunedTotal;
       if (parsed.pruneChain === PRUNE_GENESIS || /^[0-9a-f]{64}$/.test(parsed.pruneChain || '')) d.pruneChain = parsed.pruneChain;
-      if (typeof parsed.lastSyncAt === 'string') d.lastSyncAt = parsed.lastSyncAt;
+      if (typeof parsed.lastSyncAt === 'string' && !Number.isNaN(Date.parse(parsed.lastSyncAt))) {
+        d.lastSyncAt = new Date(parsed.lastSyncAt).toISOString();
+      }
+      if (typeof parsed.lastSyncError === 'string') {
+        d.lastSyncError = parsed.lastSyncError.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
+      }
+      if (Number.isSafeInteger(parsed.lastSyncAdded) && parsed.lastSyncAdded >= 0) {
+        d.lastSyncAdded = parsed.lastSyncAdded;
+      }
+      if (typeof parsed.seedIncomplete === 'boolean') d.seedIncomplete = parsed.seedIncomplete;
       if (Array.isArray(parsed.rows)) {
         const seen = new Set();
-        d.rows = pruneRows(parsed.rows
+        d.rows = pruneRows(parsed.rows.slice(0, INDEX_ROW_CAP + INDEX_SCORED_CAP)
           .map((r) => cleanRow(migrateRow(r)))
           .filter((r) => r && !seen.has(r.id) && seen.add(r.id)));
       }
@@ -466,6 +533,7 @@ export function createIndexer({
     fs.mkdirSync(dir, { recursive: true });
     const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
     const payload = JSON.stringify({ ...data, version: INDEX_VERSION });
+    if (Buffer.byteLength(payload) > 64 * 1024 * 1024) throw new Error('index payload too large');
     let fd;
     try {
       fd = fs.openSync(tmp, 'wx', 0o600);
@@ -489,10 +557,10 @@ export function createIndexer({
 
   // Merge freshly fetched operations: dedupe by id, keep newest-first,
   // prune to cap, advance cursors. Returns how many rows were new.
-  function ingest(ops) {
+  function ingest(ops, { advanceCursor = true } = {}) {
     const known = new Set(data.rows.map((r) => r.id));
     let added = 0;
-    for (const op of ops) {
+    for (const op of Array.isArray(ops) ? ops.slice(0, PAGE_SIZE) : []) {
       if (!op || !ID_RE.test(String(op.id || '')) || known.has(String(op.id))) continue;
       const row = cleanRow(opToRow(op, network));
       if (!row) continue;
@@ -510,7 +578,7 @@ export function createIndexer({
       data.prunedTotal += proof.pruned.length;
       data.pruneChain = proof.chain;
       data.seenTotal += added;
-      if (!data.cursor || tokenCmp(fetchedMax, data.cursor) > 0) data.cursor = fetchedMax;
+      if (advanceCursor && (!data.cursor || tokenCmp(fetchedMax, data.cursor) > 0)) data.cursor = fetchedMax;
       if (!data.backfillCursor || tokenCmp(fetchedMin, data.backfillCursor) < 0) {
         data.backfillCursor = fetchedMin;
       }
@@ -519,17 +587,24 @@ export function createIndexer({
   }
 
   async function fetchPage(url) {
-    const r = await fetchFn(url, { signal: AbortSignal.timeout(15000) });
+    const r = await fetchFn(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
     if (!r.ok) throw new Error('horizon ' + r.status);
     const j = await r.json();
     const records = j?._embedded?.records;
     if (!Array.isArray(records)) throw new Error('horizon returned no operations');
     const next = j?._links?.next?.href;
-    // Follow pagination only within the same Horizon origin.
-    return {
-      records: records.slice(0, PAGE_SIZE),
-      next: next && new URL(next).origin === horizon ? next : null,
-    };
+    // Follow pagination only to the operations collection on the same
+    // Horizon origin: a compromised upstream must not steer the
+    // indexer to arbitrary same-origin endpoints.
+    let safeNext = null;
+    if (typeof next === 'string') {
+      try {
+        const u = new URL(next);
+        if (u.origin === horizon && u.pathname === '/operations'
+          && !u.username && !u.password && !u.hash) safeNext = u.href;
+      } catch { safeNext = null; }
+    }
+    return { records: records.slice(0, PAGE_SIZE), next: safeNext };
   }
 
   // Envelope evidence grading for pending candidates. Bounded per call
@@ -563,24 +638,39 @@ export function createIndexer({
           // Ops read failure is a grading error (retryable), never a
           // silent balance-unknown grade.
           if (!opRes.ok) throw new Error('horizon operations ' + opRes.status);
-          const ops = (await opRes.json())?._embedded?.records || [];
+          const ops = (await opRes.json())?._embedded?.records;
+          if (!Array.isArray(ops)) throw new Error('horizon operations malformed');
           for (const row of byTx.get(hash)) {
             // Exact operation only: grading a different op of the same
             // tx would promote/demote on someone else's shape.
-            const op = ops.find((o) => String(o.id) === row.id) || null;
+            const op = ops.find((o) => o && String(o.id) === row.id) || null;
+            if (!op) {
+              // Exact op beyond the first 200: unknown, not demoted.
+              row.evidenceStatus = 'error';
+              row.evidenceAttempts = (row.evidenceAttempts || 0) + 1;
+              row.counterevidence = ['exact operation not in first 200 operations; evidence unknown'];
+              continue;
+            }
             const e = classifyEvidence(tx, { network, op });
             row.evidenceTier = e.tier;
             row.evidenceScore = e.evidenceScore;
             row.evidenceStatus = 'graded';
-            row.protocol = e.protocol;
-            row.function = e.function;
+            row.protocol = typeof e.protocol === 'string' ? e.protocol.slice(0, 160) : null;
+            row.function = typeof e.function === 'string' ? e.function.slice(0, 64) : null;
             row.contract = e.contract;
             row.sponsor = e.sponsor;
             if (e.payer) row.payer = e.payer;
             if (e.payee) row.payee = e.payee;
-            if (e.amountUsdc !== null) row.amountUsdc = e.amountUsdc;
-            row.checks = e.checks;
-            row.counterevidence = e.counterevidence;
+            if (Number.isFinite(e.amountUsdc) && e.amountUsdc >= 0 && e.amountUsdc <= 1e9) {
+              row.amountUsdc = e.amountUsdc;
+            }
+            row.checks = (Array.isArray(e.checks) ? e.checks : []).slice(0, 16)
+              .map((c) => ({ id: String(c.id || '').slice(0, 40), status: c.status,
+                label: String(c.label || '').slice(0, 120),
+                detail: String(c.detail || '').slice(0, 240) }));
+            row.counterevidence = (Array.isArray(e.counterevidence) ? e.counterevidence : [])
+              .filter((x) => typeof x === 'string').slice(0, 6)
+              .map((x) => x.slice(0, 200));
             row.reasons = e.checks.filter((c) => c.status === 'pass').map((c) => c.label).slice(0, 6);
             graded++;
           }
@@ -609,23 +699,40 @@ export function createIndexer({
       throw new Error('direction must be forward or backfill');
     }
     let url;
+    // Seed walk: first sync pages DESC from newest. Until that walk
+    // finishes its requested pages, the forward cursor must NOT jump
+    // to the newest token — a failure on seed page 2 would otherwise
+    // make every restart forward-sync past the unfetched older pages.
+    const seeding = direction === 'forward' && (!data.cursor || data.seedIncomplete);
     if (direction === 'backfill') {
       if (!data.backfillCursor) return snapshot({ added: 0, note: 'nothing indexed yet' });
       url = `${horizon}/operations?order=desc&limit=${PAGE_SIZE}&cursor=${data.backfillCursor}`;
-    } else if (data.cursor) {
-      url = `${horizon}/operations?order=asc&limit=${PAGE_SIZE}&cursor=${data.cursor}`;
+    } else if (seeding) {
+      data.seedIncomplete = true;
+      url = data.backfillCursor
+        ? `${horizon}/operations?order=desc&limit=${PAGE_SIZE}&cursor=${data.backfillCursor}`
+        : `${horizon}/operations?order=desc&limit=${PAGE_SIZE}`;
     } else {
-      url = `${horizon}/operations?order=desc&limit=${PAGE_SIZE}`;
+      url = `${horizon}/operations?order=asc&limit=${PAGE_SIZE}&cursor=${data.cursor}`;
     }
     let added = 0;
     let fetched = 0;
+    let seedMax = data.cursor;
     for (let i = 0; i < n && url; i++) {
       const page = await fetchPage(url);
       fetched += page.records.length;
-      added += ingest(page.records);
+      for (const rec of page.records) {
+        const tok = String(rec?.paging_token || rec?.id || '');
+        if (ID_RE.test(tok) && (!seedMax || tokenCmp(tok, seedMax) > 0)) seedMax = tok;
+      }
+      added += ingest(page.records, { advanceCursor: !seeding });
       url = page.records.length ? page.next : null;
-      // Forward seed (desc, no cursor yet) must not walk the whole chain
-      // backwards in one call beyond the requested pages — n already caps it.
+    }
+    if (seeding) {
+      // Seed walk completed its pages: now the forward cursor may
+      // advance to the newest token seen during seeding.
+      if (seedMax) data.cursor = seedMax;
+      data.seedIncomplete = false;
     }
     data.lastSyncAt = now().toISOString();
     data.lastSyncAdded = added;
@@ -682,7 +789,8 @@ export function createIndexer({
     const possible = rows.filter((r) => r.label === 'POSSIBLE_AGENT_PAYMENT');
     const byType = Object.create(null);
     for (const r of rows) { const t = String(r.type || 'unknown').slice(0, 48); byType[t] = (byType[t] || 0) + 1; }
-    const amounts = likely.map((r) => r.amountUsdc).filter(Boolean).sort((a, b) => a - b);
+    const amounts = likely.map((r) => r.amountUsdc)
+      .filter((x) => Number.isFinite(x) && x > 0 && x <= 1e9).sort((a, b) => a - b);
     const q = (f) => amounts.length ? +amounts[Math.min(amounts.length - 1, Math.floor(amounts.length * f))].toFixed(6) : null;
     const scoreDist = Object.create(null);
     for (const r of rows) if (r.label !== 'OTHER') scoreDist[r.score] = (scoreDist[r.score] || 0) + 1;
@@ -692,9 +800,9 @@ export function createIndexer({
       p95LikelyUsdc: q(0.95), minLikelyUsdc: amounts.length ? +amounts[0].toFixed(6) : null,
       maxLikelyUsdc: amounts.length ? +amounts[amounts.length - 1].toFixed(6) : null,
       uniquePayees: new Set(likely.map((r) => r.payee).filter(Boolean)).size,
-      avgConfidencePct: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore));
+      avgConfidencePct: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore) && r.evidenceScore >= 0 && r.evidenceScore <= 100);
         return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
-      avgEvidenceScore: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore));
+      avgEvidenceScore: (() => { const g = rows.filter((r) => Number.isFinite(r.evidenceScore) && r.evidenceScore >= 0 && r.evidenceScore <= 100);
         return g.length ? Math.round(g.reduce((a, r) => a + r.evidenceScore, 0) / g.length) : null; })(),
       evidenceGraded: rows.filter((r) => r.evidenceStatus === 'graded').length,
       evidencePending: rows.filter((r) => r.evidenceStatus === 'pending').length,
@@ -729,7 +837,7 @@ export function createIndexer({
       },
       likely: likely.length,
       possible: possible.length,
-      likelyVolumeUsdc: +likely.reduce((a, r) => a + Math.round((r.amountUsdc || 0) * 1e6), 0) / 1e6,
+      likelyVolumeUsdc: +likely.reduce((a, r) => a + (Number.isFinite(r.amountUsdc) && r.amountUsdc > 0 && r.amountUsdc <= 1e9 ? Math.round(r.amountUsdc * 1e6) : 0), 0) / 1e6,
       uniquePayers: new Set(likely.map((r) => r.payer || r.source).filter(Boolean)).size,
       cursor: data.cursor,
       backfillCursor: data.backfillCursor,

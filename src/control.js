@@ -31,8 +31,7 @@ export const DEFAULT_AGENTS = [
     activeHoursUtc: [0, 23], expiresAt: null, minEvidenceScore: 60 },
 ];
 
-const num = (v, lo, hi) => v !== null && v !== '' && typeof v !== 'boolean'
-  && typeof v !== 'object' && Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 
 // Validate + normalise one agent (create or full replace). Fail-closed:
 // any inconsistent cap ordering is rejected, never silently widened.
@@ -96,6 +95,11 @@ export function validateAgent(input) {
 // usage = { spentHour, spentToday, spentWeek, callsHour, callsToday }
 export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
   const reasons = [];
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)
+    || !req || typeof req !== 'object' || Array.isArray(req)
+    || !(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    return { decision: 'DENY', reasons: ['invalid evaluation input (fail closed)'] };
+  }
   const capsOk = agent && ['dailyCapUsdc', 'perCallCapUsdc', 'approvalAboveUsdc',
     'hourlyCapUsdc', 'weeklyCapUsdc', 'maxCallsPerHour', 'maxCallsPerDay']
     .every((k) => num(agent[k], 0, 1_000_000));
@@ -181,21 +185,23 @@ export function evaluateAgent(agent, usage = {}, req = {}, now = new Date()) {
 
 // Usage windows from the decision ledger for one agent (or all when id null).
 export function usageFromLedger(ledger, agentId, now = new Date()) {
+  const u = { spentHour: 0, spentToday: 0, spentWeek: 0, callsHour: 0, callsToday: 0 };
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime()) || !Array.isArray(ledger)) return u;
   const t = now.getTime();
   const day = now.toISOString().slice(0, 10);
-  const u = { spentHour: 0, spentToday: 0, spentWeek: 0, callsHour: 0, callsToday: 0 };
-  for (const x of ledger || []) {
+  for (const x of ledger) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
     if (agentId && x.agentId && x.agentId !== agentId) continue;
     if (x.decision !== 'ALLOW' && x.decision !== 'APPROVED') continue;
-    const at = Date.parse(x.at || ''); if (Number.isNaN(at)) continue;
-    const amt = Number(x.amountUsdc);
-    if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) continue;
+    const at = typeof x.at === 'string' ? Date.parse(x.at) : NaN; if (Number.isNaN(at)) continue;
+    const amt = x.amountUsdc;
+    if (typeof amt !== 'number' || !Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) continue;
     const micro = Math.ceil(amt * 1e6 - 1e-9); // ceil: sub-micro spend still counts
     // Future-dated rows (beyond clock skew) must not occupy the rolling
     // hour/week windows forever.
     const notFuture = at <= t + 5 * 60e3;
     if (notFuture && at > t - 3600e3) { u.spentHour += micro; u.callsHour++; }
-    if (String(x.at).slice(0, 10) === day) { u.spentToday += micro; u.callsToday++; }
+    if (notFuture && new Date(at).toISOString().slice(0, 10) === day) { u.spentToday += micro; u.callsToday++; }
     if (notFuture && at > t - 7 * 24 * 3600e3) u.spentWeek += micro;
   }
   for (const k of ['spentHour', 'spentToday', 'spentWeek']) u[k] = u[k] / 1e6;
@@ -206,8 +212,15 @@ export function usageFromLedger(ledger, agentId, now = new Date()) {
 // taking the max per field: neither source may under-report velocity.
 export function mergeUsage(a = {}, b = {}) {
   const u = {};
+  const value = (src, k) => {
+    const v = src && typeof src === 'object' && !Array.isArray(src) ? src[k] : undefined;
+    if (v === undefined) return 0;
+    // A present-but-invalid figure must poison the merge (Infinity is
+    // rejected by evaluateAgent), never coerce to zero velocity.
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : Infinity;
+  };
   for (const k of ['spentHour', 'spentToday', 'spentWeek', 'callsHour', 'callsToday']) {
-    u[k] = Math.max(Number(a?.[k]) || 0, Number(b?.[k]) || 0);
+    u[k] = Math.max(value(a, k), value(b, k));
   }
   return u;
 }
@@ -216,27 +229,51 @@ export function mergeUsage(a = {}, b = {}) {
 // through an agent policy in time order. Answers "what would this policy
 // have blocked?" before it ever guards real money.
 export function backtest(agent, rows) {
-  const sorted = [...(rows || [])]
-    .filter((r) => r && Number.isFinite(Number(r.amountUsdc)) && Number(r.amountUsdc) > 0 && !Number.isNaN(Date.parse(r.at)))
+  const safeAgent = agent && typeof agent === 'object' && !Array.isArray(agent) ? agent : {};
+  const sorted = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && typeof r === 'object' && !Array.isArray(r)
+      && typeof r.amountUsdc === 'number' && Number.isFinite(r.amountUsdc)
+      && r.amountUsdc > 0 && r.amountUsdc <= 1_000_000
+      && typeof r.at === 'string' && !Number.isNaN(Date.parse(r.at)))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const ledger = [];
   const out = { total: sorted.length, allow: 0, needsApproval: 0, deny: 0,
     allowedVolumeUsdc: 0, blockedVolumeUsdc: 0, approvalVolumeUsdc: 0, denyReasons: {} };
+  // Rolling windows keep replay O(n): usageFromLedger per row was O(n^2)
+  // over the retained index and a CPU-amplification surface.
+  const ledger = [];
+  let hourIdx = 0; let weekIdx = 0;
+  let spentHourMicro = 0; let spentWeekMicro = 0; let callsHour = 0;
+  let spentTodayMicro = 0; let callsToday = 0; let currentDay = null;
   for (const r of sorted) {
-    const at = new Date(r.at);
-    const usage = usageFromLedger(ledger, agent.id, at);
-    // Backtest rows are on-chain payees, not demo hosts: allowlist is about
-    // API hosts, so replay checks caps/velocity/evidence, labelled as such.
-    const v = evaluateAgent({ ...agent, status: 'active', allowlist: null, denylist: [], activeHoursUtc: null, expiresAt: null },
-      usage, { amountUsdc: Number(r.amountUsdc), category: r.category || 'data',
-        evidenceScore: Number.isFinite(r.evidenceScore) ? r.evidenceScore : undefined }, at);
-    const micro = Math.round(Number(r.amountUsdc) * 1e6);
-    if (v.decision === 'ALLOW') { out.allow++; out.allowedVolumeUsdc += micro;
-      ledger.push({ at: r.at, amountUsdc: Number(r.amountUsdc), decision: 'ALLOW', agentId: agent.id }); }
-    else if (v.decision === 'NEEDS_APPROVAL') { out.needsApproval++; out.approvalVolumeUsdc += micro;
-      ledger.push({ at: r.at, amountUsdc: Number(r.amountUsdc), decision: 'APPROVED', agentId: agent.id }); }
-    else { out.deny++; out.blockedVolumeUsdc += micro;
-      for (const reason of v.reasons) out.denyReasons[reason] = (out.denyReasons[reason] || 0) + 1; }
+    const atMs = Date.parse(r.at);
+    const at = new Date(atMs);
+    const day = at.toISOString().slice(0, 10);
+    if (day !== currentDay) { currentDay = day; spentTodayMicro = 0; callsToday = 0; }
+    while (hourIdx < ledger.length && ledger[hourIdx].atMs <= atMs - 3600e3) {
+      spentHourMicro -= ledger[hourIdx].micro; callsHour--; hourIdx++;
+    }
+    while (weekIdx < ledger.length && ledger[weekIdx].atMs <= atMs - 7 * 24 * 3600e3) {
+      spentWeekMicro -= ledger[weekIdx].micro; weekIdx++;
+    }
+    const usage = {
+      spentHour: spentHourMicro / 1e6, spentToday: spentTodayMicro / 1e6,
+      spentWeek: spentWeekMicro / 1e6, callsHour, callsToday,
+    };
+    const v = evaluateAgent({ ...safeAgent, status: 'active', allowlist: null, denylist: [], activeHoursUtc: null, expiresAt: null },
+      usage, { amountUsdc: r.amountUsdc, category: typeof r.category === 'string' ? r.category : 'data',
+        evidenceScore: typeof r.evidenceScore === 'number' && Number.isFinite(r.evidenceScore)
+          ? r.evidenceScore : undefined }, at);
+    const micro = Math.ceil(r.amountUsdc * 1e6 - 1e-9);
+    if (v.decision === 'ALLOW' || v.decision === 'NEEDS_APPROVAL') {
+      ledger.push({ atMs, micro });
+      spentHourMicro += micro; spentWeekMicro += micro; callsHour++;
+      spentTodayMicro += micro; callsToday++;
+      if (v.decision === 'ALLOW') { out.allow++; out.allowedVolumeUsdc += micro; }
+      else { out.needsApproval++; out.approvalVolumeUsdc += micro; }
+    } else {
+      out.deny++; out.blockedVolumeUsdc += micro;
+      for (const reason of v.reasons) out.denyReasons[reason] = (out.denyReasons[reason] || 0) + 1;
+    }
   }
   for (const k of ['allowedVolumeUsdc', 'blockedVolumeUsdc', 'approvalVolumeUsdc']) out[k] = out[k] / 1e6;
   out.note = 'Replay checks caps, velocity and evidence floor against real indexed payments; host allowlist, status, active hours and expiry are not replayed (on-chain rows have payees, not API hosts). Approvals are counted as approved.';
@@ -250,22 +287,34 @@ const USDC_ISSUERS = {
   testnet: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
 };
 export function walletRisk(payments, balances = [], network = null) {
-  const outs = (payments || []).filter((p) => p && p.direction === 'out'
-    && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0);
+  const outs = (Array.isArray(payments) ? payments : []).filter((p) => p
+    && typeof p === 'object' && p.direction === 'out'
+    && typeof p.amount === 'number' && Number.isFinite(p.amount)
+    && p.amount > 0 && p.amount <= 1e12);
   const factors = [];
   let score = 0;
-  const totalOut = outs.reduce((a, p) => a + Number(p.amount), 0);
+  const totalOut = outs.reduce((a, p) => a + p.amount, 0);
   const byDest = new Map();
-  for (const p of outs) byDest.set(p.counterparty || '?', (byDest.get(p.counterparty || '?') || 0) + Number(p.amount));
-  const topShare = totalOut > 0 ? Math.max(...byDest.values()) / totalOut : 0;
+  for (const p of outs) {
+    const dest = typeof p.counterparty === 'string' && p.counterparty ? p.counterparty.slice(0, 128) : '?';
+    byDest.set(dest, (byDest.get(dest) || 0) + p.amount);
+  }
+  let topDest = 0;
+  for (const v of byDest.values()) topDest = Math.max(topDest, v);
+  const topShare = totalOut > 0 ? topDest / totalOut : 0;
   if (topShare > 0.8 && outs.length >= 3) { score += 25; factors.push(`counterparty concentration ${(topShare * 100).toFixed(0)}% to one destination`); }
   else if (topShare > 0.5 && outs.length >= 3) { score += 12; factors.push(`counterparty concentration ${(topShare * 100).toFixed(0)}%`); }
   const now = Date.now();
-  const lastHour = outs.filter((p) => Date.parse(p.at) > now - 3600e3).length;
+  const lastHour = outs.filter((p) => {
+    const at = typeof p.at === 'string' ? Date.parse(p.at) : NaN;
+    return Number.isFinite(at) && at > now - 3600e3 && at <= now + 5 * 60e3;
+  }).length;
   if (lastHour >= 20) { score += 25; factors.push(`${lastHour} outgoing payments in the last hour (velocity)`); }
   else if (lastHour >= 8) { score += 12; factors.push(`${lastHour} outgoing payments in the last hour`); }
-  const amounts = outs.map((p) => Number(p.amount)).sort((a, b) => a - b);
-  const median = amounts.length ? amounts[Math.floor(amounts.length / 2)] : 0;
+  const amounts = outs.map((p) => p.amount).sort((a, b) => a - b);
+  const median = amounts.length
+    ? (amounts.length % 2 ? amounts[Math.floor(amounts.length / 2)]
+      : (amounts[amounts.length / 2 - 1] + amounts[amounts.length / 2]) / 2) : 0;
   const max = amounts.length ? amounts[amounts.length - 1] : 0;
   if (median > 0 && max > median * 50) { score += 20; factors.push(`largest payment ${max} is >50x the median ${median} (outlier)`); }
   const uniqueDest = byDest.size;
@@ -273,8 +322,12 @@ export function walletRisk(payments, balances = [], network = null) {
   // Issuer-verified only: anyone can issue a worthless asset coded USDC.
   const issuers = network && USDC_ISSUERS[network] ? [USDC_ISSUERS[network]]
     : Object.values(USDC_ISSUERS);
-  const hasUsdc = (balances || []).some((b) => b.asset_code === 'USDC'
-    && issuers.includes(b.asset_issuer) && Number(b.balance) > 0);
+  const hasUsdc = (Array.isArray(balances) ? balances : []).some((b) => b
+    && typeof b === 'object' && b.asset_code === 'USDC'
+    && issuers.includes(b.asset_issuer)
+    && ((typeof b.balance === 'number' && Number.isFinite(b.balance) && b.balance > 0)
+      || (typeof b.balance === 'string' && /^\d+(\.\d{1,7})?$/.test(b.balance.trim())
+        && Number(b.balance) > 0)));
   if (!hasUsdc) { score += 5; factors.push('no USDC balance/trustline funded — x402 exact cannot settle from this wallet yet'); }
   if (!outs.length) factors.push('no outgoing payments in the sampled window');
   score = Math.min(100, score);
@@ -298,15 +351,35 @@ export function planRoute({ from = 'stellar', to = 'base', amountUsdc, destinati
   const t = Object.hasOwn(CHAINS, to) ? CHAINS[to] : null;
   if (!f || !t) return { error: 'unknown chain; supported: ' + Object.keys(CHAINS).join(', ') };
   if (from === to) return { error: 'from and to must differ' };
-  if (amountUsdc === null || amountUsdc === '' || typeof amountUsdc === 'boolean') {
-    return { error: 'amountUsdc must be 0..1000000' };
-  }
-  const amt = Number(amountUsdc);
+  // Query-string callers pass decimal strings; hex/exponent/object
+  // coercions must not become a route amount the caller never wrote.
+  const amt = typeof amountUsdc === 'number' ? amountUsdc
+    : typeof amountUsdc === 'string' && /^\d+(\.\d{1,7})?$/.test(amountUsdc.trim())
+      ? Number(amountUsdc.trim()) : NaN;
   if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) return { error: 'amountUsdc must be 0..1000000' };
-  const dest = String(destination || '').trim().slice(0, 128);
+  const destRaw = typeof destination === 'string' ? destination.trim() : '';
+  const dest = destRaw.slice(0, 128);
   // Format alone is not validity: a Stellar address with a bad
   // checksum or the EVM zero address would burn funds to nowhere.
-  const destValid = dest ? (t.re.test(dest)
+  const solanaOk = to !== 'solana' || (() => {
+    // Base58 length alone does not prove a 32-byte public key.
+    const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    let bytes = [0];
+    for (const ch of dest) {
+      const idx = alphabet.indexOf(ch);
+      if (idx < 0) return false;
+      let carry = idx;
+      for (let i = 0; i < bytes.length; i++) {
+        carry += bytes[i] * 58; bytes[i] = carry & 0xff; carry >>= 8;
+      }
+      while (carry) { bytes.push(carry & 0xff); carry >>= 8; }
+    }
+    const leadingZeros = [...dest].findIndex((ch) => ch !== '1');
+    const decodedLength = (leadingZeros === -1 ? dest.length : leadingZeros)
+      + (bytes.length === 1 && bytes[0] === 0 ? 0 : bytes.length);
+    return decodedLength === 32;
+  })();
+  const destValid = dest ? (destRaw.length <= 128 && t.re.test(dest) && solanaOk
     && (to !== 'stellar' || isValidStrKey(dest, [48]))
     && !/^0x0{40}$/i.test(dest)) : null;
   return {
@@ -331,24 +404,33 @@ export function planRoute({ from = 'stellar', to = 'base', amountUsdc, destinati
 // Alert payloads: exactly what a Telegram bot / webhook would receive.
 // No bot token is ever collected or stored by Orbit Lens.
 export function alertPayload(event = {}, channel = 'telegram') {
-  if (!event || typeof event !== 'object') event = {};
-  if (!Array.isArray(event.reasons)) event = { ...event, reasons: [] };
-  const decision = String(event.decision || 'DENY').toUpperCase().slice(0, 32);
-  const line = `Orbit Lens ${decision}: ${event.api || 'agent payment'} ${event.amountUsdc ?? ''} USDC`
-    + `${event.agentId ? ' · agent ' + event.agentId : ''}`
-    + `${event.reasons?.length ? ' · ' + event.reasons.join(', ') : ''}`
-    + `${event.receipt ? ' · receipt ' + event.receipt : ''}`;
+  const src = event && typeof event === 'object' && !Array.isArray(event) ? event : {};
+  const clean = (v, n) => typeof v === 'string'
+    ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n) : '';
+  const decision = clean(String(src.decision || 'DENY'), 32).toUpperCase() || 'DENY';
+  const api = clean(src.api, 120) || 'agent payment';
+  const host = clean(src.host, 253) || null;
+  const agentId = clean(src.agentId, 64) || null;
+  const receipt = clean(src.receipt, 128) || null;
+  const amountUsdc = typeof src.amountUsdc === 'number' && Number.isFinite(src.amountUsdc)
+    && src.amountUsdc >= 0 && src.amountUsdc <= 1_000_000 ? src.amountUsdc : null;
+  const reasons = (Array.isArray(src.reasons) ? src.reasons : [])
+    .filter((r) => typeof r === 'string').slice(0, 20)
+    .map((r) => clean(r, 200)).filter(Boolean);
+  const at = typeof src.at === 'string' && !Number.isNaN(Date.parse(src.at))
+    ? new Date(src.at).toISOString() : new Date().toISOString();
+  const line = `Orbit Lens ${decision}: ${api}${amountUsdc === null ? '' : ' ' + amountUsdc + ' USDC'}`
+    + `${agentId ? ' \u00b7 agent ' + agentId : ''}`
+    + `${reasons.length ? ' \u00b7 ' + reasons.join(', ') : ''}`
+    + `${receipt ? ' \u00b7 receipt ' + receipt : ''}`;
   if (channel === 'webhook') {
     return { channel, contentType: 'application/json',
       body: { source: 'orbit-lens', type: 'guard.decision', decision,
-        api: event.api || null, host: event.host || null,
-        amountUsdc: event.amountUsdc ?? null, agentId: event.agentId || null,
-        reasons: event.reasons || [], receipt: event.receipt || null,
-        at: event.at || new Date().toISOString() } };
+        api, host, amountUsdc, agentId, reasons, receipt, at } };
   }
   return { channel: 'telegram', method: 'sendMessage',
-    body: { chat_id: '<your-chat-id>', text: line, disable_web_page_preview: true },
-    note: 'Send with your own bot token from your own server: POST https://api.telegram.org/bot<TOKEN>/sendMessage — Orbit Lens never sees the token.' };
+    body: { chat_id: '<your-chat-id>', text: line.slice(0, 4096), disable_web_page_preview: true },
+    note: 'Send with your own bot token from your own server: POST https://api.telegram.org/bot<TOKEN>/sendMessage \u2014 Orbit Lens never sees the token.' };
 }
 
 // Copy-paste SDK snippet that wires this agent policy into an x402 client.
@@ -365,15 +447,25 @@ export function sdkSnippet(agent) {
 // Check policy BEFORE signing any x402 payment; fail closed on error.
 const ORBIT = process.env.ORBIT_URL || 'http://127.0.0.1:4177';
 export async function guardBeforePay({ host, category, amountUsdc, evidenceScore }) {
-  const r = await fetch(ORBIT + '/api/control/evaluate', {
+  const orbitUrl = new URL(ORBIT);
+  const loopback = ['localhost', '127.0.0.1', '::1'].includes(orbitUrl.hostname.replace(/^\[|\]$/g, ''));
+  if (orbitUrl.username || orbitUrl.password || orbitUrl.hash
+    || (orbitUrl.protocol !== 'https:' && !(orbitUrl.protocol === 'http:' && loopback))) {
+    throw new Error('Orbit Guard URL must be https or loopback http (fail closed)');
+  }
+  const r = await fetch(ORBIT.replace(/\/$/, '') + '/api/control/evaluate', {
     method: 'POST', headers: { 'content-type': 'application/json',
       ...(process.env.ORBIT_TOKEN ? { authorization: 'Bearer ' + process.env.ORBIT_TOKEN } : {}) },
     body: JSON.stringify({ agentId: '${agent.id}', host, category, amountUsdc, evidenceScore, reserve: true }),
+    signal: AbortSignal.timeout(10000), redirect: 'error',
   });
-  if (!r.ok) throw new Error('Orbit Guard unreachable — refusing to pay (fail closed)');
-  const v = await r.json();
-  if (v.decision === 'DENY') throw new Error('Orbit Guard denied: ' + v.reasons.join(', '));
-  if (v.decision === 'NEEDS_APPROVAL') throw new Error('Orbit Guard: human approval required above ${agent.approvalAboveUsdc} USDC');
+  if (!r.ok) throw new Error('Orbit Guard unreachable \u2014 refusing to pay (fail closed)');
+  const v = await r.json().catch(() => null);
+  const reasons = Array.isArray(v?.reasons)
+    ? v.reasons.filter((x) => typeof x === 'string').slice(0, 20) : [];
+  if (v?.decision === 'DENY') throw new Error('Orbit Guard denied: ' + reasons.join(', '));
+  if (v?.decision === 'NEEDS_APPROVAL') throw new Error('Orbit Guard: human approval required above ${agent.approvalAboveUsdc} USDC');
+  if (v?.decision !== 'ALLOW') throw new Error('Orbit Guard returned an unknown decision \u2014 refusing to pay (fail closed)');
   return v; // ALLOW: caps ${agent.perCallCapUsdc}/call, ${agent.hourlyCapUsdc}/hour, ${agent.dailyCapUsdc}/day, kill switch respected
 }`;
 }

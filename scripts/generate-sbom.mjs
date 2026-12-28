@@ -6,7 +6,7 @@
 // docs/SUPPLY_CHAIN.md).
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,8 +14,11 @@ const read = (p) => readFileSync(join(root, p), "utf8");
 
 export function parseCargoLock(text) {
   const pkgs = [];
-  for (const block of text.split(/\n\[\[package\]\]\n/).slice(1)) {
-    const get = (k) => block.match(new RegExp(`^${k} = "([^"]*)"`, "m"))?.[1] || null;
+  const normalized = String(text || "").replace(/\r\n/g, "\n");
+  for (const block of normalized.split(/\n\[\[package\]\]\n/).slice(1)) {
+    // Only top-level keys before the first table/array-of-tables.
+    const head = block.split(/^\[/m)[0];
+    const get = (k) => head.match(new RegExp(`^${k} = "([^"]*)"`, "m"))?.[1] || null;
     if (get("name") && get("version")) {
       pkgs.push({ name: get("name"), version: get("version"),
         source: get("source"), checksum: get("checksum") });
@@ -32,10 +35,14 @@ export function sbomComponents() {
     const name = path.replace(/^.*node_modules\//, "");
     components.push({
       type: "library", name, version: v.version,
-      purl: `pkg:npm/${name.replace("@", "%40")}@${v.version}`,
-      hashes: v.integrity?.startsWith("sha512-")
-        ? [{ alg: "SHA-512", content: Buffer.from(v.integrity.slice(7), "base64").toString("hex") }]
-        : [],
+      purl: `pkg:npm/${name.split("/").map(encodeURIComponent).join("/")}@${encodeURIComponent(v.version)}`,
+      hashes: (() => {
+        if (!v.integrity?.startsWith("sha512-")) return [];
+        const b64 = v.integrity.slice(7);
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return [];
+        const hex = Buffer.from(b64, "base64").toString("hex");
+        return hex.length === 128 ? [{ alg: "SHA-512", content: hex }] : [];
+      })(),
       properties: [{ name: "orbit:ecosystem", value: "npm" }],
     });
   }
@@ -75,7 +82,7 @@ export function buildSbom() {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sbom = buildSbom();
   writeFileSync(join(root, "sbom.cdx.json"), JSON.stringify(sbom, null, 2) + "\n");
   console.log(`wrote sbom.cdx.json (${sbom.components.length} components)`);

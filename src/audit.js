@@ -34,12 +34,13 @@ export function checkKeySeparation(roles = {}) {
   const present = {};
   const invalid = [];
   for (const role of KEY_ROLES) {
-    const v = src[role];
-    if (v === undefined || v === null || v === '') continue;
-    if (!ACCOUNT_RE.test(String(v)) || !isValidStrKey(String(v), ROLE_VERSIONS[role])) {
+    const raw = src[role];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const v = typeof raw === 'string' ? raw.trim() : '';
+    if (!v || !ACCOUNT_RE.test(v) || !isValidStrKey(v, ROLE_VERSIONS[role])) {
       invalid.push(role); continue;
     }
-    present[role] = String(v);
+    present[role] = v;
   }
   const byKey = new Map();
   for (const [role, key] of Object.entries(present)) {
@@ -83,11 +84,17 @@ export function assertKeySeparation(roles, { required = false } = {}) {
   return r;
 }
 
-const canonical = (v) => {
+const canonical = (v, depth = 0, ancestors = new Set()) => {
+  if (depth > AUDIT_MAX_DEPTH) throw new Error('audit entry too deeply nested');
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  return '{' + Object.keys(v).sort()
-    .map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+  if (ancestors.has(v)) throw new Error('audit entry is cyclic');
+  ancestors.add(v);
+  try {
+    return Array.isArray(v)
+      ? '[' + v.map((x) => canonical(x, depth + 1, ancestors)).join(',') + ']'
+      : '{' + Object.keys(v).sort()
+        .map((k) => JSON.stringify(k) + ':' + canonical(v[k], depth + 1, ancestors)).join(',') + '}';
+  } finally { ancestors.delete(v); }
 };
 export const GENESIS = 'orbit-audit-genesis/v1';
 
@@ -107,19 +114,30 @@ const SECRET_KEY = /secret|private|seed|password|passwd|token|authorization|api[
 // Secret-shaped VALUES under innocent keys ({note: 'S…'}) are redacted
 // too: key-name stripping alone lets a pasted secret ride into the
 // persisted chain.
-const SECRET_VALUE = /S[A-Z2-7]{55}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/;
+const SECRET_VALUE = new RegExp([
+  'S[A-Z2-7]{55}', // Stellar secret (uppercase)
+  's[a-z2-7]{55}', // Stellar secret (lowercase paste)
+  '-----BEGIN [A-Z ]*PRIVATE KEY-----',
+  '\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}',
+  '\\b[0-9a-fA-F]{64}\\b', // raw 32-byte private key hex
+  '\\b(?:sk|pk|api|key|token|secret)[-_][A-Za-z0-9_-]{16,}\\b',
+  '\\b(?:ghp|gho|github_pat|xox[baprs]|AKIA)[A-Za-z0-9_-]{10,}\\b',
+  '(?:\\b[a-z]{3,10}\\b\\s+){11,23}\\b[a-z]{3,10}\\b', // mnemonic-shaped phrase
+].join('|'));
 function stripSecrets(v, depth = 0) {
   if (depth > AUDIT_STRIP_DEPTH) return '[truncated:depth]';
-  if (typeof v === 'string') return SECRET_VALUE.test(v) ? '[redacted:secret-shaped]' : v;
+  if (typeof v === 'string') {
+    return SECRET_VALUE.test(v) ? '[redacted:secret-shaped]' : v.slice(0, 2000);
+  }
   if (v === null || typeof v !== 'object') return v;
-  if (Array.isArray(v)) return v.map((x) => stripSecrets(x, depth + 1));
+  if (Array.isArray(v)) return v.slice(0, 128).map((x) => stripSecrets(x, depth + 1));
   const out = {};
-  for (const [k, x] of Object.entries(v)) {
+  for (const [k, x] of Object.entries(v).slice(0, 128)) {
     if (SECRET_KEY.test(k)) continue;
     // Assigning out['__proto__'] would set the copy's prototype
     // instead of storing data; drop the key outright at every depth.
-    if (k === '__proto__') continue;
-    out[k] = stripSecrets(x, depth + 1);
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k.slice(0, 128)] = stripSecrets(x, depth + 1);
   }
   return out;
 }
@@ -140,11 +158,19 @@ const isPlainObj = (v) => {
 function auditEntryError(entry) {
   const ancestors = new Set();
   const stack = [[entry, 0, false]];
+  let nodes = 0;
+  let stringBytes = 0;
   while (stack.length) {
     const [v, depth, exiting] = stack.pop();
     if (exiting) { ancestors.delete(v); continue; }
+    if (++nodes > 4096) return 'entry has too many values';
     if (depth > AUDIT_MAX_DEPTH) return 'entry nested beyond depth ' + AUDIT_MAX_DEPTH;
-    if (v === null || typeof v === 'string' || typeof v === 'boolean') continue;
+    if (typeof v === 'string') {
+      stringBytes += v.length;
+      if (v.length > 100000 || stringBytes > 262144) return 'entry string data too large';
+      continue;
+    }
+    if (v === null || typeof v === 'boolean') continue;
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) return 'entry contains a non-finite number';
       continue;
@@ -154,6 +180,7 @@ function auditEntryError(entry) {
       ancestors.add(v);
       stack.push([v, depth, true]);
       const children = Array.isArray(v) ? v : Object.values(v);
+      if (children.length > 1024) return 'entry container too large';
       for (let i = children.length - 1; i >= 0; i--) {
         stack.push([children[i], depth + 1, false]);
       }
@@ -191,10 +218,22 @@ export function auditAppend(chain, entry) {
   delete clean.seq;
   delete clean.prev;
   delete clean.hash;
-  const prev = chain.length ? chain[chain.length - 1].hash : GENESIS;
+  const tail = chain.length ? chain[chain.length - 1] : null;
+  if (tail && (!tail || typeof tail !== 'object'
+    || tail.seq !== chain.length - 1 || !/^[0-9a-f]{64}$/.test(tail.hash || ''))) {
+    const e = new Error('audit chain tail is malformed; refusing to append');
+    e.code = 'audit_chain_invalid';
+    throw e;
+  }
+  const prev = tail ? tail.hash : GENESIS;
   const body = { ...clean, seq: chain.length, prev };
   const hash = createHash('sha256').update(canonical(body)).digest('hex');
   const record = { ...body, hash };
+  if (JSON.stringify(record).length > 32768) {
+    const e = new Error('audit entry rejected: record exceeds 32768 bytes');
+    e.code = 'audit_entry_invalid';
+    throw e;
+  }
   chain.push(record);
   return record;
 }
@@ -203,7 +242,9 @@ export function auditAppend(chain, entry) {
 // /api/security). Without a pinned head, deleting TAIL entries leaves
 // a valid shorter chain — hash links prove edits/deletions in the
 // middle, only an external head proves nothing was truncated.
-export function auditVerify(chain, { expectedHead = null, expectedLength = null } = {}) {
+export function auditVerify(chain, opts = {}) {
+  const { expectedHead = null, expectedLength = null } =
+    opts && typeof opts === 'object' ? opts : {};
   if (!Array.isArray(chain)) return { ok: false, reason: 'chain must be an array' };
   let prev = GENESIS;
   for (let i = 0; i < chain.length; i++) {

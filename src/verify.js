@@ -34,19 +34,19 @@ export function stableLegs(ops, network = null) {
       // Self-transfer is not a payment to a payee.
       if (amount > 0 && c.from && c.to && c.from !== c.to
         && ACCOUNT_RE.test(c.from) && ACCOUNT_RE.test(c.to)) {
-        opLegs.push({ code: c.asset_code, issuer: c.asset_issuer, amount, from: c.from, to: c.to, opType: op.type });
+        opLegs.push({ code: String(c.asset_code).toUpperCase(), issuer: c.asset_issuer, amount, from: c.from, to: c.to, opType: op.type });
       }
     }
     if (op.type === 'payment' && issuersFor(op.asset_code).includes(op.asset_issuer || '')) {
       const amount = parseAmount(op.amount);
       // A classic payment's balance-change leg is the same movement;
       // counting both would double the leg list.
-      const dup = opLegs.some((l) => l.code === op.asset_code && l.amount === amount
+      const dup = opLegs.some((l) => l.code === String(op.asset_code).toUpperCase() && l.amount === amount
         && l.to === (op.to || null) && l.from === (op.source_account || null));
       if (amount > 0 && !dup && op.source_account && op.to
         && op.source_account !== op.to
         && ACCOUNT_RE.test(op.source_account) && ACCOUNT_RE.test(op.to)) {
-        opLegs.push({ code: op.asset_code, issuer: op.asset_issuer, amount, from: op.source_account, to: op.to, opType: op.type });
+        opLegs.push({ code: String(op.asset_code).toUpperCase(), issuer: op.asset_issuer, amount, from: op.source_account, to: op.to, opType: op.type });
       }
     }
     legs.push(...opLegs);
@@ -56,7 +56,9 @@ export function stableLegs(ops, network = null) {
 
 // expected: { payTo, amountUsdc } optional. Returns a verdict object;
 // never throws for a well-formed hash — failures are data, not crashes.
-export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = fetch, expected = null } = {}) {
+export async function verifySettlementTx(hash, opts = {}) {
+  const { network = 'testnet', fetchFn = fetch, expected = null } =
+    opts && typeof opts === 'object' ? opts : {};
   if (!TX_RE.test(String(hash || ''))) return { ok: false, error: 'tx hash must be 64 lowercase hex chars' };
   const horizon = Object.hasOwn(HORIZONS, network) ? HORIZONS[network] : null;
   if (!horizon) return { ok: false, error: 'network must be mainnet or testnet' };
@@ -74,19 +76,23 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
     if (!opRes.ok) {
       return { ok: false, network, txHash: hash, error: 'horizon operations ' + opRes.status };
     }
-    ops = (await opRes.json())?._embedded?.records || [];
+    ops = (await opRes.json())?._embedded?.records;
+    if (!Array.isArray(ops)) {
+      return { ok: false, network, txHash: hash, error: 'horizon operations malformed' };
+    }
+    ops = ops.slice(0, 200);
   } catch (e) {
     return { ok: false, network, txHash: hash, error: 'horizon fetch failed: ' + String(e.message || e).slice(0, 140) };
   }
   const legs = stableLegs(ops, network);
   const checks = [
-    { id: 'successful', pass: tx.successful === true, detail: tx.successful ? 'transaction successful on Horizon' : 'transaction not successful' },
-    { id: 'ledger', pass: Number.isSafeInteger(tx.ledger), detail: 'ledger ' + tx.ledger },
+    { id: 'successful', pass: tx.successful === true, detail: tx.successful === true ? 'transaction successful on Horizon' : 'transaction not successful' },
+    { id: 'ledger', pass: Number.isSafeInteger(tx.ledger) && tx.ledger > 0, detail: 'ledger ' + tx.ledger },
     { id: 'stable-leg', pass: legs.length > 0, detail: legs.length + ' issuer-verified stablecoin transfer leg(s)' },
     // Operations are capped at 200 per page: a tx with more ops than
     // we read cannot be fully verified from this page alone.
     { id: 'operations-complete',
-      pass: Number.isSafeInteger(tx.operation_count) && tx.operation_count >= 0
+      pass: Number.isSafeInteger(tx.operation_count) && tx.operation_count >= 1
         && tx.operation_count <= ops.length
         && ops.every((o) => !o?.transaction_hash || o.transaction_hash === hash),
       detail: (tx.operation_count ?? ops.length) + ' operation(s), ' + ops.length + ' read' },
@@ -96,9 +102,12 @@ export async function verifySettlementTx(hash, { network = 'testnet', fetchFn = 
     checks.push({ id: 'payee', pass: ok, detail: ok ? 'stablecoin reached expected payee' : 'no stablecoin leg to expected payee' });
   }
   if (expected?.amountUsdc != null) {
-    const want = Number(expected.amountUsdc);
+    const want = typeof expected.amountUsdc === 'number' ? expected.amountUsdc
+      : typeof expected.amountUsdc === 'string'
+        && /^\d+(\.\d{1,7})?$/.test(expected.amountUsdc.trim())
+        ? Number(expected.amountUsdc.trim()) : NaN;
     const stroops = (v) => Math.round(v * 1e7);
-    const ok = Number.isFinite(want) && want > 0
+    const ok = Number.isFinite(want) && want > 0 && want <= 1e9
       && Math.abs(want * 1e7 - stroops(want)) < 1e-6
       && legs.some((l) => l.code === 'USDC' && stroops(l.amount) === stroops(want)
         && Math.abs(l.amount * 1e7 - stroops(l.amount)) < 1e-6

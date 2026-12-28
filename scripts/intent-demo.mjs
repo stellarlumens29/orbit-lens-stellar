@@ -5,6 +5,7 @@ import { attestIntent, verifyIntentBinding, createNonceRegistry } from '../src/i
 import { auditAppend, auditVerify, checkKeySeparation } from '../src/audit.js';
 import { unitEconomics } from '../src/pricing.js';
 import { evaluateClassifier } from '../src/evaluate.js';
+import { pathToFileURL } from 'node:url';
 
 export function runDemo(now = Date.now()) {
   const agent = 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6';
@@ -46,6 +47,6 @@ export function runDemo(now = Date.now()) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify(runDemo(), null, 2));
 }

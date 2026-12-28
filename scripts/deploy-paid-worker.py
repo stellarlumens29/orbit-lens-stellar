@@ -11,6 +11,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import re
 import uuid
 from pathlib import Path
 
@@ -22,6 +23,92 @@ CONNECTION = "custom.cloudflare"
 HOSTS = ["api.cloudflare.com"]
 SCRIPT = "orbit-lens-paid"
 ROOT = Path(__file__).resolve().parent.parent
+EXPECTED_FACILITATOR = "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446"
+ACCT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _b32decode(text):
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    bits = 0
+    value = 0
+    out = bytearray()
+    for ch in text:
+        idx = alphabet.find(ch)
+        if idx < 0:
+            raise ValueError("invalid base32")
+        value = (value << 5) | idx
+        bits += 5
+        if bits >= 8:
+            out.append((value >> (bits - 8)) & 0xFF)
+            bits -= 8
+    return bytes(out)
+
+
+def _b32encode(data):
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    bits = 0
+    value = 0
+    out = []
+    for b in data:
+        value = (value << 8) | b
+        bits += 8
+        while bits >= 5:
+            out.append(alphabet[(value >> (bits - 5)) & 31])
+            bits -= 5
+    if bits:
+        out.append(alphabet[(value << (5 - bits)) & 31])
+    return "".join(out)
+
+
+def _crc16(data):
+    crc = 0
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if (crc & 0x8000) else (crc << 1)
+            crc &= 0xFFFF
+    return crc
+
+
+def derive_public_key(secret):
+    """Derive G address from S secret; raise on any mismatch shape."""
+    if not isinstance(secret, str) or not re.fullmatch(r"S[A-Z2-7]{55}", secret):
+        raise ValueError("facilitator secret shape invalid")
+    raw = _b32decode(secret)
+    if len(raw) != 35 or raw[0] != 144:
+        raise ValueError("facilitator secret version invalid")
+    crc = _crc16(raw[:33])
+    if raw[33] != (crc & 0xFF) or raw[34] != ((crc >> 8) & 0xFF):
+        raise ValueError("facilitator secret checksum invalid")
+    seed = raw[1:33]
+    # Ed25519 public key via cryptography if available, else hashlib-only
+    # fallback is impossible: fail closed rather than skip derivation.
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+    except Exception as exc:
+        raise SystemExit("cryptography package required to derive facilitator key; refusing deploy") from exc
+    pub = Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    body = bytes([48]) + pub
+    crc = _crc16(body)
+    return _b32encode(body + bytes([crc & 0xFF, (crc >> 8) & 0xFF]))
+
+
+def load_facilitator_secret():
+    keys_path = ROOT / ".keys/testnet.json"
+    if keys_path.stat().st_size > 65536:
+        raise SystemExit("keys file too large, refusing deploy")
+    keys = json.loads(keys_path.read_text())
+    fac = keys.get("facilitator") if isinstance(keys, dict) else None
+    if not isinstance(fac, dict):
+        raise SystemExit("facilitator key missing, refusing deploy")
+    if fac.get("publicKey") != EXPECTED_FACILITATOR:
+        raise SystemExit("facilitator public key mismatch, refusing deploy")
+    secret = fac.get("secret")
+    if derive_public_key(secret) != EXPECTED_FACILITATOR:
+        raise SystemExit("facilitator secret does not derive expected public key, refusing deploy")
+    return secret
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -68,13 +155,18 @@ def deploy_multipart(acct, metadata, script_bytes):
 
 
 def main():
-    accounts = call("GET", "/accounts")["result"]
+    accounts_resp = call("GET", "/accounts")
+    accounts = accounts_resp.get("result") if isinstance(accounts_resp, dict) else None
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        raise SystemExit("cloudflare accounts response malformed, refusing deploy")
     # Pin the account: accounts[0] on a multi-account token would
     # deploy the mainnet paid worker (and upload its secret) to
     # whichever account happens to list first.
     expected = os.environ.get("ORBIT_CF_ACCOUNT_ID", "").strip()
     if not expected:
         raise SystemExit("ORBIT_CF_ACCOUNT_ID must be set (refusing accounts[0] guess)")
+    if not ACCT_RE.fullmatch(expected):
+        raise SystemExit("ORBIT_CF_ACCOUNT_ID shape invalid, refusing deploy")
     acct = next((a["id"] for a in accounts if a.get("id") == expected), None)
     if not acct:
         raise SystemExit("ORBIT_CF_ACCOUNT_ID not in token accounts, refusing deploy")
@@ -98,6 +190,15 @@ def main():
         if marker not in bundle:
             raise SystemExit(f"worker bundle missing {marker!r}: rebuild before deploying")
     script = bundle
+    # Preflight + secret upload BEFORE deploying new code: a mismatched
+    # secret must never leave a fresh worker running with an old or
+    # missing facilitator secret.
+    secret = load_facilitator_secret()
+    out = call("PUT", f"/accounts/{acct}/workers/scripts/{SCRIPT}/secrets",
+               {"name": "FACILITATOR_SECRET", "text": secret, "type": "secret_text"})
+    print("secret success", out.get("success") if isinstance(out, dict) else None)
+    if not isinstance(out, dict) or not out.get("success"):
+        return 1
     # ORBIT_GUARD Durable Object (sqlite-backed, free-tier eligible)
     # serialises replay/cap/rate claims atomically and is REQUIRED by
     # the worker (no KV fallback: get-check-put races under
@@ -130,22 +231,14 @@ def main():
         print(json.dumps(out)[:800])
         return 1
 
-    # Secret: facilitator key straight from local gitignored keys file
-    keys = json.loads((ROOT / ".keys/testnet.json").read_text())
-    secret = keys["facilitator"]["secret"]
-    if keys["facilitator"].get("publicKey") != "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446":
-        raise SystemExit("facilitator public key mismatch, refusing secret upload")
-    out = call("PUT", f"/accounts/{acct}/workers/scripts/{SCRIPT}/secrets",
-               {"name": "FACILITATOR_SECRET", "text": secret, "type": "secret_text"})
-    print("secret success", out.get("success"))
-    if not out.get("success"):
-        return 1
-
     # Enable workers.dev subdomain for this script
     out = call("POST", f"/accounts/{acct}/workers/scripts/{SCRIPT}/subdomain",
                {"enabled": True})
     print("subdomain enable", out.get("success"), json.dumps(out.get("result"))[:200])
-    sub = call("GET", f"/accounts/{acct}/workers/subdomain")["result"]
+    sub_resp = call("GET", f"/accounts/{acct}/workers/subdomain")
+    sub = sub_resp.get("result") if isinstance(sub_resp, dict) else None
+    if not isinstance(sub, dict) or not re.fullmatch(r"[A-Za-z0-9-]{1,63}", str(sub.get("subdomain") or "")):
+        raise SystemExit("cloudflare subdomain response malformed")
     print("workers_subdomain", sub.get("subdomain"))
     print("PUBLIC_URL", f"https://{SCRIPT}.{sub.get('subdomain')}.workers.dev")
     return 0

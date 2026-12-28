@@ -394,7 +394,8 @@ export class OrbitGuard {
     this.data = null;
   }
   async fetch(request) {
-    const body = await request.json().catch(() => ({}));
+    const parsed = await request.json().catch(() => null);
+    const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     const run = this.chain.then(async () => {
       if (!this.data) {
         this.data = normalizeGuardState(await this.storage.get('guard'));
@@ -405,7 +406,7 @@ export class OrbitGuard {
       else if (body.op === 'reserve') out = guardReserve(this.data, body.fp, body.day, DAILY_SETTLE_CAP, now);
       else if (body.op === 'release') out = guardRelease(this.data, body.fp);
       else if (body.op === 'commit') out = guardCommit(this.data, body.fp, body.day, DAILY_SETTLE_CAP, now);
-      else out = { ok: false, reason: 'unknown op' };
+      else return { ok: false, reason: 'unknown op' }; // no storage write for junk ops
       try {
         await this.storage.put('guard', this.data);
       } catch (e) {
@@ -433,7 +434,12 @@ async function guardCall(env, body) {
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error('guard unavailable: HTTP ' + r.status);
-  return r.json();
+  const out = await r.json().catch(() => null);
+  if (!out || typeof out !== 'object' || Array.isArray(out)
+    || (typeof out.ok !== 'boolean' && typeof out.limited !== 'boolean')) {
+    throw new Error('guard unavailable: malformed response');
+  }
+  return out;
 }
 
 let schemeCache = null;
@@ -479,16 +485,21 @@ async function liveSnapshot() {
     get('/ledgers?order=desc&limit=1'),
     get('/accounts/' + MERCHANT),
   ]);
-  const latest = ledgers?._embedded?.records?.[0] || null;
-  const usdc = (account?.balances || []).find((b) =>
-    b.asset_code === 'USDC' && b.asset_issuer === USDC_ISSUER);
+  const records = Array.isArray(ledgers?._embedded?.records) ? ledgers._embedded.records : [];
+  const latest = records[0] && typeof records[0] === 'object' ? records[0] : null;
+  const balances = Array.isArray(account?.balances) ? account.balances : [];
+  const usdc = balances.find((b) => b && typeof b === 'object'
+    && b.asset_code === 'USDC' && b.asset_issuer === USDC_ISSUER
+    && typeof b.balance === 'string' && /^\d+(\.\d{1,7})?$/.test(b.balance));
   return {
     guardContract: GUARD_CONTRACT,
     guardExplorer: `https://stellar.expert/explorer/public/contract/${GUARD_CONTRACT}`,
     live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
     latestLedger: Number.isSafeInteger(latest?.sequence) ? latest.sequence : null,
-    latestLedgerClosedAt: latest?.closed_at || null,
-    merchantUsdcBalance: usdc ? String(usdc.balance) : null,
+    latestLedgerClosedAt: typeof latest?.closed_at === 'string'
+      && !Number.isNaN(Date.parse(latest.closed_at))
+      ? new Date(latest.closed_at).toISOString() : null,
+    merchantUsdcBalance: usdc ? usdc.balance : null,
     evidence: {
       asOf: '2026-12-26T02:35:00Z',
       operationsSeenCumulative: 233154, retainedRows: 12478,
@@ -651,22 +662,29 @@ export default {
         + sanitizeReason(settled?.errorReason, 'no transaction hash returned'), code: 'settle_failed' });
     }
 
+    const acct = (v) => typeof v === 'string' && /^[GC][A-Z2-7]{55}$/.test(v) ? v : null;
+    const verifiedPayer = acct(verified.payer);
+    const settledPayer = acct(settled.payer);
+    if (verifiedPayer && settledPayer && verifiedPayer !== settledPayer) {
+      return json(502, { error: 'facilitator settle failed: payer mismatch', code: 'settle_failed' });
+    }
+    const payer = settledPayer || verifiedPayer;
     const paymentResponse = b64encode(JSON.stringify({
       success: true,
       transaction: settled.transaction,
       network: NETWORK,
-      payer: settled.payer || verified.payer || null,
+      payer,
     }));
     return json(200, {
       paid: true,
       network: NETWORK,
       amountUsdc: PRICE_USDC,
-      payer: settled.payer || verified.payer || null,
+      payer,
       payTo: MERCHANT,
       facilitator: FACILITATOR,
       txHash: settled.transaction,
       explorer: `https://stellar.expert/explorer/public/tx/${settled.transaction}`,
-      snapshot: await liveSnapshot(),
+      snapshot: await liveSnapshot().catch(() => null),
     }, { 'payment-response': paymentResponse });
   },
 };

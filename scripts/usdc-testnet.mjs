@@ -10,6 +10,14 @@ import { TESTNET } from '../src/stellar.js';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SDK = await import('@stellar/stellar-sdk');
 const keys = loadKeys() || await ensureKeys(SDK);
+if (!keys?.agent?.secret || !keys?.agent?.publicKey || !keys?.merchant?.secret || !keys?.merchant?.publicKey) {
+  throw new Error('local testnet keys missing agent/merchant secret, refusing');
+}
+for (const who of [keys.agent, keys.merchant]) {
+  if (SDK.Keypair.fromSecret(who.secret).publicKey() !== who.publicKey) {
+    throw new Error('local key secret does not derive stored public key, refusing');
+  }
+}
 const server = new SDK.Horizon.Server(HORIZON_TESTNET);
 const usdc = new SDK.Asset('USDC', TESTNET.usdcIssuer);
 
@@ -21,8 +29,10 @@ async function submit(tx) {
     body: new URLSearchParams({ tx: xdr }),
     signal: AbortSignal.timeout(30000),
   });
-  const j = await r.json();
-  if (!r.ok) throw new Error(`horizon ${r.status}: ${JSON.stringify(j).slice(0, 500)}`);
+  const text = await r.text();
+  if (text.length > 1048576) throw new Error('horizon response too large');
+  const j = JSON.parse(text);
+  if (!r.ok || !/^[0-9a-f]{64}$/.test(String(j.hash || ''))) throw new Error(`horizon ${r.status}: ${JSON.stringify(j).slice(0, 500)}`);
   return j;
 }
 
@@ -38,12 +48,26 @@ async function buildAndSign(who, ops, memo) {
 
 async function balances(pub) {
   const a = await server.loadAccount(pub);
-  return a.balances;
+  return Array.isArray(a?.balances) ? a.balances.filter((b) => b && typeof b === 'object') : [];
 }
-const usdcBalance = (bs) => Number(bs.find((b) => b.asset_code === 'USDC' && b.asset_issuer === TESTNET.usdcIssuer)?.balance || 0);
-const hasTrustline = (bs) => bs.some((b) => b.asset_code === 'USDC' && b.asset_issuer === TESTNET.usdcIssuer);
+const usdcBalance = (bs) => {
+  const row = (Array.isArray(bs) ? bs : []).find((b) => b?.asset_code === 'USDC' && b?.asset_issuer === TESTNET.usdcIssuer);
+  const v = typeof row?.balance === 'string' && /^\d+(\.\d{1,7})?$/.test(row.balance) ? Number(row.balance) : 0;
+  return Number.isFinite(v) ? v : 0;
+};
+const hasTrustline = (bs) => (Array.isArray(bs) ? bs : []).some((b) => b?.asset_code === 'USDC' && b?.asset_issuer === TESTNET.usdcIssuer);
 
 const proof = { network: TESTNET.network, usdcIssuer: TESTNET.usdcIssuer, usdcContract: TESTNET.usdcContract, txs: {} };
+try {
+  const priorFile = path.join(root, 'public', 'usdc-proof.json');
+  if (fs.existsSync(priorFile) && fs.statSync(priorFile).size <= 1048576) {
+    const prior = JSON.parse(fs.readFileSync(priorFile, 'utf8'));
+    if (prior?.agent === keys.agent.publicKey && prior?.merchant === keys.merchant.publicKey
+      && prior.txs && typeof prior.txs === 'object' && !Array.isArray(prior.txs)) {
+      proof.txs = prior.txs;
+    }
+  }
+} catch {}
 
 for (const [name, who] of [['agent', keys.agent], ['merchant', keys.merchant]]) {
   if (!hasTrustline(await balances(who.publicKey))) {
@@ -74,6 +98,9 @@ proof.agentUsdc = agentUsdc;
 proof.merchantUsdc = usdcBalance(await balances(keys.merchant.publicKey));
 proof.at = new Date().toISOString();
 for (const dir of ['public', 'docs']) {
-  fs.writeFileSync(path.join(root, dir, 'usdc-proof.json'), JSON.stringify(proof, null, 2));
+  const file = path.join(root, dir, 'usdc-proof.json');
+  const tmp = file + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(proof, null, 2));
+  fs.renameSync(tmp, file);
 }
 console.log(JSON.stringify(proof, null, 2));

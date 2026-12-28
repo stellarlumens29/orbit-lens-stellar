@@ -1,7 +1,8 @@
 // Deep indexer analytics: concentration, graph, distribution, anomalies.
 // Pure functions over indexed rows + catalog; every number is derived from
 // rows actually indexed, never canned. Amounts handled in micro-USDC ints.
-const micro = (v) => Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 1e9 ? Math.round(Number(v) * 1e6) : 0;
+const micro = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1e9
+  ? Math.ceil(v * 1e6 - 1e-9) : 0;
 const pct = (n, d) => d > 0 ? +(100 * n / d).toFixed(2) : 0;
 function quantile(sorted, f) {
   if (!sorted.length) return null;
@@ -23,7 +24,8 @@ export function analyzeIndex(rows = [], catalog = []) {
     byPayee.set(r.payee, e);
   }
   const payees = [...byPayee.values()].sort((a, b) => b.micro - a.micro || b.count - a.count);
-  const hhi = totalMicro ? +payees.reduce((a, e) => a + (e.micro / totalMicro) ** 2, 0).toFixed(4) : 0;
+  const payeeMicro = payees.reduce((a, e) => a + e.micro, 0);
+  const hhi = payeeMicro ? +payees.reduce((a, e) => a + (e.micro / payeeMicro) ** 2, 0).toFixed(4) : 0;
   // Payer->payee graph degree + repeat behaviour.
   const edges = new Map(); const payers = new Set();
   for (const r of scored) {
@@ -39,7 +41,8 @@ export function analyzeIndex(rows = [], catalog = []) {
     const t = typeof r.evidenceTier === 'string' ? r.evidenceTier.slice(0, 40) : 'OTHER';
     tiers[t] = (tiers[t] || 0) + 1;
   }
-  const graded = scored.filter((r) => Number.isFinite(r.evidenceScore));
+  const graded = scored.filter((r) => Number.isFinite(r.evidenceScore)
+    && r.evidenceScore >= 0 && r.evidenceScore <= 100);
   // Hour-of-day (UTC) pattern + burst detection on scored rows.
   const hours = Array(24).fill(0); const perMinute = new Map();
   for (const r of scored) {
@@ -47,7 +50,8 @@ export function analyzeIndex(rows = [], catalog = []) {
     hours[new Date(t).getUTCHours()]++;
     const m = Math.floor(t / 60000); perMinute.set(m, (perMinute.get(m) || 0) + 1);
   }
-  const maxPerMinute = perMinute.size ? Math.max(...perMinute.values()) : 0;
+  const maxPerMinute = perMinute.size
+    ? [...perMinute.values()].reduce((a, b) => Math.max(a, b), 0) : 0;
   const roundAmounts = amounts.filter((a) => a % 10000 === 0).length; // whole cents
   const selfLoops = scored.filter((r) => r.payee && (r.payer || r.source) === r.payee).length;
   return {
@@ -63,17 +67,20 @@ export function analyzeIndex(rows = [], catalog = []) {
     concentration: {
       uniquePayees: payees.length, uniquePayers: payers.size, hhi,
       interpretation: hhi >= 0.25 ? 'highly concentrated' : hhi >= 0.15 ? 'moderately concentrated' : 'distributed',
-      top1SharePct: pct(payees[0]?.micro || 0, totalMicro),
-      top5SharePct: pct(payees.slice(0, 5).reduce((a, e) => a + e.micro, 0), totalMicro),
-      top10SharePct: pct(payees.slice(0, 10).reduce((a, e) => a + e.micro, 0), totalMicro),
+      top1SharePct: pct(payees[0]?.micro || 0, payeeMicro),
+      top5SharePct: pct(payees.slice(0, 5).reduce((a, e) => a + e.micro, 0), payeeMicro),
+      top10SharePct: pct(payees.slice(0, 10).reduce((a, e) => a + e.micro, 0), payeeMicro),
       topPayees: payees.slice(0, 10).map((e) => ({ payee: e.payee, count: e.count,
         volumeUsdc: +(e.micro / 1e6).toFixed(6), uniquePayers: e.payers.size })),
     },
     graph: { edges: edges.size, repeatEdges, repeatEdgeSharePct: pct(repeatEdges, edges.size),
-      avgPaymentsPerEdge: edges.size ? +(scored.length / edges.size).toFixed(2) : 0 },
+      avgPaymentsPerEdge: edges.size
+        ? +([...edges.values()].reduce((a, b) => a + b, 0) / edges.size).toFixed(2) : 0 },
     evidenceFunnel: { tiers, graded: graded.length, gradedSharePct: pct(graded.length, scored.length),
       avgEvidenceScore: graded.length ? Math.round(graded.reduce((a, r) => a + r.evidenceScore, 0) / graded.length) : null },
-    temporal: { hoursUtc: hours, peakHourUtc: hours.indexOf(Math.max(...hours)), maxScoredPerMinute: maxPerMinute },
+    temporal: { hoursUtc: hours,
+      peakHourUtc: hours.some((h) => h > 0) ? hours.indexOf(Math.max(...hours)) : null,
+      maxScoredPerMinute: maxPerMinute },
     anomalies: { selfLoops, selfLoopSharePct: pct(selfLoops, scored.length),
       note: 'self-loops and round amounts are counter-evidence signals, not proof of agent intent' },
     honestScope: 'triage analytics over protocol shape; not proof any payer is an AI agent',
@@ -84,20 +91,22 @@ export function analyzeIndex(rows = [], catalog = []) {
 export function simulatePolicy(catalog = [], policy = {}) {
   // Missing/null/boolean params are an error, not Number(null)===0
   // silently simulating a deny-all policy the caller never asked for.
-  const bad = (v) => v === null || v === undefined || v === '' || typeof v === 'boolean';
-  if (bad(policy?.perCallCapUsdc) || bad(policy?.approvalAboveUsdc)) {
-    return { error: 'require 0 <= approvalAboveUsdc <= perCallCapUsdc (0 = deny-all)' };
-  }
-  const perCall = Number(policy.perCallCapUsdc); const approval = Number(policy.approvalAboveUsdc);
-  if (!Number.isFinite(perCall) || perCall < 0 || !Number.isFinite(approval) || approval < 0 || approval > perCall) {
+  const strictNum = (v) => typeof v === 'number' ? v
+    : typeof v === 'string' && /^\d+(\.\d{1,7})?$/.test(v.trim()) ? Number(v.trim()) : NaN;
+  const perCall = strictNum(policy?.perCallCapUsdc);
+  const approval = strictNum(policy?.approvalAboveUsdc);
+  if (!Number.isFinite(perCall) || perCall < 0 || perCall > 1e6
+    || !Number.isFinite(approval) || approval < 0 || approval > perCall) {
     return { error: 'require 0 <= approvalAboveUsdc <= perCallCapUsdc (0 = deny-all)' };
   }
   const rows = (Array.isArray(catalog) ? catalog : []).filter((c) => c
-    && Number.isFinite(Number(c.medianUsdc ?? c.priceUsdc))
-    && Number(c.medianUsdc ?? c.priceUsdc) > 0);
+    && typeof c === 'object'
+    && typeof (c.medianUsdc ?? c.priceUsdc) === 'number'
+    && Number.isFinite(c.medianUsdc ?? c.priceUsdc)
+    && (c.medianUsdc ?? c.priceUsdc) > 0 && (c.medianUsdc ?? c.priceUsdc) <= 1e9);
   let allow = 0, needsApproval = 0, deny = 0, allowVolumeMicro = 0;
   for (const c of rows) {
-    const price = Number(c.medianUsdc ?? c.priceUsdc);
+    const price = c.medianUsdc ?? c.priceUsdc;
     if (perCall === 0 || price > perCall) deny++;
     else if (price > approval) needsApproval++;
     else { allow++; allowVolumeMicro += micro(price); }

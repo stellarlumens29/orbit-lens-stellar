@@ -13,26 +13,41 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ENDPOINT = 'https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot';
 const SDK = await import('@stellar/stellar-sdk');
 const keys = loadKeys();
+if (!keys?.agent?.secret || !keys?.facilitator?.secret || !keys?.merchant?.publicKey) {
+  throw new Error('local keys missing/invalid, refusing mainnet spend script');
+}
+if (process.env.ORBIT_CONFIRM_MAINNET_PAY !== '1') {
+  throw new Error('set ORBIT_CONFIRM_MAINNET_PAY=1 to run this mainnet spend script (rerun pays again)');
+}
 const EXPECT = {
   facilitator: 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446',
   agent: 'GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6',
   merchant: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
 };
 for (const [role, pub] of Object.entries(EXPECT)) {
-  if (keys[role].publicKey !== pub) throw new Error(`${role} key mismatch, refusing`);
+  if (keys[role]?.publicKey !== pub) throw new Error(`${role} key mismatch, refusing`);
 }
 const H = MAINNET.horizon;
 const usdc = new SDK.Asset('USDC', MAINNET.usdcIssuer);
 async function horizon(p) {
-  const r = await fetch(H + p, { signal: AbortSignal.timeout(20000) });
+  const r = await fetch(H + p, { signal: AbortSignal.timeout(20000), redirect: 'error' });
   if (r.status === 404) return null;
-  const j = await r.json();
+  const text = await r.text();
+  if (text.length > 1048576) throw new Error('horizon response too large');
+  const j = JSON.parse(text);
   if (!r.ok) throw new Error(`horizon ${p} ${r.status}`);
   return j;
 }
 const account = (pub) => horizon(`/accounts/${pub}`);
-const xlmOf = (a) => Number(a?.balances.find((b) => b.asset_type === 'native')?.balance || 0);
-const usdcOf = (a) => Number(a?.balances.find((b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer)?.balance || 0);
+const bal = (a, pred) => {
+  const rows = Array.isArray(a?.balances) ? a.balances : [];
+  const row = rows.find((b) => b && typeof b === 'object' && pred(b));
+  const v = typeof row?.balance === 'string' && /^\d+(\.\d{1,7})?$/.test(row.balance)
+    ? Number(row.balance) : 0;
+  return Number.isFinite(v) ? v : 0;
+};
+const xlmOf = (a) => bal(a, (b) => b.asset_type === 'native');
+const usdcOf = (a) => bal(a, (b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer);
 
 const start = { facilitator: await account(EXPECT.facilitator), agent: await account(EXPECT.agent), merchant: await account(EXPECT.merchant) };
 console.log('start xlm facilitator', xlmOf(start.facilitator), 'agent', xlmOf(start.agent), 'usdc agent', usdcOf(start.agent), 'merchant usdc', usdcOf(start.merchant));
@@ -57,20 +72,25 @@ const forgedBody = await rForged.json();
 console.log('public forged status', rForged.status, JSON.stringify(forgedBody));
 if (rForged.status === 200) throw new Error('FORGED ACCEPTED BY PUBLIC ENDPOINT');
 
-// 3. Agent buys 0.02 USDC if it holds < 0.01 (quote-capped, budget 1 XLM)
+// 3. Agent buys 0.10 USDC if it holds < 0.01 (quote-capped; sendMax <=0.95 XLM, fees counted in budget check below)
 let buyStep = null;
 let agentAcct = await account(EXPECT.agent);
 if (usdcOf(agentAcct) < 0.01) {
   const quote = await horizon(`/paths/strict-receive?source_assets=native&destination_asset_type=credit_alphanum4&destination_asset_code=USDC&destination_asset_issuer=${MAINNET.usdcIssuer}&destination_amount=0.1000000`);
-  const direct = (quote?._embedded?.records || []).filter((r) => r.path.length === 0)
+  const quoteRecords = Array.isArray(quote?._embedded?.records) ? quote._embedded.records : [];
+  const direct = quoteRecords.filter((r) => r && Array.isArray(r.path) && r.path.length === 0
+    && /^\d+(\.\d{1,7})?$/.test(String(r.source_amount || '')))
     .sort((a, b) => Number(a.source_amount) - Number(b.source_amount))[0];
   if (!direct) throw new Error('no direct XLM->USDC path');
   const quoteXlm = Number(direct.source_amount);
   console.log('quote 0.10 USDC =', quoteXlm, 'XLM');
-  if (quoteXlm > 0.95) throw new Error('quote above 0.95 XLM cap, stopping');
+  if (!Number.isFinite(quoteXlm) || quoteXlm <= 0 || quoteXlm > 0.95) throw new Error('quote above 0.95 XLM cap, stopping');
+  const sendMax = Math.min(0.95, quoteXlm * 1.02);
+  if (sendMax + 0.01 > 1) throw new Error('buy sendMax + fees would exceed 1 XLM hard budget, stopping');
   // Top up agent from facilitator if spendable XLM cannot cover the buy
   // (internal transfer, net burn stays the DEX cost + fees, under 1 XLM).
-  const spendable = xlmOf(agentAcct) - (1 + 0.5 * agentAcct.subentry_count);
+  const subentries = Number.isSafeInteger(agentAcct?.subentry_count) ? agentAcct.subentry_count : 0;
+  const spendable = xlmOf(agentAcct) - (1 + 0.5 * subentries);
   if (spendable < quoteXlm * 1.02 + 0.01) {
     const facct = await new SDK.Horizon.Server(H).loadAccount(EXPECT.facilitator);
     const ttx = new SDK.TransactionBuilder(facct, { fee: SDK.BASE_FEE, networkPassphrase: SDK.Networks.PUBLIC })
@@ -93,7 +113,7 @@ if (usdcOf(agentAcct) < 0.01) {
   const acct = await new SDK.Horizon.Server(H).loadAccount(EXPECT.agent);
   const tx = new SDK.TransactionBuilder(acct, { fee: SDK.BASE_FEE, networkPassphrase: SDK.Networks.PUBLIC })
     .addOperation(SDK.Operation.pathPaymentStrictReceive({
-      sendAsset: SDK.Asset.native(), sendMax: Math.min(0.95, quoteXlm * 1.02).toFixed(7),
+      sendAsset: SDK.Asset.native(), sendMax: sendMax.toFixed(7),
       destination: EXPECT.agent, destAsset: usdc, destAmount: '0.1000000', path: [],
     }))
     .addMemo(SDK.Memo.text('orbitlens:buy-usdc-public'))
@@ -169,6 +189,9 @@ const proof = {
   at: new Date().toISOString(),
 };
 for (const dir of ['public', 'docs']) {
-  fs.writeFileSync(path.join(root, dir, 'paid-endpoint-proof.json'), JSON.stringify(proof, null, 2));
+  const file = path.join(root, dir, 'paid-endpoint-proof.json');
+  const tmp = file + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(proof, null, 2));
+  fs.renameSync(tmp, file);
 }
 console.log(JSON.stringify(proof, null, 2));

@@ -20,12 +20,14 @@ export const DEFAULT_LIMITS = {
 const MAX_BUCKETS = 8192; // bound memory under IP-spray
 
 export function classifyRequest(method, pathname) {
+  if (typeof pathname !== 'string') return method === 'POST' ? 'write' : 'read';
   if (pathname.startsWith('/api/paid/')) return 'paid';
   if (method === 'POST') return 'write';
   return 'read';
 }
 
 export function requestCost(pathname) {
+  if (typeof pathname !== 'string') return 1;
   if (pathname === '/api/scan') return 10; // up to 5 upstream Horizon pages + evidence grading
   if (pathname === '/api/evidence' || pathname === '/api/verify'
     || pathname === '/api/bundle' || pathname === '/api/wallet') return 3; // upstream Horizon fetches
@@ -42,7 +44,18 @@ export function clientIp(req) {
   return raw.startsWith('::ffff:') ? raw.slice('::ffff:'.length) : raw;
 }
 
-export function createRateLimiter({ limits = DEFAULT_LIMITS, now = Date.now } = {}) {
+export function createRateLimiter(opts = {}) {
+  const { limits: limitsIn = DEFAULT_LIMITS, now = Date.now } =
+    opts && typeof opts === 'object' ? opts : {};
+  const limits = {};
+  for (const [cls, lim] of Object.entries(
+    limitsIn && typeof limitsIn === 'object' ? limitsIn : {})) {
+    if (lim && Number.isFinite(lim.capacity) && lim.capacity >= 1 && lim.capacity <= 100000
+      && Number.isFinite(lim.refillPerSec) && lim.refillPerSec > 0 && lim.refillPerSec <= 10000) {
+      limits[cls] = { capacity: lim.capacity, refillPerSec: lim.refillPerSec };
+    }
+  }
+  if (!Object.keys(limits).length) Object.assign(limits, DEFAULT_LIMITS);
   const buckets = new Map(); // `${cls}:${ip}` -> { tokens, updatedAt }
 
   function sweep(t) {
@@ -60,10 +73,18 @@ export function createRateLimiter({ limits = DEFAULT_LIMITS, now = Date.now } = 
   // Returns { allowed, limit, remaining, retryAfterSec }.
   function check(ip, cls, cost = 1) {
     const lim = limits[cls];
-    if (!lim) return { allowed: true, limit: Infinity, remaining: Infinity, retryAfterSec: 0 };
+    if (!lim) return { allowed: false, limit: 0, remaining: 0, retryAfterSec: 60 };
+    if (!Number.isFinite(cost) || cost <= 0) {
+      return { allowed: false, limit: lim.capacity, remaining: 0, retryAfterSec: 60 };
+    }
+    if (cost > lim.capacity) {
+      return { allowed: false, limit: lim.capacity, remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil(cost / lim.refillPerSec)) };
+    }
     const t = now();
+    if (!Number.isFinite(t)) return { allowed: false, limit: lim.capacity, remaining: 0, retryAfterSec: 60 };
     if (buckets.size > MAX_BUCKETS) sweep(t);
-    const key = `${cls}:${ip}`;
+    const key = `${cls}:${String(ip || 'unknown').slice(0, 128)}`;
     let b = buckets.get(key);
     if (!b) {
       // Hard memory bound under IP spray: evict oldest buckets (Map

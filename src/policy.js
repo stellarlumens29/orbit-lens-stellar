@@ -23,11 +23,12 @@ export function validatePolicyPatch(current, patch) {
     if (k in patch) {
       // Number(null)/Number(true) are 0/1: a null/boolean cap must be
       // rejected, never silently coerced into a firewall setting.
-      if (patch[k] === null || typeof patch[k] === 'boolean'
-        || typeof patch[k] === 'object' || patch[k] === '') {
+      // Strict JSON numbers only: hex/exponent/whitespace strings are
+      // not caps the operator wrote in decimal.
+      if (typeof patch[k] !== 'number') {
         return { error: `${k} must be a finite number between 0 and 1000000` };
       }
-      const v = Number(patch[k]);
+      const v = patch[k];
       if (!Number.isFinite(v) || v < 0 || v > 1_000_000) {
         return { error: `${k} must be a finite number between 0 and 1000000` };
       }
@@ -108,12 +109,24 @@ export function evaluate(policy, spentToday, req) {
 // chars so `orbitlens:<receipt>` still fits Stellar's 28-byte text memo.
 // Replaces the old 32-bit FNV hash, which collided far too easily to anchor
 // a payment decision.
-function canonicalStringify(v, depth = 0) {
+function canonicalStringify(v, depth = 0, ancestors = new Set(), budget = { nodes: 0 }) {
   if (depth > 32) throw new Error('receipt object too deeply nested');
-  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return '[' + v.map((x) => canonicalStringify(x, depth + 1)).join(',') + ']';
-  return '{' + Object.keys(v).sort()
-    .map((k) => JSON.stringify(k) + ':' + canonicalStringify(v[k], depth + 1)).join(',') + '}';
+  if (++budget.nodes > 4096) throw new Error('receipt object too large');
+  if (v === null || typeof v !== 'object') {
+    const out = JSON.stringify(v) ?? 'null';
+    if (out.length > 100000) throw new Error('receipt value too large');
+    return out;
+  }
+  if (ancestors.has(v)) throw new Error('receipt object is cyclic');
+  ancestors.add(v);
+  try {
+    const out = Array.isArray(v)
+      ? '[' + v.map((x) => canonicalStringify(x, depth + 1, ancestors, budget)).join(',') + ']'
+      : '{' + Object.keys(v).sort()
+        .map((k) => JSON.stringify(k) + ':' + canonicalStringify(v[k], depth + 1, ancestors, budget)).join(',') + '}';
+    if (out.length > 262144) throw new Error('receipt object too large');
+    return out;
+  } finally { ancestors.delete(v); }
 }
 export function receiptHash(r) {
   const canonical = canonicalStringify(r);

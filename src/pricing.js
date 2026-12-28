@@ -21,9 +21,9 @@ export const PROPOSED_TIERS = [
 ];
 
 function num(v, name, { min = 0, max = 1e12 } = {}) {
-  const n = Number(v);
-  if (v === null || v === '' || typeof v === 'boolean' || typeof v === 'object'
-    || !Number.isFinite(n) || n < min || n > max) {
+  const n = typeof v === 'number' ? v
+    : typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()) ? Number(v.trim()) : NaN;
+  if (!Number.isFinite(n) || n < min || n > max) {
     return { error: `${name} must be a finite number ${min}..${max}` };
   }
   return { value: n };
@@ -50,6 +50,10 @@ export function unitEconomics(rawIn = {}) {
   const sellerNetDaily = grossDaily - facilitatorDaily - networkDaily;
   const avoidedLossMonthly = v.expectedMonthlyLossUsdc * (v.lossReductionPct / 100);
   const guardNetMonthly = avoidedLossMonthly - v.guardMonthlyUsdc;
+  if (![grossDaily, facilitatorDaily, networkDaily, sellerNetDaily,
+    avoidedLossMonthly, guardNetMonthly].every(Number.isFinite)) {
+    return { error: 'inputs produce non-finite economics; reduce volume or price' };
+  }
   const r6 = (n) => +n.toFixed(6);
   return {
     inputs: v,

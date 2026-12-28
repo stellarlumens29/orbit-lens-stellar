@@ -417,6 +417,15 @@ export function decodeEnvelope(envelopeXdrBase64) {
   if (typeof envelopeXdrBase64 !== 'string' || !envelopeXdrBase64) {
     throw new Error('missing envelope xdr');
   }
+  // Cap before decode and require strict base64: Buffer/atob tolerate
+  // junk placement that must not grade as a real envelope.
+  if (envelopeXdrBase64.length > Math.ceil(MAX_XDR_BYTES / 3) * 4 + 4) {
+    throw new Error('envelope too large');
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(envelopeXdrBase64)
+    || envelopeXdrBase64.length % 4 === 1) {
+    throw new Error('envelope is not strict base64');
+  }
   const bin = typeof Buffer !== 'undefined'
     ? Buffer.from(envelopeXdrBase64, 'base64')
     : Uint8Array.from(atob(envelopeXdrBase64), (c) => c.charCodeAt(0));
@@ -508,20 +517,28 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   check('known_sac', 'known stablecoin SAC contract', knownSac ? 'pass' : 'unknown',
     knownSac ? knownSac.asset + ' SAC ' + invoke.contract.slice(0, 8) + '…'
       : 'contract ' + (invoke?.contract?.slice(0, 8) || '?') + '… is not a registry-verified SAC');
-  const isTransfer = invoke?.function === 'transfer' && invoke.args.length === 3
+  const fnName = typeof invoke?.function === 'string'
+    ? invoke.function.replace(/[^A-Za-z0-9_]/g, '').slice(0, 64) : '';
+  const isTransfer = fnName === 'transfer' && invoke.args.length === 3
     && invoke.args[0].type === 'address' && invoke.args[1].type === 'address'
     && invoke.args[2].type === 'i128';
   check('transfer_fn', 'transfer(from, to, amount) call', isTransfer ? 'pass' : 'fail',
-    invoke ? invoke.function + '(' + invoke.args.length + ' args)' : 'no invocation');
+    invoke ? fnName + '(' + invoke.args.length + ' args)' : 'no invocation');
   if (invoke && !isTransfer) {
-    counter.push('function ' + invoke.function + ' is not a SEP-41 transfer (swap/trade/deposit shape)');
+    counter.push('function ' + (fnName || '?') + ' is not a SEP-41 transfer (swap/trade/deposit shape)');
   }
 
   const payer = isTransfer ? invoke.args[0].value : null;
   const payee = isTransfer ? invoke.args[1].value : null;
   const amountBase = isTransfer ? invoke.args[2].value : null;
-  const amountUsdc = knownSac && amountBase !== null
-    ? Number(BigInt(amountBase)) / 10 ** knownSac.decimals : null;
+  const amountUsdc = (() => {
+    if (!knownSac || amountBase === null) return null;
+    const base = BigInt(amountBase);
+    // Exact decimal only within safe-integer range; huge i128 amounts
+    // must not collapse to a lossy/Infinity float that later persists.
+    if (base > BigInt(Number.MAX_SAFE_INTEGER) || base < -BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return Number(base) / 10 ** knownSac.decimals;
+  })();
   if (payer && payee && payer === payee) counter.push('self-transfer: payer equals payee');
   check('distinct_parties', 'payer and payee differ',
     payer && payee ? (payer === payee ? 'fail' : 'pass') : 'unknown',
@@ -555,7 +572,8 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   const rootMatches = rootMatchesEntry;
   let authMode = 'none';
   if (payerAuth && rootMatches(payerAuth)) authMode = 'payer_signed_auth_entry';
-  else if (sourceAuth && rootMatches(sourceAuth) && decoded.source === payer) authMode = 'payer_is_tx_source';
+  else if (sourceAuth && rootMatches(sourceAuth)
+    && (operation?.source || decoded.source) === payer) authMode = 'payer_is_tx_source';
   check('payer_auth', 'payer authorized exactly this transfer',
     authMode !== 'none' ? 'pass' : 'fail',
     authMode === 'payer_signed_auth_entry'
@@ -567,6 +585,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   if (isTransfer && authMode === 'none') counter.push('no payer authorization for this exact transfer');
 
   let expiryOk = null;
+  let sigBoundLocal = false;
   if (payerAuth) {
     const ledger = Number(tx?.ledger);
     const exp = payerAuth.credentials.expirationLedger;
@@ -578,19 +597,24 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     const sig = payerAuth.credentials.signature;
     const payerRaw = strKeyRawHex(payer);
     const sigBound = Boolean(sig?.present && sig.publicKeyHex && payerRaw
-      && String(sig.publicKeyHex).toLowerCase() === payerRaw);
+      && String(sig.publicKeyHex).toLowerCase() === payerRaw
+      && (sig.signatureBytes === undefined || sig.signatureBytes === 64)
+      && (sig.signers === undefined || (Number.isInteger(sig.signers) && sig.signers >= 1 && sig.signers <= 20)));
     check('auth_signature', 'auth entry carries a payer-bound signature',
       sigBound ? 'pass' : 'fail',
       sigBound
         ? (sig.signers || 1) + ' signer(s), public_key matches the payer account'
         : 'signature missing, malformed, or public_key does not match payer');
     if (!sigBound) counter.push('auth entry signature missing or not payer-bound');
-    payerAuth._sigBound = sigBound;
+    // Do not mutate decoded auth; track binding in a local.
+    sigBoundLocal = sigBound;
   }
 
   // Sponsorship pattern separates facilitator/server-sponsored
   // settlement from a plain self-submitted transfer.
-  const feePayer = decoded.feeBump?.feeSource || tx?.fee_account || decoded.source;
+  const feePayerRaw = decoded.feeBump?.feeSource || tx?.fee_account || decoded.source;
+  const feePayer = typeof feePayerRaw === 'string' && /^[GC][A-Z2-7]{55}$/.test(feePayerRaw)
+    ? feePayerRaw : decoded.source;
   const sponsored = Boolean(payer) && (decoded.source !== payer || feePayer !== payer);
   check('sponsorship', 'fee/source sponsored by a third party',
     payer ? (sponsored ? 'pass' : 'unknown') : 'unknown',
@@ -620,7 +644,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     check('balance_match', 'Horizon balance changes match the call', 'fail',
       'operation row belongs to a different transaction');
     counter.push('balance changes do not match the transfer call');
-  } else if (changes && knownSac && payer && payee && amountUsdc !== null) {
+  } else if (changes && knownSac && payer && payee && amountBase !== null) {
     // Transfer legs only: a mint to the payee + burn from the payer
     // is not a payer->payee payment (same rule as verify/classify).
     const legs = changes.filter((c) => c && c.asset_code === knownSac.asset
@@ -634,12 +658,13 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
         + BigInt(frac.padEnd(knownSac.decimals, '0') || '0');
     };
     const wantBase = BigInt(amountBase);
-    const debit = legs.find((c) => c.from === payer && toBase(c.amount) === wantBase);
-    const credit = legs.find((c) => c.to === payee && toBase(c.amount) === wantBase);
-    balanceMatch = Boolean(debit && credit);
+    // One direct payer->payee leg. Two unrelated legs (payer->X and
+    // Y->payee, same amount) are a swap shape, not this payment.
+    balanceMatch = legs.some((c) => c.from === payer && c.to === payee
+      && toBase(c.amount) === wantBase);
     check('balance_match', 'Horizon balance changes match the call',
       balanceMatch ? 'pass' : 'fail',
-      balanceMatch ? 'debit and credit legs equal the transfer amount'
+      balanceMatch ? 'direct payer-to-payee leg equals the transfer amount'
         : 'balance legs do not match from/to/amount');
     if (!balanceMatch) counter.push('balance changes do not match the transfer call');
   }
@@ -650,7 +675,10 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   }
   const hardShape = successful && single && isTransfer && payer !== payee
     && amountBase !== null && BigInt(amountBase) > 0n && authMode !== 'none'
-    && balanceMatch !== false && expiryOk !== false;
+    && balanceMatch !== false && expiryOk !== false
+    // Signed-auth shape with a missing/unbound signature is not hard
+    // shape at all; unknown expiry/balance still cap at STRONG.
+    && (authMode !== 'payer_signed_auth_entry' || sigBoundLocal);
   // A payer-submitted transfer into a contract is a deposit/funding
   // shape, not an account payee receiving an agent payment. Only a
   // payer-signed, sponsored settlement may keep a contract payee, and
@@ -663,7 +691,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
   let tier; let protocol;
   if (hardShape && knownSac && payerIsAccount && payeeIsAccount
     && authMode === 'payer_signed_auth_entry' && balanceMatch === true
-    && payerAuth._sigBound && sponsored) {
+    && sigBoundLocal && expiryOk === true && sponsored) {
     tier = 'VERIFIED_PROTOCOL_SHAPE';
     protocol = 'x402 exact / MPP sponsored-charge shape (facilitator or server sponsored)';
   } else if (hardShape && knownSac && !contractPartyWeak) {
@@ -702,7 +730,7 @@ export function classifyEvidence(tx, { network = 'mainnet', op = null } = {}) {
     tier, evidenceScore, protocol, authMode, sponsored,
     payer, payee, amountBaseUnits: amountBase, amountUsdc,
     contract: invoke?.contract || null,
-    function: invoke?.function ? String(invoke.function).slice(0, 64) : null,
+    function: fnName || null,
     sponsor: sponsored ? feePayer : null,
     txSource: decoded.source, feePayer, envelopeType: decoded.envelopeType,
     memo: decoded.memo?.type === 'text'

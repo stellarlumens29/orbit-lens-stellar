@@ -39,7 +39,7 @@ function isLoopbackHost(hostname) {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   // Exact localhost only: *.localhost resolution is resolver-defined
   // outside browsers, so a token must not ride plaintext http there.
-  if (h === 'localhost' || h === '::1') return true;
+  if (h === 'localhost' || h === 'localhost.' || h === '::1') return true;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   return Boolean(m) && Number(m[1]) === 127
     && m.slice(1).every((octet) => Number(octet) <= 255);
@@ -170,7 +170,17 @@ export class OrbitLensClient {
       }
       throw e;
     }
-    const text = await this.#readCapped(res);
+    let text;
+    try {
+      text = await this.#readCapped(res, { signal, timeoutSignal, limit });
+    } catch (e) {
+      if (e?.code) throw e;
+      if (signal?.aborted) throw classified('orbit_aborted', 'request aborted by caller signal');
+      if (timeoutSignal.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+        throw classified('orbit_timeout', `request timed out after ${limit} ms`);
+      }
+      throw e;
+    }
     let body = null;
     try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 500) }; }
     return { status: res.status, headers: res.headers, body };
@@ -180,8 +190,10 @@ export class OrbitLensClient {
     const cap = this.maxResponseBytes;
     const tooLarge = () => classified('orbit_response_too_large',
       `response body exceeded ${cap} byte cap`);
-    const declared = Number(res.headers?.get?.('content-length'));
-    if (Number.isFinite(declared) && declared > cap) throw tooLarge();
+    const declaredRaw = res.headers?.get?.('content-length');
+    const declared = typeof declaredRaw === 'string' && /^\d+$/.test(declaredRaw.trim())
+      ? Number(declaredRaw.trim()) : null;
+    if (declared !== null && declared > cap) throw tooLarge();
     const reader = res.body?.getReader?.();
     if (reader) {
       const chunks = [];
@@ -189,12 +201,19 @@ export class OrbitLensClient {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        total += value.byteLength;
+        const chunk = value instanceof Uint8Array ? value
+          : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : value instanceof ArrayBuffer ? new Uint8Array(value) : null;
+        if (!chunk || !Number.isSafeInteger(chunk.byteLength)) {
+          try { await reader.cancel(); } catch { /* fail closed */ }
+          throw classified('orbit_malformed_response', 'response chunk is not binary data');
+        }
+        total += chunk.byteLength;
         if (total > cap) {
           try { await reader.cancel(); } catch { /* already failing closed */ }
           throw tooLarge();
         }
-        chunks.push(value);
+        chunks.push(chunk);
       }
       const buf = new Uint8Array(total);
       let offset = 0;
@@ -203,20 +222,33 @@ export class OrbitLensClient {
     }
     // Fetch doubles / non-streaming responses: cap after read.
     const text = await res.text();
+    if (typeof text !== 'string') throw classified('orbit_malformed_response', 'response body is not text');
     if (new TextEncoder().encode(text).byteLength > cap) throw tooLarge();
     return text;
   }
 
   // Machine discovery: price, asset, payTo, facilitator, honest scope.
   // Never carries the operator token.
-  discovery(opts = {}) { return this.#json(`${this.baseUrl}/.well-known/x402`, {}, opts); }
+  discovery(opts = {}) {
+    if (opts && typeof opts === 'object' && opts.auth) {
+      return Promise.reject(classified('orbit_token_scope',
+        'discovery never carries the operator token'));
+    }
+    const { signal, timeoutMs } = opts && typeof opts === 'object' ? opts : {};
+    return this.#json(`${this.baseUrl}/.well-known/x402`, {}, { signal, timeoutMs });
+  }
 
   // Unpaid probe: returns the 402 terms for the caller's x402 signer.
   // Deliberately does not pay — signing stays with the agent's wallet.
   // Never carries the operator token.
   async paymentTerms(resource = '/api/paid/orbit-snapshot', opts = {}) {
+    if (opts && typeof opts === 'object' && opts.auth) {
+      throw classified('orbit_token_scope',
+        'paymentTerms never carries the operator token');
+    }
     const path = validateResourcePath(resource, this.baseUrl);
-    const r = await this.#json(`${this.baseUrl}${path}`, {}, opts);
+    const { signal, timeoutMs } = opts && typeof opts === 'object' ? opts : {};
+    const r = await this.#json(`${this.baseUrl}${path}`, {}, { signal, timeoutMs });
     return { status: r.status, paymentRequired: r.headers?.get?.('payment-required') || null, body: r.body };
   }
 
@@ -246,12 +278,21 @@ export class OrbitLensClient {
   // Pricing model. Token only when served by the guard; pricing-on-base
   // is a public read and must not carry the operator token.
   pricing(params = {}, opts = {}) {
-    const q = new URLSearchParams(
-      Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
+    const safeParams = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
+    const entries = Object.entries(safeParams)
+      .filter(([, v]) => typeof v === 'number' && Number.isFinite(v)
+        || typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()))
+      .map(([k, v]) => [k, String(v).trim()]);
+    const q = new URLSearchParams(entries);
     const onGuard = Boolean(this.guardUrl);
+    if (!onGuard && opts && typeof opts === 'object' && opts.auth) {
+      return Promise.reject(classified('orbit_token_scope',
+        'pricing-on-base never carries the operator token'));
+    }
     const base = onGuard ? this.guardUrl : this.baseUrl;
+    const { signal, timeoutMs } = opts && typeof opts === 'object' ? opts : {};
     return this.#json(`${base}/api/pricing${q.size ? '?' + q : ''}`, {},
-      { ...opts, auth: onGuard });
+      { signal, timeoutMs, auth: onGuard });
   }
 }
 

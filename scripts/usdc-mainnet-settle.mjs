@@ -21,7 +21,10 @@ import { verifyAndSettle } from '../src/facilitator.js';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SDK = await import('@stellar/stellar-sdk');
 const keys = loadKeys();
-if (!keys?.facilitator || !keys?.agent?.secret || !keys?.merchant) {
+if (process.env.ORBIT_CONFIRM_MAINNET_SETTLE !== '1') {
+  throw new Error('set ORBIT_CONFIRM_MAINNET_SETTLE=1 to run this mainnet spend script');
+}
+if (!keys?.facilitator?.secret || !keys?.agent?.secret || !keys?.merchant?.secret) {
   throw new Error('local keys missing (agent/merchant/facilitator)');
 }
 const EXPECT = {
@@ -30,7 +33,7 @@ const EXPECT = {
   merchant: 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL',
 };
 for (const [role, pub] of Object.entries(EXPECT)) {
-  if (keys[role].publicKey !== pub) throw new Error(`${role} key mismatch, refusing mainnet spend`);
+  if (keys[role]?.publicKey !== pub) throw new Error(`${role} key mismatch, refusing mainnet spend`);
 }
 const H = MAINNET.horizon;
 const usdc = new SDK.Asset('USDC', MAINNET.usdcIssuer);
@@ -42,21 +45,48 @@ const BUY_SENDMAX_CAP = 1.0; // XLM hard cap for the DEX purchase
 const PAY_USDC = 0.05;
 
 const progressFile = path.join(root, '.keys', 'usdc-mainnet-progress.json');
-const progress = fs.existsSync(progressFile)
-  ? JSON.parse(fs.readFileSync(progressFile, 'utf8')) : { steps: {} };
-const saveProgress = () => fs.writeFileSync(progressFile, JSON.stringify(progress, null, 2), { mode: 0o600 });
+let progress = { steps: {} };
+if (fs.existsSync(progressFile)) {
+  if (fs.statSync(progressFile).size > 1048576) throw new Error('progress file too large, refusing');
+  const parsed = JSON.parse(fs.readFileSync(progressFile, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || !parsed.steps || typeof parsed.steps !== 'object' || Array.isArray(parsed.steps)) {
+    throw new Error('progress file malformed, refusing mainnet spend');
+  }
+  progress = parsed;
+  for (const [name, step] of Object.entries(progress.steps)) {
+    if (!step || typeof step !== 'object' || (step.hash !== undefined
+      && !/^[0-9a-f]{64}$/.test(String(step.hash)))) {
+      throw new Error(`progress step ${name} malformed, refusing mainnet spend`);
+    }
+  }
+}
+const saveProgress = () => {
+  const tmp = progressFile + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(progress, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, progressFile);
+  try { fs.chmodSync(progressFile, 0o600); } catch {}
+};
 
 async function horizon(p) {
-  const r = await fetch(H + p, { headers: { 'user-agent': 'orbit-lens-mainnet-proof' }, signal: AbortSignal.timeout(20000) });
+  const r = await fetch(H + p, { headers: { 'user-agent': 'orbit-lens-mainnet-proof' }, signal: AbortSignal.timeout(20000), redirect: 'error' });
   if (r.status === 404) return null;
-  const j = await r.json();
+  const text = await r.text();
+  if (text.length > 1048576) throw new Error('horizon response too large');
+  const j = JSON.parse(text);
   if (!r.ok) throw new Error(`horizon ${p} ${r.status}: ${JSON.stringify(j).slice(0, 300)}`);
   return j;
 }
 async function account(pub) { return horizon(`/accounts/${pub}`); }
-const xlmOf = (a) => Number(a?.balances.find((b) => b.asset_type === 'native')?.balance || 0);
-const usdcOf = (a) => Number(a?.balances.find((b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer)?.balance || 0);
-const hasTrust = (a) => Boolean(a?.balances.some((b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer));
+const balRows = (a) => (Array.isArray(a?.balances) ? a.balances.filter((b) => b && typeof b === 'object') : []);
+const balOf = (a, pred) => {
+  const row = balRows(a).find(pred);
+  const v = typeof row?.balance === 'string' && /^\d+(\.\d{1,7})?$/.test(row.balance) ? Number(row.balance) : 0;
+  return Number.isFinite(v) ? v : 0;
+};
+const xlmOf = (a) => balOf(a, (b) => b.asset_type === 'native');
+const usdcOf = (a) => balOf(a, (b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer);
+const hasTrust = (a) => balRows(a).some((b) => b.asset_code === 'USDC' && b.asset_issuer === MAINNET.usdcIssuer);
 
 async function submit(tx) {
   const xdr = tx.toEnvelope().toXDR('base64');
@@ -66,8 +96,10 @@ async function submit(tx) {
     body: new URLSearchParams({ tx: xdr }),
     signal: AbortSignal.timeout(30000),
   });
-  const j = await r.json();
-  if (!r.ok || !j.hash) throw new Error(`horizon submit ${r.status}: ${JSON.stringify(j).slice(0, 500)}`);
+  const text = await r.text();
+  if (text.length > 1048576) throw new Error('horizon submit response too large');
+  const j = JSON.parse(text);
+  if (!r.ok || !/^[0-9a-f]{64}$/.test(String(j.hash || ''))) throw new Error(`horizon submit ${r.status}: ${JSON.stringify(j).slice(0, 500)}`);
   return j;
 }
 async function buildSignSubmit(who, ops, memo) {
@@ -109,12 +141,14 @@ if (xlmOf(start.deployer) < 3) throw new Error('deployer balance too low for bud
 
 // DEX quote for the USDC purchase, before any spend.
 const quote = await horizon(`/paths/strict-receive?source_assets=native&destination_asset_type=credit_alphanum4&destination_asset_code=USDC&destination_asset_issuer=${MAINNET.usdcIssuer}&destination_amount=${BUY_USDC}`);
-const direct = (quote?._embedded?.records || []).filter((r) => r.path.length === 0)
+const quoteRecords = Array.isArray(quote?._embedded?.records) ? quote._embedded.records : [];
+const direct = quoteRecords.filter((r) => r && Array.isArray(r.path) && r.path.length === 0
+    && /^\d+(\.\d{1,7})?$/.test(String(r.source_amount || '')))
   .sort((a, b) => Number(a.source_amount) - Number(b.source_amount))[0];
 if (!direct) throw new Error('no direct XLM->USDC path, stopping before spend');
 const quoteXlm = Number(direct.source_amount);
 console.log('quote', BUY_USDC, 'USDC =', quoteXlm, 'XLM direct path');
-if (quoteXlm > BUY_SENDMAX_CAP) throw new Error(`quote ${quoteXlm} XLM above cap ${BUY_SENDMAX_CAP}, stopping`);
+if (!Number.isFinite(quoteXlm) || quoteXlm <= 0 || quoteXlm > BUY_SENDMAX_CAP) throw new Error(`quote ${quoteXlm} XLM above cap ${BUY_SENDMAX_CAP}, stopping`);
 const projected = (start.merchant ? 0 : Number(MERCHANT_FUND)) + Number(AGENT_TOPUP) + quoteXlm + 0.05;
 console.log('projected outlay', projected.toFixed(4), 'XLM of budget', BUDGET_XLM);
 if (projected > BUDGET_XLM) throw new Error('projected outlay above hard budget, stopping');
@@ -139,7 +173,7 @@ for (const [name, who] of [['agent', keys.agent], ['merchant', keys.merchant]]) 
 // ---- 3. top up agent if its spendable XLM cannot cover the purchase ----
 // Spendable = balance - reserve(1 + 0.5/subentry).
 let agentAcct = await account(EXPECT.agent);
-const spendable = xlmOf(agentAcct) - (1 + 0.5 * agentAcct.subentry_count);
+const spendable = xlmOf(agentAcct) - (1 + 0.5 * (Number.isSafeInteger(agentAcct?.subentry_count) ? agentAcct.subentry_count : 0));
 console.log('agent spendable', spendable.toFixed(7), 'USDC held', usdcOf(agentAcct));
 if (usdcOf(agentAcct) < PAY_USDC && spendable < quoteXlm * 1.02 + 0.01) {
   const res = await buildSignSubmit(keys.facilitator, [SDK.Operation.payment({
@@ -179,9 +213,20 @@ console.log('forged result', JSON.stringify(forgedRes));
 if (forgedRes.ok) throw new Error('FORGED PAYMENT ACCEPTED ON MAINNET');
 
 // 5b. real payment payload from the agent, settled by the facilitator
-let settleRes = progress.steps.settle?.hash
-  ? { ok: true, txHash: progress.steps.settle.hash, payer: EXPECT.agent, facilitator: EXPECT.facilitator, network: MAINNET.network, explorer: explorerTx(progress.steps.settle.hash) }
-  : null;
+let settleRes = null;
+if (progress.steps.settle?.hash) {
+  const recorded = await horizon(`/transactions/${progress.steps.settle.hash}`);
+  const ops = recorded?.successful === true
+    ? await horizon(`/transactions/${progress.steps.settle.hash}/operations?limit=200`) : null;
+  const opRows = Array.isArray(ops?._embedded?.records) ? ops._embedded.records : [];
+  const paid = opRows.some((o) => o && (o.to === EXPECT.merchant || o.destination === EXPECT.merchant)
+    && (o.asset_code === 'USDC' || o.asset === MAINNET.usdcContract)
+    && Number(o.amount) >= PAY_USDC);
+  if (!recorded?.successful || !paid) {
+    throw new Error('recorded settle hash does not verify on-chain (successful USDC payment to merchant), refusing to trust progress file');
+  }
+  settleRes = { ok: true, txHash: progress.steps.settle.hash, payer: EXPECT.agent, facilitator: EXPECT.facilitator, network: MAINNET.network, explorer: explorerTx(progress.steps.settle.hash) };
+}
 let header = null;
 if (!settleRes) {
   const { createEd25519Signer, ExactStellarScheme } = await import('@x402/stellar');
@@ -239,6 +284,9 @@ const proof = {
   at: new Date().toISOString(),
 };
 for (const dir of ['public', 'docs']) {
-  fs.writeFileSync(path.join(root, dir, 'usdc-mainnet-proof.json'), JSON.stringify(proof, null, 2));
+  const file = path.join(root, dir, 'usdc-mainnet-proof.json');
+  const tmp = file + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(proof, null, 2));
+  fs.renameSync(tmp, file);
 }
 console.log(JSON.stringify(proof, null, 2));

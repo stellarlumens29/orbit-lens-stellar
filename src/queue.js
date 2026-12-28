@@ -35,9 +35,11 @@ export class QueueTimeoutError extends Error {
   }
 }
 
-export function createSerialQueue({ maxPending = 32, waitTimeoutMs = 60000 } = {}) {
-  if (!Number.isInteger(maxPending) || maxPending < 1) throw new Error('maxPending must be a positive integer');
-  if (!Number.isFinite(waitTimeoutMs) || waitTimeoutMs <= 0) throw new Error('waitTimeoutMs must be positive');
+export function createSerialQueue(opts = {}) {
+  const { maxPending = 32, waitTimeoutMs = 60000 } =
+    opts && typeof opts === 'object' ? opts : {};
+  if (!Number.isInteger(maxPending) || maxPending < 1 || maxPending > 10000) throw new Error('maxPending must be a positive integer');
+  if (!(waitTimeoutMs === Infinity || (Number.isFinite(waitTimeoutMs) && waitTimeoutMs > 0))) throw new Error('waitTimeoutMs must be positive or Infinity');
   // `tail` is the EXECUTION chain: it advances only when a job's slot
   // actually runs (or is skipped at its turn after a wait timeout).
   // It must never advance on a waiter's timeout rejection — that was
@@ -47,6 +49,7 @@ export function createSerialQueue({ maxPending = 32, waitTimeoutMs = 60000 } = {
   let pending = 0;
   return {
     enqueue(fn) {
+      if (typeof fn !== 'function') return Promise.reject(new TypeError('queue job must be a function'));
       if (pending >= maxPending) return Promise.reject(new QueueFullError(maxPending));
       pending += 1;
       let started = false;

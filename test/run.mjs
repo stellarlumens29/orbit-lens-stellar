@@ -164,20 +164,21 @@ assert.equal(resolveAuthConfig({ host: '127.0.0.1', token: '' }).required, false
 assert.equal(resolveAuthConfig({ host: '127.0.0.1', token: undefined }).mode, 'loopback-open');
 assert.throws(() => resolveAuthConfig({ host: '0.0.0.0', token: '' }), /ORBIT_TOKEN/);
 assert.throws(() => resolveAuthConfig({ host: '192.168.1.10' }), /refusing to start/);
-assert.throws(() => resolveAuthConfig({ host: '127.0.0.1', token: 'short' }), /too short/);
-const authCfg = resolveAuthConfig({ host: '0.0.0.0', token: 'a'.repeat(32) });
+assert.throws(() => resolveAuthConfig({ host: '127.0.0.1', token: 'short' }), /too weak/);
+assert.throws(() => resolveAuthConfig({ host: '127.0.0.1', token: 'a'.repeat(32) }), /too weak/, 'repeated-char token rejected');
+const authCfg = resolveAuthConfig({ host: '0.0.0.0', token: 'orbit-test-token-0123456789abcdef' });
 assert.equal(authCfg.required, true);
 // Token set => required even from loopback
-assert.equal(resolveAuthConfig({ host: '127.0.0.1', token: 'a'.repeat(32) }).required, true);
-assert.ok(tokenMatches('a'.repeat(32), 'a'.repeat(32)));
-assert.ok(!tokenMatches('a'.repeat(31) + 'b', 'a'.repeat(32)));
-assert.ok(!tokenMatches('short', 'a'.repeat(32))); // length mismatch must not throw
-assert.ok(!tokenMatches('', 'a'.repeat(32)) && !tokenMatches(null, 'a'.repeat(32)));
+assert.equal(resolveAuthConfig({ host: '127.0.0.1', token: 'orbit-test-token-0123456789abcdef' }).required, true);
+assert.ok(tokenMatches('orbit-test-token-0123456789abcdef', 'orbit-test-token-0123456789abcdef'));
+assert.ok(!tokenMatches('orbit-test-token-0123456789abcdeg', 'orbit-test-token-0123456789abcdef'));
+assert.ok(!tokenMatches('short', 'orbit-test-token-0123456789abcdef')); // length mismatch must not throw
+assert.ok(!tokenMatches('', 'orbit-test-token-0123456789abcdef') && !tokenMatches(null, 'orbit-test-token-0123456789abcdef'));
 assert.equal(extractToken({ authorization: 'Bearer xyz' }), 'xyz');
 assert.equal(extractToken({ authorization: 'bearer xyz' }), 'xyz');
 assert.equal(extractToken({ 'x-orbit-token': 'xyz' }), 'xyz');
 assert.equal(extractToken({ authorization: 'Basic xyz' }), null);
-assert.ok(isAuthorized({ authorization: 'Bearer ' + 'a'.repeat(32) }, authCfg));
+assert.ok(isAuthorized({ authorization: 'Bearer orbit-test-token-0123456789abcdef' }, authCfg));
 assert.ok(!isAuthorized({}, authCfg));
 assert.ok(isAuthorized({}, resolveAuthConfig({ host: '127.0.0.1' })));
 
@@ -461,7 +462,8 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
     assert.equal(deny.rec.decision, 'DENY');
     const needs = await (await post(s.base, '/api/agent/run', { id: 'translate' })).json();
     assert.equal(needs.rec.decision, 'NEEDS_APPROVAL');
-    approvalId = needs.rec.receipt;
+    approvalId = needs.approvalId;
+    assert.ok(approvalId && approvalId !== needs.rec.receipt, 'approval id is unique, not bare receipt');
   } finally { await stopServer(s.child); }
   assert.ok(fs.existsSync(file));
   s = await startServer({ ORBIT_STATE_FILE: file });
@@ -999,14 +1001,14 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
 
   // Queue mutex: a waiter timing out must NOT let the next job start
   // while the first still runs (audit PoC maxActive=2 -> tx_bad_seq)
-  const mq = createSerialQueue({ maxPending: 8, waitTimeoutMs: 80 });
+  const mq = createSerialQueue({ maxPending: 8, waitTimeoutMs: 120 });
   let active = 0; let maxActive = 0;
   const tracked = (ms, v) => async () => {
     active += 1; maxActive = Math.max(maxActive, active);
     await new Promise((r) => setTimeout(r, ms));
     active -= 1; return v;
   };
-  const mFirst = mq.enqueue(tracked(160, 'first'));
+  const mFirst = mq.enqueue(tracked(200, 'first'));
   const mWaiter = mq.enqueue(tracked(1, 'waiter')); // times out waiting
   await assert.rejects(mWaiter, (e) => e.code === 'queue_timeout');
   // Enqueued after the waiter timed out, while first still runs: with
@@ -1278,9 +1280,9 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.ok(risky.risk.factors.some((f) => f.name === 'evidence-weak'));
   // Nonce one-shot
   const reg = createNonceRegistry();
-  assert.equal(reg.claim(A, 'n1', out.intent.expiresAt, 1_700_000_000_000), true);
-  assert.equal(reg.claim(A, 'n1', out.intent.expiresAt, 1_700_000_000_000), false);
-  assert.equal(reg.claim(B, 'n1', out.intent.expiresAt, 1_700_000_000_000), true);
+  assert.equal(reg.claim(A, 'nonce-n1-01', out.intent.expiresAt, 1_700_000_000_000), true);
+  assert.equal(reg.claim(A, 'nonce-n1-01', out.intent.expiresAt, 1_700_000_000_000), false);
+  assert.equal(reg.claim(B, 'nonce-n1-01', out.intent.expiresAt, 1_700_000_000_000), true);
 
   // Key separation: reuse across roles is detected, required = throws
   assert.equal(checkKeySeparation({ facilitator: A, contractAdmin: B, deployer: C }).ok, true);

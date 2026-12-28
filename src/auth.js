@@ -27,7 +27,7 @@ export const MIN_TOKEN_LENGTH = 16;
 export function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h === 'localhost.' || h === '::1') return true;
-  const m = /^(?:::ffff:)?127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  const m = /^(?:::ffff:)?127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.?$/.exec(h);
   return Boolean(m) && m.slice(1).every((o) => Number(o) <= 255 && String(Number(o)) === o);
 }
 
@@ -35,9 +35,10 @@ export function isLoopbackHost(host) {
 export function resolveAuthConfig({ host, token } = {}) {
   const t = typeof token === 'string' ? token.trim() : '';
   if (t) {
-    if (t.length < MIN_TOKEN_LENGTH) {
+    if (Buffer.byteLength(t, 'utf8') < MIN_TOKEN_LENGTH
+      || new Set(t).size < 8) {
       throw new Error(
-        `ORBIT_TOKEN is too short (${t.length} chars, minimum ${MIN_TOKEN_LENGTH}). `
+        `ORBIT_TOKEN is too weak (${t.length} chars, minimum ${MIN_TOKEN_LENGTH} bytes and 8 distinct characters). `
         + 'Generate one with: openssl rand -hex 32');
     }
     return { required: true, token: t, mode: 'token' };

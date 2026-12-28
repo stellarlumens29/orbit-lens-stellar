@@ -9,9 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { createIndexer, resolveIndexFile, resolveHorizon } from '../src/indexer.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+if (process.argv.length > 4) {
+  console.error('usage: index-sync.mjs [pages 1..10] [forward|backfill]'); process.exit(1);
+}
 const pagesArg = process.argv[2] || '5';
 if (!/^\d+$/.test(pagesArg)) { console.error('usage: index-sync.mjs [pages 1..10] [forward|backfill]'); process.exit(1); }
-const pages = Math.min(10, Math.max(1, parseInt(pagesArg, 10)));
+const pages = parseInt(pagesArg, 10);
+if (pages < 1 || pages > 10) { console.error('pages must be 1..10'); process.exit(1); }
 const direction = process.argv[3] || 'forward';
 if (!['forward', 'backfill'].includes(direction)) {
   console.error('direction must be forward or backfill'); process.exit(1);
@@ -24,9 +28,16 @@ indexer.load();
 let r = await indexer.sync({ pages, direction });
 // Grade pending candidate envelopes in bounded rounds so the proof
 // snapshot carries verified/strong/counter-evidence counts, not triage.
+let lastPending = Infinity;
 for (let round = 0; round < 6; round++) {
   const e = await indexer.enrichEvidence({ limit: 64 });
-  if (!e.graded || e.pending === 0) break;
+  // Error rows stay retryable: keep going while pending shrinks or
+  // attempts remain, instead of stopping at the first zero-grade round.
+  const retryable = indexer.data.rows.some((r) => r.evidenceStatus === 'error'
+    && (r.evidenceAttempts || 0) < 3);
+  if (e.pending === 0 && !retryable) break;
+  if (!e.graded && e.pending >= lastPending && !retryable) break;
+  lastPending = e.pending;
 }
 r = indexer.snapshot({ added: r.added });
 const proof = {
@@ -69,8 +80,18 @@ const proof = {
     + 'mint entries. On-chain shape cannot distinguish x402 exact from MPP '
     + 'sponsored charge. sampleTx verifiable.',
 };
-for (const dir of ['public', 'docs']) {
-  fs.writeFileSync(path.join(root, dir, 'indexer-proof.json'),
-    JSON.stringify(proof, null, 2) + '\n');
+const proofJson = JSON.stringify(proof, null, 2) + '\n';
+const written = [];
+try {
+  for (const dir of ['public', 'docs']) {
+    const file = path.join(root, dir, 'indexer-proof.json');
+    const tmp = file + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, proofJson);
+    fs.renameSync(tmp, file);
+    written.push(file);
+  }
+} catch (e) {
+  console.error('proof write failed after writing: ' + written.join(', '));
+  throw e;
 }
 console.log(JSON.stringify(proof, null, 2));

@@ -31,12 +31,33 @@ function resourceBindingError(resource, host) {
   if (resource.startsWith('//') || resource.startsWith('/\\')) {
     return 'resource must not be protocol-relative';
   }
-  if (resource.startsWith('/')) return null;
+  if (/[\\#\u007f]/.test(resource)) return 'resource must not contain backslash, fragment or DEL';
+  const pathPart = resource.startsWith('/') ? resource.split('?')[0] : null;
+  if (pathPart !== null) {
+    for (const segment of pathPart.split('/')) {
+      let decoded;
+      try { decoded = decodeURIComponent(segment); } catch { return 'resource path encoding is invalid'; }
+      if (decoded === '.' || decoded === '..' || decoded.includes('/')
+        || decoded.includes('\\') || /[\u0000-\u001f\u007f]/.test(decoded)) {
+        return 'resource path must not contain dot segments or encoded separators';
+      }
+    }
+    return null;
+  }
   let u = null;
   try { u = new URL(resource); } catch { /* not a URL */ }
-  if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')
-    || u.hostname.toLowerCase() !== host || u.username || u.password) {
-    return 'resource must be an absolute path or an http(s) URL on the bound host without credentials';
+  if (!u || u.protocol !== 'https:'
+    || u.hostname.toLowerCase() !== host || u.username || u.password
+    || (u.port && u.port !== '443') || u.hash) {
+    return 'resource must be an absolute path or an https URL on the bound host without credentials or a non-default port';
+  }
+  for (const segment of u.pathname.split('/')) {
+    let decoded;
+    try { decoded = decodeURIComponent(segment); } catch { return 'resource path encoding is invalid'; }
+    if (decoded === '.' || decoded === '..' || decoded.includes('/')
+      || decoded.includes('\\') || /[\u0000-\u001f\u007f]/.test(decoded)) {
+      return 'resource path must not contain dot segments or encoded separators';
+    }
   }
   return null;
 }
@@ -44,20 +65,32 @@ const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)
 export const INTENT_VERSION = 'orbit-intent/v1';
 export const MAX_INTENT_TTL_SEC = 3600;
 
-function canonical(v) {
+function canonical(v, depth = 0, ancestors = new Set()) {
+  if (depth > 32) throw new Error('intent object too deeply nested');
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  return '{' + Object.keys(v).sort()
-    .map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+  if (ancestors.has(v)) throw new Error('intent object is cyclic');
+  ancestors.add(v);
+  try {
+    if (Array.isArray(v)) return '[' + v.map((x) => canonical(x, depth + 1, ancestors)).join(',') + ']';
+    return '{' + Object.keys(v).sort()
+      .map((k) => JSON.stringify(k) + ':' + canonical(v[k], depth + 1, ancestors)).join(',') + '}';
+  } finally { ancestors.delete(v); }
 }
 export const sha256Hex = (s) => createHash('sha256').update(s).digest('hex');
 
 // Validate + normalise an intent. Returns {intent} or {error}; every
 // field that moves money or names a resource is required and bounded,
 // so a malformed intent can never attest as a clean one.
-export function normalizeIntent(raw, { now = Date.now() } = {}) {
+export function normalizeIntent(raw, opts = {}) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
+  if (!Number.isFinite(now)) return { error: 'now must be a finite epoch millisecond value' };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { error: 'intent must be an object' };
+  }
+  for (const field of ['agent', 'payee', 'host', 'resource', 'method', 'nonce', 'category']) {
+    if (raw[field] !== undefined && typeof raw[field] !== 'string') {
+      return { error: field + ' must be a string' };
+    }
   }
   const agent = String(raw.agent || '').trim();
   const payee = String(raw.payee || '').trim();
@@ -80,7 +113,7 @@ export function normalizeIntent(raw, { now = Date.now() } = {}) {
   const host = String(raw.host || '').trim().toLowerCase();
   if (!HOST_RE.test(host)) return { error: 'host must be a valid hostname' };
   const resource = String(raw.resource || '').trim();
-  if (!resource || resource.length > 512 || /[\s\u0000-\u001f]/.test(resource)) {
+  if (!resource || resource.length > 512 || /[\s\u0000-\u001f\u007f]/.test(resource)) {
     return { error: 'resource must be a non-empty string <=512 chars, no whitespace/control' };
   }
   const resourceError = resourceBindingError(resource, host);
@@ -127,11 +160,27 @@ export function intentId(intent) {
 
 // Explainable risk: every point is a named factor with its weight, so a
 // judge/operator can disagree with a factor instead of trusting a score.
-export function intentRisk(intent, { policy = DEFAULT_POLICY, spentToday = 0,
-  payeeSeen = false, velocityLastHour = 0 } = {}) {
+export function intentRisk(intent, opts = {}) {
+  const { policy = DEFAULT_POLICY, spentToday = 0,
+    payeeSeen = false, velocityLastHour = 0 } = opts && typeof opts === 'object' ? opts : {};
   const factors = [];
   const add = (name, points, detail) => factors.push({ name, points, detail });
-  if (intent.evidenceScore === null) add('evidence-ungraded', 20, 'no evidence grade supplied');
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)
+    || typeof intent.amountUsdc !== 'number' || !Number.isFinite(intent.amountUsdc)
+    || intent.amountUsdc <= 0) {
+    return { score: 100, band: 'high',
+      factors: [{ name: 'invalid-intent', points: 100, detail: 'intent amount missing or invalid' }],
+      scope: 'explainable heuristic over supplied inputs; not a probability of fraud' };
+  }
+  const spent = typeof spentToday === 'number' && Number.isFinite(spentToday) && spentToday >= 0
+    ? spentToday : Infinity;
+  const velocity = typeof velocityLastHour === 'number' && Number.isFinite(velocityLastHour)
+    && velocityLastHour >= 0 ? velocityLastHour : Infinity;
+  if (intent.evidenceScore !== null && intent.evidenceScore !== undefined
+    && (typeof intent.evidenceScore !== 'number' || !Number.isFinite(intent.evidenceScore)
+      || intent.evidenceScore < 0 || intent.evidenceScore > 100)) {
+    add('evidence-invalid', 25, 'evidence score invalid');
+  } else if (intent.evidenceScore === null || intent.evidenceScore === undefined) add('evidence-ungraded', 20, 'no evidence grade supplied');
   else if (intent.evidenceScore < 50) add('evidence-weak', 25, `evidence ${intent.evidenceScore}/100`);
   else if (intent.evidenceScore < 80) add('evidence-moderate', 10, `evidence ${intent.evidenceScore}/100`);
   else add('evidence-strong', 0, `evidence ${intent.evidenceScore}/100`);
@@ -140,13 +189,15 @@ export function intentRisk(intent, { policy = DEFAULT_POLICY, spentToday = 0,
   else if (perCall > 0 && intent.amountUsdc > perCall * 0.8) add('near-per-call-cap', 10, `${intent.amountUsdc} within 20% of cap ${perCall}`);
   else add('within-per-call-cap', 0, `${intent.amountUsdc} USDC`);
   const daily = Number(policy?.dailyCapUsdc) || 0;
-  if (daily > 0 && spentToday + intent.amountUsdc > daily) add('over-daily-cap', 30, `spent ${spentToday} + ${intent.amountUsdc} > ${daily}`);
-  else add('within-daily-cap', 0, `spent ${spentToday} USDC today`);
+  if (!Number.isFinite(spent)) add('spent-today-invalid', 30, 'spent-today figure invalid (fail closed)');
+  else if (daily > 0 && spent + intent.amountUsdc > daily) add('over-daily-cap', 30, `spent ${spent} + ${intent.amountUsdc} > ${daily}`);
+  else add('within-daily-cap', 0, `spent ${spent} USDC today`);
   if (!payeeSeen) add('payee-first-seen', 15, 'payee not in observed catalog/history');
   else add('payee-known', 0, 'payee previously observed');
-  if (velocityLastHour >= 20) add('velocity-high', 15, `${velocityLastHour} payments in last hour`);
-  else if (velocityLastHour >= 5) add('velocity-elevated', 5, `${velocityLastHour} payments in last hour`);
-  else add('velocity-normal', 0, `${velocityLastHour} payments in last hour`);
+  if (!Number.isFinite(velocity)) add('velocity-invalid', 15, 'velocity figure invalid (fail closed)');
+  else if (velocity >= 20) add('velocity-high', 15, `${velocity} payments in last hour`);
+  else if (velocity >= 5) add('velocity-elevated', 5, `${velocity} payments in last hour`);
+  else add('velocity-normal', 0, `${velocity} payments in last hour`);
   const score = Math.min(100, factors.reduce((a, f) => a + f.points, 0));
   return {
     score, band: score >= 60 ? 'high' : score >= 30 ? 'medium' : 'low',
@@ -164,24 +215,31 @@ const PRESETS = {
 // Replay one intent under the live policy + presets + caller variants.
 // Each variant is validated through the same policy validator as the
 // real firewall, so a counterfactual can never use an invalid policy.
-export function counterfactual(intent, { policy = DEFAULT_POLICY, spentToday = 0,
-  variants = {} } = {}) {
+export function counterfactual(intent, opts = {}) {
+  const { policy = DEFAULT_POLICY, spentToday = 0,
+    variants = {} } = opts && typeof opts === 'object' ? opts : {};
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)) {
+    return { rows: [{ name: 'current', decision: 'DENY', reasons: ['invalid intent (fail closed)'] }],
+      smallestFlip: 'supply a valid intent before counterfactual replay' };
+  }
+  const basePolicy = policy && typeof policy === 'object' && !Array.isArray(policy)
+    ? { ...policy, allowlist: Array.isArray(policy.allowlist) ? [...policy.allowlist] : [],
+      blockedCategories: Array.isArray(policy.blockedCategories) ? [...policy.blockedCategories] : [] }
+    : { ...DEFAULT_POLICY, allowlist: [], blockedCategories: [] };
   const req = { host: intent.host, category: intent.category, amountUsdc: intent.amountUsdc };
   const run = (name, pol) => ({ name, ...evaluate(pol, spentToday, req),
     caps: { perCallCapUsdc: pol.perCallCapUsdc, dailyCapUsdc: pol.dailyCapUsdc,
       approvalAboveUsdc: pol.approvalAboveUsdc } });
-  const rows = [run('current', policy)];
+  const rows = [run('current', basePolicy)];
   for (const [name, patch] of Object.entries(PRESETS)) {
-    const { policy: p, error } = validatePolicyPatch(
-      { ...policy, allowlist: [...policy.allowlist] }, patch);
+    const { policy: p, error } = validatePolicyPatch(basePolicy, patch);
     if (!error) rows.push(run(name, p));
   }
   const variantEntries = variants && typeof variants === 'object' && !Array.isArray(variants)
     ? Object.entries(variants) : [];
   for (const [name, patch] of variantEntries.slice(0, 8)) {
     if (!/^[a-z0-9_-]{1,32}$/i.test(name)) continue;
-    const { policy: p, error } = validatePolicyPatch(
-      { ...policy, allowlist: [...policy.allowlist] }, patch || {});
+    const { policy: p, error } = validatePolicyPatch(basePolicy, patch || {});
     rows.push(error ? { name, decision: 'INVALID', reasons: [error] } : run(name, p));
   }
   // Smallest single change that flips the current decision, named
@@ -208,7 +266,8 @@ export function counterfactual(intent, { policy = DEFAULT_POLICY, spentToday = 0
   return { rows, smallestFlip: flip };
 }
 
-export function attestIntent(raw, opts = {}) {
+export function attestIntent(raw, optsIn = {}) {
+  const opts = optsIn && typeof optsIn === 'object' && !Array.isArray(optsIn) ? optsIn : {};
   const { intent, error } = normalizeIntent(raw, opts);
   if (error) return { error };
   // Registered-agent binding: when the agent declares a wallet, the
@@ -224,7 +283,7 @@ export function attestIntent(raw, opts = {}) {
   // that agent's own usage — never the bare policy evaluator, which
   // would ALLOW a killed/denylisted agent under its evidence floor.
   const decision = opts.agent
-    ? evaluateAgent(opts.agent, opts.usage || { spentToday: opts.spentToday || 0 },
+    ? evaluateAgent(opts.agent, opts.usage === undefined ? { spentToday: opts.spentToday || 0 } : opts.usage,
       { host: intent.host, category: intent.category,
         amountUsdc: intent.amountUsdc, evidenceScore: intent.evidenceScore })
     : evaluate(policy, opts.spentToday || 0,
@@ -355,7 +414,9 @@ function intentShapeError(intent) {
 // Fields are re-validated first (see intentShapeError): a self-computed
 // id over a crafted intent proves nothing, because a hash binding is
 // tamper-evidence, not a signature.
-export function verifyIntentBinding(intent, claimedId, { now = Date.now() } = {}) {
+export function verifyIntentBinding(intent, claimedId, opts = {}) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
+  if (!Number.isFinite(now)) return { ok: false, reason: 'now must be finite' };
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) {
     return { ok: false, reason: 'intent missing' };
   }
@@ -373,36 +434,43 @@ export function verifyIntentBinding(intent, claimedId, { now = Date.now() } = {}
 
 // One-shot nonce registry (bounded): the same nonce+agent cannot attest
 // twice, so a captured attestation cannot be replayed for a second pay.
-export function createNonceRegistry({ max = 10000, initial = [] } = {}) {
+export function createNonceRegistry(opts = {}) {
+  const { max: maxIn = 10000, initial = [] } = opts && typeof opts === 'object' ? opts : {};
+  const max = Number.isInteger(maxIn) && maxIn >= 1 && maxIn <= 100000 ? maxIn : 10000;
   const seen = new Map();
-  // Restore persisted claims (restart must not resurrect a nonce inside
-  // its TTL). Only well-shaped, unexpired entries are restored.
   const bootNow = Date.now();
-  for (const e of (Array.isArray(initial) ? [...initial].sort((a, b) => (b?.exp || 0) - (a?.exp || 0)).slice(0, max) : [])) {
+  const initialRows = Array.isArray(initial) ? initial.slice(0, 50000) : [];
+  for (const e of initialRows.sort((a, b) => (b?.exp || 0) - (a?.exp || 0)).slice(0, max)) {
     if (e && typeof e.key === 'string' && Number.isFinite(e.exp)
       && e.exp > bootNow && e.exp <= bootNow + (MAX_INTENT_TTL_SEC + 300) * 1000
-      && /^[GC][A-Z2-7]{55}:[A-Za-z0-9_-]{8,128}$/.test(e.key)) {
+      && /^[GC][A-Z2-7]{55}:[A-Za-z0-9_-]{8,128}$/.test(e.key)
+      && isValidStrKey(e.key.slice(0, 56))) {
       seen.set(e.key, e.exp);
     }
   }
+  const validClaim = (agent, nonce) => typeof agent === 'string'
+    && ACCOUNT_RE.test(agent) && isValidStrKey(agent)
+    && typeof nonce === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(nonce);
   return {
-    // Snapshot for persistence: [{key, exp}] unexpired only.
     entries(now = Date.now()) {
+      if (!Number.isFinite(now)) return [];
       return [...seen.entries()].filter(([, exp]) => exp > now)
         .map(([key, exp]) => ({ key, exp }));
     },
     claim(agent, nonce, expiresAt, now = Date.now()) {
-      for (const [k, exp] of seen) if (exp < now) seen.delete(k);
+      if (!validClaim(agent, nonce) || !Number.isFinite(now)) return false;
+      const exp = typeof expiresAt === 'number' ? expiresAt : Date.parse(expiresAt);
+      if (!Number.isFinite(exp) || exp <= now || exp > now + (MAX_INTENT_TTL_SEC + 300) * 1000) return false;
+      for (const [k, e] of seen) if (e <= now) seen.delete(k);
       const key = `${agent}:${nonce}`;
       if (seen.has(key)) return false;
-      if (seen.size >= max) return false; // fail closed, never evict live nonces
-      seen.set(key, Date.parse(expiresAt) || now + 300_000);
+      if (seen.size >= max) return false;
+      seen.set(key, exp);
       return true;
     },
-    // Undo a claim whose persistence failed before any attestation was
-    // answered: the client got a 503, so the nonce must be retryable,
-    // not burned by a decision nobody received.
-    release(agent, nonce) { return seen.delete(`${agent}:${nonce}`); },
+    release(agent, nonce) {
+      return validClaim(agent, nonce) ? seen.delete(`${agent}:${nonce}`) : false;
+    },
     size: () => seen.size,
   };
 }

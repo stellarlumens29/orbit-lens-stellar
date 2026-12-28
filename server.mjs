@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,11 +49,12 @@ try {
 // pairwise distinct (deployer optional, but distinct when declared) —
 // required mode with undeclared pubkeys proves nothing and must not
 // start up unproven.
+const envTrim = (v) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
 const keyRoles = {
-  facilitator: process.env.ORBIT_FACILITATOR_PUBKEY,
-  contractAdmin: process.env.ORBIT_CONTRACT_ADMIN_PUBKEY,
-  deployer: process.env.ORBIT_DEPLOYER_PUBKEY,
-  merchant: process.env.ORBIT_MERCHANT_PUBKEY,
+  facilitator: envTrim(process.env.ORBIT_FACILITATOR_PUBKEY),
+  contractAdmin: envTrim(process.env.ORBIT_CONTRACT_ADMIN_PUBKEY),
+  deployer: envTrim(process.env.ORBIT_DEPLOYER_PUBKEY),
+  merchant: envTrim(process.env.ORBIT_MERCHANT_PUBKEY),
 };
 try {
   assertKeySeparation(keyRoles,
@@ -115,7 +117,8 @@ async function indexerSync(opts, why) {
 // is the explicit in-memory opt-out (store.save() returns false, no throw).
 class PersistError extends Error {
   constructor(cause) {
-    super('state persistence failed, refusing to continue: ' + String(cause?.message || cause).slice(0, 160));
+    super('state persistence failed, refusing to continue');
+    this.cause = cause;
     this.name = 'PersistError'; this.code = 'persist_failed'; this.status = 503;
   }
 }
@@ -166,9 +169,12 @@ export const catalog = [
 const spent = () => {
   const today = new Date().toISOString().slice(0, 10);
   const micro = state.ledger
-    .filter((x) => (x.decision === 'ALLOW' || x.decision === 'APPROVED')
-      && String(x.at || '').slice(0, 10) === today)
-    .reduce((a, x) => a + (Number.isFinite(Number(x.amountUsdc)) && Number(x.amountUsdc) > 0 ? Math.ceil(Number(x.amountUsdc) * 1e6 - 1e-9) : 0), 0);
+    .filter((x) => x && (x.decision === 'ALLOW' || x.decision === 'APPROVED')
+      && typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at))
+      && new Date(x.at).toISOString().slice(0, 10) === today)
+    .reduce((a, x) => a + (typeof x.amountUsdc === 'number'
+      && Number.isFinite(x.amountUsdc) && x.amountUsdc > 0 && x.amountUsdc <= 1_000_000
+      ? Math.ceil(x.amountUsdc * 1e6 - 1e-9) : 0), 0);
   // Floor from the persistent per-day aggregate: ledger rows are
   // capped/evictable, the aggregate is not.
   return Math.max(micro / 1e6, spentFloorUsdc(state));
@@ -207,20 +213,40 @@ async function body(req) {
   const chunks = []; let bytes = 0;
   for await (const c of req) {
     bytes += c.length;
-    if (bytes > 65536) throw new Error('body too large');
+    if (bytes > 65536) {
+      const e = new Error('body too large'); e.status = 413; e.code = 'body_too_large'; throw e;
+    }
     chunks.push(c);
   }
   const d = Buffer.concat(chunks).toString('utf8');
   if (!d) return {};
-  const parsed = JSON.parse(d); // throws on malformed JSON -> 400 below
+  let parsed;
+  try { parsed = JSON.parse(d); } catch {
+    const e = new Error('body must be valid JSON'); e.status = 400; throw e;
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('body must be a JSON object');
   }
   return parsed;
 }
 function readProof() {
-  try { return JSON.parse(fs.readFileSync(PROOF_FILE, 'utf8')); } catch { return null; }
+  try {
+    if (fs.statSync(PROOF_FILE).size > 65536) return null;
+    const proof = JSON.parse(fs.readFileSync(PROOF_FILE, 'utf8'));
+    return proof && typeof proof === 'object' && !Array.isArray(proof) ? proof : null;
+  } catch { return null; }
 }
+const strictDecimal = (raw, { min = 0, max = 1_000_000, decimals = 7 } = {}) => {
+  if (typeof raw !== 'string'
+    || !new RegExp('^\\d+(\\.\\d{1,' + decimals + '})?$').test(raw.trim())) return null;
+  const v = Number(raw.trim());
+  return Number.isFinite(v) && v > min && v <= max ? v : null;
+};
+const strictInt = (raw, { min = 0, max = 1000000 } = {}) => {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return null;
+  const v = Number(raw.trim());
+  return Number.isSafeInteger(v) && v >= min && v <= max ? v : null;
+};
 
 // On ALLOW/APPROVED with a local testnet key present, settle for real on
 // Stellar testnet and anchor the receipt hash in the memo. Without a key
@@ -246,16 +272,24 @@ async function settleNow(rec) {
     rec.txHash = proof.txHash;
     rec.explorer = proof.explorer;
   } catch (e) {
-    rec.settlement = 'settlement failed: ' + String(e).slice(0, 160);
+    rec.settlement = 'settlement failed: classified internal error';
+    console.error('[orbit] settlement failed:', String(e?.message || e).slice(0, 200));
   }
   return rec;
 }
 
 const server = http.createServer(async (req, res) => {
   try { await handle(req, res); } catch (e) {
-    if (!res.headersSent) send(res, Number.isInteger(e?.status) ? e.status : 400,
-      { error: String(e.message || e).slice(0, 200), ...(e?.code ? { code: e.code } : {}) });
-    else res.end();
+    if (!res.headersSent) {
+      const status = Number.isInteger(e?.status) && e.status >= 400 && e.status <= 599
+        ? e.status : 500;
+      const safeCodes = new Set(['persist_failed', 'body_too_large', 'queue_full', 'queue_timeout']);
+      if (status >= 500) console.error('[orbit] request failed:', String(e?.message || e).slice(0, 300));
+      send(res, status, {
+        error: status >= 500 ? 'internal error' : String(e.message || 'bad request').slice(0, 200),
+        ...(safeCodes.has(e?.code) ? { code: e.code } : {}),
+      });
+    } else res.end();
   }
 });
 
@@ -267,12 +301,19 @@ const AUTH_GETS = new Set(['/api/state', '/api/control', '/api/alerts/preview', 
 
 function hostnameOf(hostHeader) {
   const h = String(hostHeader || '').trim().toLowerCase();
-  if (h.startsWith('[')) return h.slice(1, h.indexOf(']'));
-  return h.split(':')[0];
+  if (h.startsWith('[')) {
+    const end = h.indexOf(']');
+    return end > 0 ? h.slice(1, end) : '';
+  }
+  return h.split(':')[0].replace(/\.$/, '');
 }
 
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
+  if (req.method === 'HEAD' && u.pathname.startsWith('/api/')) {
+    const originalEnd = res.end.bind(res);
+    res.end = () => originalEnd();
+  }
 
   // DNS-rebinding guard: a loopback bind must only answer requests
   // addressed to a loopback Host. A rebinding site's Host is its own
@@ -286,9 +327,14 @@ async function handle(req, res) {
   if (req.method === 'POST') {
     const origin = req.headers.origin;
     if (origin) {
-      let originHost = null;
-      try { originHost = new URL(origin).host.toLowerCase(); } catch { /* malformed */ }
-      if (!originHost || originHost !== String(req.headers.host || '').toLowerCase()) {
+      let originHost = null; let originProtocol = null;
+      try {
+        const parsedOrigin = new URL(origin);
+        originHost = parsedOrigin.host.toLowerCase();
+        originProtocol = parsedOrigin.protocol;
+      } catch { /* malformed */ }
+      if (!originHost || !['http:', 'https:'].includes(originProtocol)
+        || originHost !== String(req.headers.host || '').toLowerCase()) {
         return send(res, 403, { error: 'cross-origin POST forbidden' });
       }
     }
@@ -300,10 +346,10 @@ async function handle(req, res) {
     if (req.method === 'POST' && !AUTH_POSTS.has(u.pathname)) {
       return send(res, 405, { error: 'method not allowed' });
     }
-    if (req.method !== 'GET' && req.method !== 'POST') {
+    if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'HEAD') {
       return send(res, 405, { error: 'method not allowed' });
     }
-    if (req.method === 'GET' && AUTH_POSTS.has(u.pathname)) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && AUTH_POSTS.has(u.pathname)) {
       return send(res, 405, { error: 'method not allowed' });
     }
     // JSON content-type on state-changing POSTs: a cross-origin
@@ -337,7 +383,7 @@ async function handle(req, res) {
     // (loopback-open only when unset; non-loopback without a token never
     // starts — see src/auth.js). Checked before the body is read.
     if (((req.method === 'POST' && AUTH_POSTS.has(u.pathname))
-      || (req.method === 'GET' && AUTH_GETS.has(u.pathname)))
+      || ((req.method === 'GET' || req.method === 'HEAD') && AUTH_GETS.has(u.pathname)))
       && !isAuthorized(req.headers, auth)) {
       return send(res, 401, { error: 'unauthorized: send Authorization: Bearer <ORBIT_TOKEN> (or X-Orbit-Token)' },
         'application/json', { 'www-authenticate': 'Bearer realm="orbit-lens"' });
@@ -381,14 +427,19 @@ async function handle(req, res) {
   if (u.pathname.startsWith('/api/paid/')) {
     const item = catalog.find((x) => x.id === u.pathname.split('/').pop());
     if (!item) return send(res, 404, { error: 'unknown api' });
-    const merchant = loadKeys()?.merchant.publicKey || process.env.ORBIT_MERCHANT_PUBKEY;
+    const merchant = loadKeys()?.merchant.publicKey || envTrim(process.env.ORBIT_MERCHANT_PUBKEY);
     if (!merchant) {
       return send(res, 503, { error: 'facilitator not configured; run npm run settle first' });
     }
-    const terms = paymentRequired({
-      resource: u.pathname, description: item.label, amountUsdc: item.amountUsdc,
-      payTo: merchant,
-    });
+    let terms;
+    try {
+      terms = paymentRequired({
+        resource: u.pathname, description: item.label, amountUsdc: item.amountUsdc,
+        payTo: merchant,
+      });
+    } catch {
+      return send(res, 503, { error: 'merchant misconfigured; paid endpoint unavailable' });
+    }
     const signature = req.headers['payment-signature'] || req.headers['x-payment'];
     if (!signature) {
       return send(res, 402, {}, 'application/json',
@@ -436,7 +487,8 @@ async function handle(req, res) {
       const tx = await txRes.json();
       if (tx?.hash !== hash) return send(res, 502, { error: 'horizon returned a different transaction hash' });
       if (!opRes.ok) return send(res, 502, { error: 'horizon operations ' + opRes.status });
-      const ops = (await opRes.json())?._embedded?.records || [];
+      const ops = (await opRes.json())?._embedded?.records;
+      if (!Array.isArray(ops)) return send(res, 502, { error: 'horizon operations malformed' });
       const { decoded, ...evidence } = classifyEvidence(tx, { network, op: ops[0] || null });
       return send(res, 200, {
         tx: hash, network, ledger: tx.ledger, at: tx.created_at,
@@ -446,7 +498,8 @@ async function handle(req, res) {
         ...evidence,
       });
     } catch (e) {
-      return send(res, 502, { error: 'evidence fetch failed: ' + String(e.message || e).slice(0, 160) });
+      console.error('[orbit] evidence fetch failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { error: 'evidence fetch failed' });
     }
   }
 
@@ -464,11 +517,15 @@ async function handle(req, res) {
     if (!/^[0-9a-f]{64}$/.test(hash)) return send(res, 400, { error: 'tx must be a 64-hex transaction hash' });
     if (!['mainnet', 'testnet'].includes(network)) return send(res, 400, { error: 'network must be mainnet or testnet' });
     const payTo = u.searchParams.get('payTo') || null;
-    if (payTo && !/^[GC][A-Z2-7]{55}$/.test(payTo)) return send(res, 400, { error: 'payTo must be a Stellar account' });
+    if (payTo) {
+      try {
+        paymentRequired({ resource: '/api/verify', description: 'verify', amountUsdc: 0.01, payTo });
+      } catch { return send(res, 400, { error: 'payTo must be a checksum-valid Stellar account' }); }
+    }
     const amountRaw = u.searchParams.get('amountUsdc');
-    const amountUsdc = amountRaw === null ? null : Number(amountRaw);
-    if (amountRaw !== null && (!Number.isFinite(amountUsdc) || amountUsdc <= 0)) {
-      return send(res, 400, { error: 'amountUsdc must be a positive number' });
+    const amountUsdc = amountRaw === null ? null : strictDecimal(amountRaw);
+    if (amountRaw !== null && amountUsdc === null) {
+      return send(res, 400, { error: 'amountUsdc must be a positive decimal with at most 7 places' });
     }
     const verdict = await verifySettlementTx(hash, { network, expected: { payTo, amountUsdc } });
     return send(res, verdict.error && !verdict.checks ? 502 : 200, verdict);
@@ -511,10 +568,10 @@ async function handle(req, res) {
   }
   if (u.pathname === '/api/history') {
     const rawBm = u.searchParams.get('bucketMinutes');
-    if (rawBm !== null && ![5, 15, 60, 360, 1440].includes(Number(rawBm))) {
+    const bm = rawBm === null ? null : strictInt(rawBm, { min: 1, max: 1440 });
+    if (rawBm !== null && ![5, 15, 60, 360, 1440].includes(bm)) {
       return send(res, 400, { error: 'bucketMinutes must be 5, 15, 60, 360 or 1440' });
     }
-    const bm = Number(rawBm);
     return send(res, 200, { source: 'horizon-indexer', network: indexNetwork,
       generatedAt: new Date().toISOString(), ...indexer.history({ bucketMinutes: bm || null }) });
   }
@@ -541,6 +598,18 @@ async function handle(req, res) {
   // Live catalog derived from indexed Horizon operations. The guard demo
   // endpoints stay available, explicitly labelled as demo list prices.
   if (u.pathname === '/api/catalog') {
+    const sortParam = u.searchParams.get('sort');
+    if (sortParam !== null && !['likely', 'evidence', 'volume', 'median', 'recent', 'payers', 'confidence'].includes(sortParam)) {
+      return send(res, 400, { error: 'sort is invalid' });
+    }
+    if (u.searchParams.get('minLikely') !== null
+      && strictInt(u.searchParams.get('minLikely'), { min: 0, max: 100000 }) === null) {
+      return send(res, 400, { error: 'minLikely must be a non-negative integer' });
+    }
+    if (u.searchParams.get('limit') !== null
+      && strictInt(u.searchParams.get('limit'), { min: 1, max: 500 }) === null) {
+      return send(res, 400, { error: 'limit must be an integer 1..500' });
+    }
     const live = indexer.catalog();
     return send(res, 200, {
       source: 'horizon-indexer', network: indexNetwork, horizon: indexHorizon,
@@ -548,8 +617,8 @@ async function handle(req, res) {
       stats: { ...indexer.stats(), catalogSize: live.length },
       catalog: queryCatalog(live, {
         q: u.searchParams.get('q') || '', sort: u.searchParams.get('sort') || 'likely',
-        minLikely: Number(u.searchParams.get('minLikely')) || 0,
-        limit: Number(u.searchParams.get('limit')) || 50,
+        minLikely: strictInt(u.searchParams.get('minLikely') ?? '0', { min: 0, max: 100000 }) ?? 0,
+        limit: strictInt(u.searchParams.get('limit') ?? '50', { min: 1, max: 500 }) ?? 50,
       }),
       demoCatalog: catalog.map((c) => ({ ...c, source: 'demo list price (Orbit Guard endpoint)' })),
     });
@@ -593,7 +662,18 @@ async function handle(req, res) {
       a.status = b.action === 'kill' ? 'killed' : b.action === 'pause' ? 'paused' : 'active';
       persistOrRollback(rollbackAgents); return send(res, 200, { agent: a, agents: state.agents });
     }
-    const { agent, error } = validateAgent(b.agent || b);
+    const agentInput = b.agent || b;
+    const existingAgent = agentInput && typeof agentInput === 'object'
+      ? state.agents.find((x) => x.id === agentInput.id) : null;
+    if (existingAgent) {
+      const required = ['name', 'wallet', 'dailyCapUsdc', 'perCallCapUsdc',
+        'hourlyCapUsdc', 'approvalAboveUsdc', 'status'];
+      const missing = required.filter((k) => !(k in agentInput));
+      if (missing.length) {
+        return send(res, 400, { error: 'agent update is full-replace; missing fields: ' + missing.join(', ') });
+      }
+    }
+    const { agent, error } = validateAgent(agentInput);
     if (error) return send(res, 400, { error });
     const i = state.agents.findIndex((x) => x.id === agent.id);
     if (i >= 0) state.agents[i] = agent;
@@ -687,7 +767,10 @@ async function handle(req, res) {
       'stellarFeeUsdcPerCall','guardMonthlyUsdc','expectedMonthlyLossUsdc',
       'lossReductionPct']) {
       const v = u.searchParams.get(k);
-      if (v !== null) params[k] = Number(v);
+      if (v !== null) {
+        const parsed = strictDecimal(v, { min: -1, max: 1e12, decimals: 10 });
+        params[k] = parsed === null ? NaN : parsed;
+      }
     }
     const out = unitEconomics(params);
     return send(res, out.error ? 400 : 200, out);
@@ -755,18 +838,24 @@ async function handle(req, res) {
       if (!acctRes.ok) return send(res, acctRes.status === 404 ? 404 : 502,
         { error: 'account not found on ' + network + ' (unfunded accounts do not exist on Horizon yet)' });
       const acct = await acctRes.json();
-      const pays = payRes.ok ? (await payRes.json())?._embedded?.records || [] : [];
-      const payments = pays.map((p) => {
+      if (!acct || typeof acct !== 'object' || !Array.isArray(acct.balances)) {
+        return send(res, 502, { error: 'horizon account malformed' });
+      }
+      const paysRaw = payRes.ok ? (await payRes.json())?._embedded?.records : [];
+      const pays = Array.isArray(paysRaw) ? paysRaw.slice(0, 100) : [];
+      const payments = pays.filter((p) => p && typeof p === 'object').map((p) => {
         const out = p.from === id || p.source_account === id;
         return { at: p.created_at, type: p.type, direction: out ? 'out' : 'in',
-          amount: Number(p.amount || p.source_amount || 0),
+          amount: strictDecimal(String(p.amount || p.source_amount || ''), { max: 1e12 }) || 0,
           asset: p.asset_code || (p.asset_type === 'native' ? 'XLM' : p.asset_type),
           counterparty: out ? (p.to || null) : (p.from || p.source_account || null),
           tx: p.transaction_hash };
       }).filter((p) => p.amount > 0);
-      const balances = (acct.balances || []).map((b) => ({
-        asset: b.asset_code || 'XLM', issuer: b.asset_issuer || null,
-        balance: Number(b.balance), limit: b.limit || null }));
+      const balances = acct.balances.filter((b) => b && typeof b === 'object').map((b) => ({
+        asset: typeof b.asset_code === 'string' ? b.asset_code.slice(0, 12) : 'XLM',
+        issuer: typeof b.asset_issuer === 'string' ? b.asset_issuer : null,
+        balance: strictDecimal(String(b.balance ?? ''), { min: -1, max: 1e12 }) ?? 0,
+        limit: typeof b.limit === 'string' ? b.limit.slice(0, 32) : null }));
       const walletAgentId = u.searchParams.get('agentId');
       const agent = walletAgentId === null ? state.agents[0]
         : state.agents.find((x) => x.id === walletAgentId);
@@ -776,7 +865,12 @@ async function handle(req, res) {
       return send(res, 200, {
         address: id, network, watchOnly: true, sequence: acct.sequence,
         subentryCount: acct.subentry_count, balances,
-        thresholds: acct.thresholds, signers: (acct.signers || []).map((s) => ({ key: s.key, weight: s.weight, type: s.type })),
+        thresholds: acct.thresholds && typeof acct.thresholds === 'object' ? acct.thresholds : null,
+        signers: (Array.isArray(acct.signers) ? acct.signers : [])
+          .filter((s) => s && typeof s === 'object')
+          .map((s) => ({ key: typeof s.key === 'string' ? s.key : null,
+            weight: Number.isInteger(s.weight) ? s.weight : null,
+            type: typeof s.type === 'string' ? s.type.slice(0, 32) : null })),
         payments: payments.slice(0, 25),
         risk: walletRisk(payments, acct.balances || [], network),
         backtest: { agentId: agent.id, rows: outRows.length, ...backtest(agent, outRows) },
@@ -785,13 +879,17 @@ async function handle(req, res) {
           : 'https://stellar.expert/explorer/public/account/' + id,
       });
     } catch (e) {
-      return send(res, 502, { error: 'wallet read failed: ' + String(e.message || e).slice(0, 160) });
+      console.error('[orbit] wallet read failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { error: 'wallet read failed' });
     }
   }
 
   if (u.pathname === '/api/rpc/events') {
     try { return send(res, 200, await rpcUsdcEvents()); }
-    catch (e) { return send(res, 200, { live: false, error: String(e).slice(0, 200) }); }
+    catch (e) {
+      console.error('[orbit] rpc events failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { live: false, error: 'rpc events unavailable' });
+    }
   }
   if (u.pathname === '/api/docs') return send(res, 200, { docs: DOCS, testnet: TESTNET });
 
@@ -814,10 +912,16 @@ async function handle(req, res) {
     const snapRun = snapshotSpend();
     state.ledger.unshift(rec);
     if (verdict.decision === 'ALLOW') recordSpend(state, rec.amountUsdc);
-    if (verdict.decision === 'NEEDS_APPROVAL') state.approvals.unshift({ ...rec, category: item.category, id: rec.receipt, result: item.result, expiresAt: Date.now() + 10 * 60 * 1000 });
+    let approvalId = null;
+    if (verdict.decision === 'NEEDS_APPROVAL') {
+      approvalId = rec.receipt + '-' + randomBytes(6).toString('hex');
+      state.approvals.unshift({ ...rec, category: item.category,
+        id: approvalId,
+        result: item.result, expiresAt: Date.now() + 10 * 60 * 1000 });
+    }
     persistOrRollback(() => restoreSpend(snapRun));
     if (verdict.decision === 'ALLOW') { await maybeSettle(rec); persistAfterSettle(); }
-    return send(res, 200, { rec, result: verdict.decision === 'ALLOW' ? item.result : null });
+    return send(res, 200, { rec, approvalId, result: verdict.decision === 'ALLOW' ? item.result : null });
   }
 
   if (u.pathname === '/api/approve' && req.method === 'POST') {
@@ -864,11 +968,20 @@ async function handle(req, res) {
     const network = networkParam === 'testnet' ? 'testnet' : 'mainnet';
     const horizon = network === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
     try {
-      const r = await fetch(horizon + '/ledgers?order=desc&limit=1', { signal: AbortSignal.timeout(10000) });
+      const r = await fetch(horizon + '/ledgers?order=desc&limit=1', { signal: AbortSignal.timeout(10000), redirect: 'error' });
+      if (!r.ok) throw new Error('horizon ' + r.status);
       const j = await r.json();
-      const l = j._embedded.records[0];
-      return send(res, 200, { live: true, network, ledger: l.sequence, closedAt: l.closed_at, txCount: l.successful_transaction_count });
-    } catch (e) { return send(res, 200, { live: false, network, error: String(e) }); }
+      const records = j?._embedded?.records;
+      const l = Array.isArray(records) ? records[0] : null;
+      if (!l || !Number.isSafeInteger(l.sequence)) throw new Error('horizon ledger malformed');
+      return send(res, 200, { live: true, network, ledger: l.sequence,
+        closedAt: typeof l.closed_at === 'string' ? l.closed_at : null,
+        txCount: Number.isSafeInteger(l.successful_transaction_count)
+          ? l.successful_transaction_count : null });
+    } catch (e) {
+      console.error('[orbit] horizon read failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { live: false, network, error: 'horizon unavailable' });
+    }
   }
 
   if (u.pathname === '/api/account') {
@@ -886,8 +999,15 @@ async function handle(req, res) {
       const r = await fetch(horizon + '/accounts/' + id, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) return send(res, r.status === 404 ? 404 : 502, { error: 'account not found on ' + network, network });
       const j = await r.json();
-      return send(res, 200, { id: j.id, balances: j.balances, sequence: j.sequence, network });
-    } catch (e) { return send(res, 502, { error: 'account read failed: ' + String(e.message || e).slice(0, 160), network }); }
+      if (!j || typeof j !== 'object' || j.id !== id || !Array.isArray(j.balances)) {
+        return send(res, 502, { error: 'horizon account malformed', network });
+      }
+      return send(res, 200, { id: j.id, balances: j.balances.slice(0, 100),
+        sequence: typeof j.sequence === 'string' ? j.sequence.slice(0, 32) : null, network });
+    } catch (e) {
+      console.error('[orbit] account read failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { error: 'account read failed', network });
+    }
   }
 
   if (u.pathname === '/api/scan') {
@@ -896,7 +1016,9 @@ async function handle(req, res) {
       return send(res, 400, { error: 'network must be mainnet or testnet' });
     }
     const net = scanNetwork === 'testnet' ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
-    const limit = Math.min(1000, Math.max(10, +u.searchParams.get('limit') || 500));
+    const limitRaw = u.searchParams.get('limit');
+    const limit = limitRaw === null ? 500 : strictInt(limitRaw, { min: 10, max: 1000 });
+    if (limit === null) return send(res, 400, { error: 'limit must be an integer 10..1000' });
     try {
       let ops = [];
       let url = net + '/operations?order=desc&limit=200';
@@ -904,11 +1026,18 @@ async function handle(req, res) {
         const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
         if (!r.ok) throw new Error('horizon ' + r.status);
         const j = await r.json();
-        const records = j._embedded?.records || [];
+        const records = j?._embedded?.records;
+        if (!Array.isArray(records)) throw new Error('horizon operations malformed');
         if (!records.length) break;
-        ops = ops.concat(records);
-        const next = j._links.next?.href;
-        url = next && new URL(next).origin === net ? next : null;
+        ops = ops.concat(records.slice(0, 200));
+        const next = j?._links?.next?.href;
+        url = null;
+        if (typeof next === 'string') {
+          try {
+            const parsedNext = new URL(next);
+            if (parsedNext.origin === net && parsedNext.pathname === '/operations') url = parsedNext.href;
+          } catch { url = null; }
+        }
       }
       ops = ops.slice(0, limit);
       const network = net.includes('testnet') ? 'testnet' : 'mainnet';
@@ -943,7 +1072,10 @@ async function handle(req, res) {
         .reduce((a, r) => a + (r.amountUsdc || 0), 0).toFixed(6);
       summary.candidateVolumeUsdc = summary.usdcVolume;
       return send(res, 200, { live: true, network, scannedAt: new Date().toISOString(), summary, rows });
-    } catch (e) { return send(res, 200, { live: false, error: String(e) }); }
+    } catch (e) {
+      console.error('[orbit] scan failed:', String(e?.message || e).slice(0, 200));
+      return send(res, 502, { live: false, error: 'scan unavailable' });
+    }
   }
 
   let pathname = u.pathname;
@@ -963,12 +1095,19 @@ async function handle(req, res) {
     const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
     const type = types[path.extname(fp2).toLowerCase()];
     if (!type) return send(res, 404, { error: 'not found' });
+    const size = fs.statSync(fp2).size;
+    if (size > 16 * 1024 * 1024) return send(res, 404, { error: 'not found' });
     if (req.method === 'HEAD') {
       res.writeHead(200, { 'content-type': type, ...SECURITY_HEADERS,
-        'content-length': fs.statSync(fp2).size });
+        'content-length': size });
       return res.end();
     }
-    return send(res, 200, type.startsWith('image/') ? fs.readFileSync(fp2) : fs.readFileSync(fp2, 'utf8'), type);
+    const fd = fs.openSync(fp2, 'r');
+    try {
+      const buf = Buffer.alloc(size);
+      const read = fs.readSync(fd, buf, 0, size, 0);
+      return send(res, 200, type.startsWith('image/') ? buf.subarray(0, read) : buf.subarray(0, read).toString('utf8'), type);
+    } finally { fs.closeSync(fd); }
   }
   return send(res, 404, { error: 'not found' });
 }

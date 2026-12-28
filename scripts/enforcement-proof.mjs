@@ -5,7 +5,7 @@
 // 3. DENY case: payment signed by agent alone -> network rejects tx_bad_auth.
 // 4. ALLOW case: policy ALLOW -> guard co-signs -> payment settles, receipt
 //    hash anchored in memo. Writes public/enforcement-proof.json (no secrets).
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, renameSync } from 'node:fs';
 const StellarSdk = await import('@stellar/stellar-sdk');
 import { DEFAULT_POLICY, evaluate, receiptHash } from '../src/policy.js';
 import { ENFORCEMENT, guardDecision } from '../src/enforcement.js';
@@ -17,8 +17,15 @@ const guard = StellarSdk.Keypair.random();
 const merchant = StellarSdk.Keypair.random();
 
 async function friendbot(kp) {
-  const r = await fetch(`https://friendbot.stellar.org?addr=${kp.publicKey()}`, { signal: AbortSignal.timeout(20000) });
-  if (!r.ok) throw new Error(`friendbot ${r.status}`);
+  const r = await fetch(`https://friendbot.stellar.org?addr=${kp.publicKey()}`, { signal: AbortSignal.timeout(20000), redirect: 'error' });
+  const text = await r.text();
+  if (text.length > 262144) throw new Error('friendbot response too large');
+  let body = null;
+  try { body = JSON.parse(text); } catch {}
+  if (!r.ok && !(r.status === 400 && /already|exist|funded/i.test(text))) {
+    throw new Error(`friendbot ${r.status}: ${text.slice(0, 200)}`);
+  }
+  if (r.ok && body && body.successful === false) throw new Error('friendbot reported failure');
 }
 for (const kp of [agent, guard, merchant]) await friendbot(kp);
 
@@ -61,6 +68,14 @@ try {
   denyError = codes ? `${codes.transaction} ops=${(codes.operations || []).join(',')}` : String(e.message || e);
 }
 console.log('agent-only payment result:', denyError);
+if (!/op_bad_auth|tx_bad_auth/.test(denyError || '')) {
+  console.error('FAIL: agent-only payment was not rejected with bad_auth before allow case: ' + denyError);
+  process.exit(1);
+}
+if (denyVerdict.decision === 'ALLOW' || guardDecision(denyVerdict.decision)) {
+  console.error('FAIL: deny case verdict unexpectedly allows co-signing');
+  process.exit(1);
+}
 
 // ALLOW: within policy, guard co-signs, receipt anchored in memo.
 const item = { host: 'api.weather.example', category: 'data', amountUsdc: 0.05, label: 'Weather nowcast' };
@@ -85,9 +100,14 @@ const proof = {
     explorer: `https://horizon-testnet.stellar.org/transactions/${allowRes.hash}` },
   provenAt: new Date().toISOString(),
 };
-if (!/op_bad_auth/.test(denyError)) { console.error('FAIL: agent-only payment was not rejected with op_bad_auth: ' + denyError); process.exit(1); }
+if (!/op_bad_auth|tx_bad_auth/.test(denyError)) { console.error('FAIL: agent-only payment was not rejected with bad_auth: ' + denyError); process.exit(1); }
+if (verdict.decision !== 'ALLOW' || !guardDecision(verdict.decision)) { console.error('FAIL: allow case verdict is not ALLOW'); process.exit(1); }
 mkdirSync(new URL('../public/', import.meta.url), { recursive: true });
-writeFileSync(new URL('../public/enforcement-proof.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
-writeFileSync(new URL('../docs/enforcement-proof.json', import.meta.url), JSON.stringify(proof, null, 2) + '\n');
+for (const rel of ['../public/enforcement-proof.json', '../docs/enforcement-proof.json']) {
+  const file = new URL(rel, import.meta.url);
+  const tmp = new URL(rel + '.tmp-' + process.pid, import.meta.url);
+  writeFileSync(tmp, JSON.stringify(proof, null, 2) + '\n');
+  renameSync(tmp, file);
+}
 console.log('wrote public/enforcement-proof.json + docs copy');
 console.log('ENFORCEMENT PROOF PASSED');

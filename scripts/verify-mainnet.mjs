@@ -21,8 +21,9 @@ const check = (name, ok, detail = '') => {
 };
 const get = async (url) => {
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    const r = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: 'error' });
     const text = await r.text();
+    if (text.length > 1048576) return { status: 0, json: null, error: 'response too large' };
     let json = null;
     try { json = JSON.parse(text); } catch { /* keep null */ }
     return { status: r.status, json, headers: r.headers };
@@ -35,7 +36,7 @@ console.log(`Orbit Guard contract (mainnet): https://stellar.expert/explorer/pub
 
 for (const [name, hash] of [['ALLOW authorize tx', ALLOW_TX], ['paid-endpoint settle tx', SETTLE_TX]]) {
   const tx = await get(`https://horizon.stellar.org/transactions/${hash}`);
-  check(name, tx.status === 200 && tx.json?.successful === true,
+  check(name, tx.status === 200 && tx.json?.successful === true && tx.json?.hash === hash,
     `ledger ${tx.json?.ledger ?? '?'} https://stellar.expert/explorer/public/tx/${hash}`);
 }
 
@@ -54,7 +55,10 @@ const WORKER = 'https://orbit-lens-paid.shocking-axolotl.workers.dev';
 const disc = await get(WORKER + '/.well-known/x402');
 check('discovery manifest live', disc.status === 200
   && disc.json?.network === 'stellar:pubnet'
-  && disc.json?.resources?.[0]?.amount === '100000',
+  && disc.json?.resources?.[0]?.amount === '100000'
+  && disc.json?.resources?.[0]?.payTo === 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL'
+  && disc.json?.resources?.[0]?.asset === 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
+  && disc.json?.guardContract === CONTRACT,
   `status=${disc.status}`);
 const openapi = await get(WORKER + '/openapi.json');
 check('openapi live', openapi.status === 200 && openapi.json?.openapi === '3.1.0',

@@ -21,3 +21,6 @@ worker/dist/
 *.pem
 *.key
 scripts/__pycache__/
+
+.envrc
+*.keystore

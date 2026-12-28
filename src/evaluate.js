@@ -67,7 +67,7 @@ export const GOLDEN_CASES = [
 // a perfect point estimate is weak evidence, so every headline rate
 // ships with its interval instead of letting "F1 1.0" imply certainty.
 export function wilson95(k, n) {
-  if (!n) return null;
+  if (!Number.isInteger(k) || !Number.isInteger(n) || n <= 0 || k < 0 || k > n) return null;
   const z = 1.959964, p = k / n, d = 1 + (z * z) / n;
   const c = p + (z * z) / (2 * n);
   const m = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
@@ -76,13 +76,15 @@ export function wilson95(k, n) {
 
 export const EVAL_F1_GATE = 0.95;
 
-export function evaluateClassifier(cases = GOLDEN_CASES) {
+export function evaluateClassifier(casesIn = GOLDEN_CASES) {
+  const cases = (Array.isArray(casesIn) ? casesIn : [])
+    .filter((c) => c && typeof c === 'object' && typeof c.expected === 'string');
   let tp = 0, fp = 0, fn = 0, tn = 0, exact = 0;
   const failures = [];
   const buckets = new Map();
   // Full per-label confusion (expected -> predicted): the binary
   // candidate triage numbers alone hide POSSIBLE vs OTHER swaps.
-  const confusion = {};
+  const confusion = Object.create(null);
   for (const c of cases) {
     const r = classifyOp(c.op, c.network || null);
     const predCand = r.label === 'CANDIDATE_AGENT_PAYMENT';
@@ -91,15 +93,15 @@ export function evaluateClassifier(cases = GOLDEN_CASES) {
     else if (trueCand) fn++; else tn++;
     if (r.label === c.expected) exact++;
     else failures.push({ name: c.name, expected: c.expected, got: r.label, score: r.score });
-    confusion[c.expected] = confusion[c.expected] || {};
+    if (!Object.hasOwn(confusion, c.expected)) confusion[c.expected] = Object.create(null);
     confusion[c.expected][r.label] = (confusion[c.expected][r.label] || 0) + 1;
     const b = Math.min(90, Math.floor(r.confidencePct / 10) * 10);
     const e = buckets.get(b) || { bucket: `${b}-${b + 10}`, n: 0, candidate: 0 };
     e.n++; if (trueCand) e.candidate++;
     buckets.set(b, e);
   }
-  const precision = tp + fp ? tp / (tp + fp) : (cases.length ? 1 : 0);
-  const recall = tp + fn ? tp / (tp + fn) : (cases.length ? 1 : 0);
+  const precision = tp + fp ? tp / (tp + fp) : 0;
+  const recall = tp + fn ? tp / (tp + fn) : 0;
   const f1 = precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
   return {
     cases: cases.length,
@@ -119,7 +121,9 @@ export function evaluateClassifier(cases = GOLDEN_CASES) {
     calibration: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([, e]) => e)
       .map((e) => ({ ...e, candidateRate: +(e.candidate / e.n).toFixed(3) })),
     calibrationNote: 'buckets with n<5 are anecdotes, not calibration evidence; empty buckets omitted',
-    gate: { f1Min: EVAL_F1_GATE, pass: f1 >= EVAL_F1_GATE && failures.length === 0 },
+    gate: { f1Min: EVAL_F1_GATE,
+      pass: cases.length > 0 && tp + fn > 0 && tn + fp > 0
+        && f1 >= EVAL_F1_GATE && failures.length === 0 },
     failures,
     scope: 'synthetic hand-labeled protocol-shape fixtures (same-author labels); measures triage shape, not agent intent and not field accuracy on mainnet traffic',
     reproduce: 'npm run eval  (offline, deterministic; exit 1 below the F1 gate)',

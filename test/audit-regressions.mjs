@@ -312,4 +312,128 @@ assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
   assert.ok(bundle.includes(classifySrc), 'public evidence bundle must not drift from src/classify.js');
 }
 
+
+// ---- Medium/low audit pass (28 Dec): fail-closed regressions ----
+{
+  const { sdkSnippet, mergeUsage, planRoute } = await import('../src/control.js');
+  const snippet = sdkSnippet(structuredClone(DEFAULT_AGENTS[0]));
+  assert.match(snippet, /decision !== 'ALLOW'/, 'SDK snippet refuses unknown decision');
+  assert.match(snippet, /AbortSignal\.timeout\(10000\)/, 'SDK snippet has fetch timeout');
+  assert.match(snippet, /redirect: 'error'/);
+  assert.equal(mergeUsage({ spentToday: '5' }, {}).spentToday, Infinity,
+    'invalid usage figure poisons merge, never coerces to zero');
+  assert.equal(evaluateAgent(structuredClone(DEFAULT_AGENTS[0]), null,
+    { host: 'api.weather.example', category: 'data', amountUsdc: 0.05 }).decision, 'DENY');
+  assert.equal(evaluateAgent(structuredClone(DEFAULT_AGENTS[0]), {}, null).decision, 'DENY');
+  assert.ok(planRoute({ amountUsdc: '0x10', destination: B }).error, 'hex route amount rejected');
+  assert.equal(planRoute({ amountUsdc: 1, to: 'solana', destination: '1'.repeat(44) }).destinationValid,
+    false, 'solana destination must decode to 32 bytes');
+}
+{
+  for (const resource of ['/a/../b', '/a/%2e%2e/b', '/a%2fb', '/x#frag', '/x\\y',
+    'http://api.weather.example/x', 'https://api.weather.example:8443/x']) {
+    assert.ok(normalizeIntent({ ...baseIntent, resource }).error, resource);
+  }
+  assert.ok(normalizeIntent(baseIntent, { now: NaN }).error, 'non-finite now rejected');
+  const reg = createNonceRegistry();
+  const far = new Date(Date.now() + 10 * 3600e3).toISOString();
+  assert.equal(reg.claim(A, 'nonce-far-01', far), false, 'nonce expiry beyond window rejected');
+  assert.equal(reg.claim('not-an-account', 'nonce-0002',
+    new Date(Date.now() + 60000).toISOString()), false);
+}
+{
+  const { unitEconomics } = await import('../src/pricing.js');
+  assert.ok(unitEconomics({ callsPerDay: '0x10' }).error, 'hex pricing input rejected');
+  const { createSerialQueue } = await import('../src/queue.js');
+  const q = createSerialQueue({ waitTimeoutMs: Infinity });
+  assert.equal(await q.enqueue(async () => 42), 42, 'Infinity wait timeout supported');
+  await assert.rejects(() => q.enqueue(null), TypeError);
+  const { createRateLimiter } = await import('../src/ratelimit.js');
+  const rl = createRateLimiter();
+  assert.equal(rl.check('203.0.113.1', 'read', -1).allowed, false, 'negative cost denied');
+  assert.equal(rl.check('203.0.113.1', 'read', NaN).allowed, false, 'NaN cost denied');
+  assert.equal(rl.check('203.0.113.1', 'nope', 1).allowed, false, 'unknown class fail-closed');
+  const { canSettle } = await import('../src/enforcement.js');
+  assert.equal(canSettle({ agentSigned: 'yes', guardSigned: 1 }), false,
+    'truthy non-boolean signatures do not count');
+  assert.equal(canSettle({ agentSigned: true, guardSigned: true }), true);
+}
+{
+  const { analyzeIndex } = await import('../src/analytics.js');
+  const empty = analyzeIndex([], []);
+  assert.equal(empty.peakHourUtc ?? empty.hours?.peakHourUtc ?? null, null,
+    'no scored rows means no peak hour');
+  const { evaluateClassifier, wilson95 } = await import('../src/evaluate.js');
+  const ev = evaluateClassifier([]);
+  assert.equal(ev.cases, 0);
+  assert.ok(ev.gate && ev.gate.pass === false, 'empty eval cannot pass gate');
+  assert.ok(wilson95(NaN, 0) === null || wilson95(NaN, 0).every((v) => Number.isFinite(v)), 'wilson invalid input guarded');
+  const { parseAmount } = await import('../src/classify.js');
+  assert.equal(parseAmount('1.00000001'), 0, 'sub-stroop amount rejected');
+  assert.equal(parseAmount('0.0500000'), 0.05);
+}
+{
+  // Verify: lowercase asset code normalised; non-array ops classified.
+  const issuer = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  assert.equal(stableLegs([{ type: 'payment', asset_code: 'usdc', asset_issuer: issuer,
+    amount: '0.05', source_account: A, to: B }], 'mainnet').length, 1);
+  const bad = await verifySettlementTx('a'.repeat(64), {
+    network: 'mainnet', expectedPayee: B, expectedAmountUsdc: '0x1',
+    fetchFn: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  }).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  assert.equal(bad.ok, false, 'hex expected amount never verifies');
+}
+{
+  // Audit redaction: hex private key + mnemonic-shaped phrase.
+  const chain = [];
+  auditAppend(chain, { type: 'note', detail: 'key ' + 'ab'.repeat(32) });
+  assert.ok(!JSON.stringify(chain).includes('ab'.repeat(32)), '64-hex secret redacted');
+  const chain2 = [];
+  auditAppend(chain2, { type: 'note',
+    detail: 'legal winner thank year wave sausage worth useful legal winner thank yellow' });
+  assert.ok(!JSON.stringify(chain2).includes('sausage'), 'mnemonic phrase redacted');
+  assert.equal(auditVerify(chain).ok, true);
+}
+{
+  // Guard: null state, fractional cap, stale day, invalid rate suffix.
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal(guardRate(null, '203.0.113.2', 30).limited, true);
+  assert.equal(guardReserve(emptyGuardState(), 'a'.repeat(64), today, 2.5).ok, false,
+    'fractional cap rejected');
+  assert.equal(guardReserve(emptyGuardState(), 'b'.repeat(64), '2020-01-01', 25).ok, false,
+    'reserve day must be today');
+  assert.equal(guardCommit(emptyGuardState(), 'c'.repeat(64), '2020-01-01', 25).ok, false,
+    'unreserved commit day must be today');
+  const st = emptyGuardState();
+  st.rates = { '203.0.113.3:notanumber': 5, '203.0.113.4:1': 5 };
+  guardRate(st, '203.0.113.5', 30);
+  assert.ok(!('203.0.113.3:notanumber' in st.rates), 'invalid rate key pruned');
+}
+{
+  // MCP: upstream error body is isError; non-integer codes normalised.
+  const handler = createMcpHandler({
+    discovery: async () => ({ body: { error: 'upstream broke' } }),
+    pricing: async () => ({ body: {} }),
+  });
+  const res = await handler({ jsonrpc: '2.0', id: 9, method: 'tools/call',
+    params: { name: 'orbit_discovery', arguments: {} } });
+  assert.equal(res.result.isError, true, 'upstream error body marked isError');
+}
+{
+  // Static guards for spend/deploy scripts: confirm gates + preflight
+  // ordering must stay (scripts themselves are never run in tests).
+  const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+  assert.match(read('scripts/pay-public-endpoint.mjs'), /ORBIT_CONFIRM_MAINNET_PAY/);
+  assert.match(read('scripts/usdc-mainnet-settle.mjs'), /ORBIT_CONFIRM_MAINNET_SETTLE/);
+  assert.match(read('scripts/usdc-mainnet-settle.mjs'), /does not verify on-chain/);
+  assert.match(read('scripts/soroban-deploy-mainnet.mjs'), /ORBIT_CONFIRM_MAINNET_DEPLOY/);
+  const deploy = read('scripts/deploy-paid-worker.py');
+  assert.ok(deploy.indexOf('load_facilitator_secret()') < deploy.indexOf('deploy_multipart(acct'),
+    'deploy preflights secret before deploying');
+  assert.match(deploy, /derive_public_key/);
+  assert.match(read('scripts/x402-pay-demo.mjs'), /BigInt\(r\.amount\) > 0n/);
+  const supply = read('scripts/check-supply-chain.mjs');
+  assert.match(supply, /\.github\/workflows\/ci\.yml/, 'supply checker validates real workflow');
+}
+
 console.log('audit-regressions: all assertions passed');

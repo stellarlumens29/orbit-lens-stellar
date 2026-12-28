@@ -38,6 +38,15 @@ export const MAX_RATE_KEYS = 4096;
 // safe key shape but never prototype-polluting names.
 const FP_RE = /^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]{1,128}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validDay = (day) => typeof day === 'string' && DAY_RE.test(day)
+  && !Number.isNaN(Date.parse(day + 'T00:00:00.000Z'))
+  && new Date(day + 'T00:00:00.000Z').toISOString().slice(0, 10) === day;
+const validNow = (now) => Number.isFinite(now) && now > 0;
+const ensureState = (state) => {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
+  Object.assign(state, normalizeGuardState(state));
+  return state;
+};
 
 // DO storage is trusted-but-corruptible: a hand-edited or partially
 // written state must degrade to empty buckets, never crash the guard
@@ -50,7 +59,7 @@ export function normalizeGuardState(state) {
 }
 
 function prune(state, now) {
-  Object.assign(state, normalizeGuardState(state));
+  if (!ensureState(state) || !validNow(now)) return;
   for (const [fp, e] of Object.entries(state.replay)) {
     const ttl = e?.status === 'burned' ? BURN_TTL_MS : RESERVATION_TTL_MS;
     // A future-dated RESERVATION (clock skew/corrupt state) would
@@ -59,7 +68,7 @@ function prune(state, now) {
     const futureReservation = e?.status === 'reserved' && e.at > now + 5 * 60e3;
     if (!FP_RE.test(fp) || !e || typeof e !== 'object'
       || !['reserved', 'burned'].includes(e.status)
-      || !DAY_RE.test(String(e.day || ''))
+      || !validDay(e.day)
       || !Number.isFinite(e.at) || now - e.at > ttl || futureReservation) {
       delete state.replay[fp];
     }
@@ -69,24 +78,27 @@ function prune(state, now) {
     // A negative/fractional settle count is cap-bypass material:
     // used = settles + reserved would under-count. Drop invalid
     // entries; floor valid ones to integers.
-    if (!DAY_RE.test(day) || !Number.isFinite(Number(count)) || Number(count) < 0
-      || (day < today && Date.parse(day) < now - 2 * 86400e3)
-      || Date.parse(day) > now + 2 * 86400e3) delete state.settles[day];
-    else state.settles[day] = Math.floor(Number(count));
+    if (!validDay(day) || typeof count !== 'number' || !Number.isFinite(count) || count < 0
+      || (day < today && Date.parse(day + 'T00:00:00.000Z') < now - 2 * 86400e3)
+      || Date.parse(day + 'T00:00:00.000Z') > now + 2 * 86400e3) delete state.settles[day];
+    else state.settles[day] = Math.floor(count);
   }
   const minute = Math.floor(now / 60000);
   for (const [key, count] of Object.entries(state.rates)) {
-    if (!Number.isFinite(Number(count)) || Number(count) < 0
-      || Number(key.split(':').pop()) < minute - 1
-      || Number(key.split(':').pop()) > minute + 1) delete state.rates[key];
-    else state.rates[key] = Math.floor(Number(count));
+    const suffix = key.slice(key.lastIndexOf(':') + 1);
+    const keyMinute = /^\d+$/.test(suffix) ? Number(suffix) : NaN;
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0
+      || !Number.isInteger(keyMinute)
+      || keyMinute < minute - 1 || keyMinute > minute + 1) delete state.rates[key];
+    else state.rates[key] = Math.floor(count);
   }
 }
 
 // Returns { limited, count }. Counts this request.
 export function guardRate(state, ip, limit, now = Date.now()) {
+  if (!ensureState(state) || !validNow(now)) return { limited: true, count: 0 };
   prune(state, now);
-  if (!Number.isFinite(limit) || limit < 1) return { limited: true, count: 0 };
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100000) return { limited: true, count: 0 };
   const key = `${String(ip || 'unknown').slice(0, 64)}:${Math.floor(now / 60000)}`;
   // Memory bound under IP spray: a brand-new bucket beyond the cap is
   // limited (fail closed for the sprayer, existing clients unaffected)
@@ -109,13 +121,15 @@ function reservedOn(state, day) {
 
 // Returns { ok:true } or { ok:false, reason:'replay'|'cap' }.
 export function guardReserve(state, fp, day, cap, now = Date.now()) {
+  if (!ensureState(state) || !validNow(now)) return { ok: false, reason: 'cap' };
   prune(state, now);
   // fp/day are object keys: '__proto__' & friends must never reach the
   // state maps (prototype pollution / cap-count corruption).
-  if (!FP_RE.test(String(fp || '')) || !DAY_RE.test(String(day || ''))) {
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (!FP_RE.test(String(fp || '')) || !validDay(day) || day !== today) {
     return { ok: false, reason: 'replay' };
   }
-  if (!Number.isFinite(cap) || cap < 1) return { ok: false, reason: 'cap' };
+  if (!Number.isInteger(cap) || cap < 1 || cap > 100000) return { ok: false, reason: 'cap' };
   if (state.replay[fp]) return { ok: false, reason: 'replay' };
   const used = (Number(state.settles[day]) || 0) + reservedOn(state, day);
   if (used >= cap) return { ok: false, reason: 'cap' };
@@ -124,7 +138,7 @@ export function guardReserve(state, fp, day, cap, now = Date.now()) {
 }
 
 export function guardRelease(state, fp) {
-  Object.assign(state, normalizeGuardState(state));
+  if (!ensureState(state)) return { ok: true };
   if (FP_RE.test(String(fp || ''))
     && state.replay[fp]?.status === 'reserved') delete state.replay[fp];
   return { ok: true };
@@ -138,14 +152,17 @@ export function guardRelease(state, fp) {
 // day must be under cap, otherwise repeated unreserved commits would
 // walk straight past the daily cap (PoC: cap=1, 3 commits, 3 settles).
 export function guardCommit(state, fp, day, cap, now = Date.now()) {
+  if (!ensureState(state) || !validNow(now)) return { ok: false, reason: 'cap' };
   prune(state, now);
-  if (!FP_RE.test(String(fp || '')) || !DAY_RE.test(String(day || ''))) {
+  if (!FP_RE.test(String(fp || '')) || !validDay(day)) {
     return { ok: false, reason: 'replay' };
   }
   const e = state.replay[fp];
   if (e?.status === 'burned') return { ok: false, reason: 'replay' };
   if (e?.status !== 'reserved') {
-    if (!Number.isFinite(cap) || cap < 1) return { ok: false, reason: 'cap' };
+    const today = new Date(now).toISOString().slice(0, 10);
+    if (day !== today) return { ok: false, reason: 'replay' };
+    if (!Number.isInteger(cap) || cap < 1 || cap > 100000) return { ok: false, reason: 'cap' };
     const used = (Number(state.settles[day]) || 0) + reservedOn(state, day);
     if (used >= cap) return { ok: false, reason: 'cap' };
   }
@@ -195,9 +212,15 @@ export function fingerprintMaterial(payload) {
     ? { transaction: canonicalTransaction(inner.transaction) } : inner;
 }
 
-export function canonicalJson(v) {
-  return v === null || typeof v !== 'object' ? (JSON.stringify(v) ?? 'null')
-    : Array.isArray(v) ? '[' + v.map(canonicalJson).join(',') + ']'
-    : '{' + Object.keys(v).sort()
-      .map((k) => JSON.stringify(k) + ':' + canonicalJson(v[k])).join(',') + '}';
+export function canonicalJson(v, depth = 0, ancestors = new Set()) {
+  if (depth > 32) throw new Error('payload too deeply nested');
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+  if (ancestors.has(v)) throw new Error('payload is cyclic');
+  ancestors.add(v);
+  try {
+    return Array.isArray(v)
+      ? '[' + v.map((x) => canonicalJson(x, depth + 1, ancestors)).join(',') + ']'
+      : '{' + Object.keys(v).sort()
+        .map((k) => JSON.stringify(k) + ':' + canonicalJson(v[k], depth + 1, ancestors)).join(',') + '}';
+  } finally { ancestors.delete(v); }
 }

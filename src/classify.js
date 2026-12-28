@@ -49,14 +49,18 @@ const isKnownStable = (c, issuer, network = null) => {
 // Strict Horizon decimal: parseFloat('0.05evil') === 0.05 and
 // parseFloat('-5') abs() would mint a positive amount from junk.
 export const parseAmount = (a) => {
-  if (typeof a === 'number') return Number.isFinite(a) && a > 0 ? a : 0;
-  if (typeof a !== 'string' || !/^\d+(\.\d+)?$/.test(a.trim())) return 0;
-  const v = Number(a);
-  return Number.isFinite(v) && v > 0 ? v : 0;
+  if (typeof a === 'number') {
+    return Number.isFinite(a) && a > 0 && a <= 1e12
+      && Math.abs(a * 1e7 - Math.round(a * 1e7)) < 1e-6 ? a : 0;
+  }
+  if (typeof a !== 'string' || !/^\d{1,15}(\.\d{1,7})?$/.test(a.trim())) return 0;
+  const v = Number(a.trim());
+  return Number.isFinite(v) && v > 0 && v <= 1e12 ? v : 0;
 };
 const safeOp = (op) => (op && typeof op === 'object' && !Array.isArray(op) ? op : {});
 const safeChanges = (op) => (Array.isArray(op.asset_balance_changes)
-  ? op.asset_balance_changes.filter((c) => c && typeof c === 'object') : []);
+  ? op.asset_balance_changes.slice(0, 512)
+    .filter((c) => c && typeof c === 'object' && !Array.isArray(c)) : []);
 const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 function assetParts(asset) {
@@ -71,35 +75,46 @@ export function extractParties(opIn, network = null) {
   const known = changes.filter((c) => isKnownStable(c.asset_code, c.asset_issuer, network)
     && (!c.type || c.type === 'transfer'));
   let payer = null; let payee = null; let amount = null;
+  // Prefer one direct leg naming both parties: picking the largest
+  // debit and a same-amount credit from a multi-leg swap invents a
+  // payer->payee pair that never paid each other.
   for (const c of known) {
     const amt = parseAmount(c.amount);
-    if (!Number.isFinite(amt) || amt <= 0) continue;
-    if (c.from && ACCOUNT_RE.test(c.from) && (!amount || amt > amount)) {
-      payer = c.from; amount = amt;
+    if (amt > 0 && ACCOUNT_RE.test(c.from || '') && ACCOUNT_RE.test(c.to || '')
+      && c.from !== c.to && (amount === null || amt > amount)) {
+      payer = c.from; payee = c.to; amount = amt;
     }
   }
-  for (const c of known) {
-    const amt = parseAmount(c.amount);
-    if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
-      && amount !== null && Math.abs(amt - amount) < 1e-9) {
-      payee = c.to; break;
+  if (!payer) {
+    // Horizon splits a SAC transfer into a from-only debit leg and a
+    // to-only credit leg. Pair them only when the pairing is unique:
+    // exactly one debit leg and one credit leg at the same amount.
+    // Ambiguous multi-leg swaps get no invented payer->payee pair.
+    const debits = known.filter((c) => parseAmount(c.amount) > 0
+      && ACCOUNT_RE.test(c.from || '') && !ACCOUNT_RE.test(c.to || ''));
+    const credits = known.filter((c) => parseAmount(c.amount) > 0
+      && ACCOUNT_RE.test(c.to || '') && !ACCOUNT_RE.test(c.from || ''));
+    if (debits.length === 1 && credits.length === 1
+      && Math.abs(parseAmount(debits[0].amount) - parseAmount(credits[0].amount)) < 1e-9
+      && debits[0].from !== credits[0].to) {
+      payer = debits[0].from; payee = credits[0].to;
+      amount = parseAmount(debits[0].amount);
+    } else {
+      for (const c of debits) {
+        const amt = parseAmount(c.amount);
+        if (amount === null || amt > amount) { payer = c.from; amount = amt; }
+      }
     }
   }
-  if (!payee) {
-    let best = null;
-    for (const c of known) {
-      const amt = parseAmount(c.amount);
-      // With no identified payer, a credit back to the tx source is
-      // change/refund, not a payee.
-      if (c.to && ACCOUNT_RE.test(c.to) && c.to !== payer
-        && (payer !== null || c.to !== op.source_account)
-        && amt > 0 && (!best || amt > best.amt)) best = { to: c.to, amt };
-    }
-    if (best) payee = best.to;
-  }
-  if (op.type === 'payment' || op.type?.startsWith('path_payment')) {
-    payer = payer || (ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null);
-    payee = ACCOUNT_RE.test(op.to || '') ? op.to : payee;
+  if (op.type === 'payment' || (typeof op.type === 'string' && op.type.startsWith('path_payment'))) {
+    const classicPayer = ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null;
+    const classicPayee = ACCOUNT_RE.test(op.to || '') ? op.to : null;
+    // Classic fields win only when they do not contradict a direct
+    // stablecoin leg; a contradictory leg means the classic amount
+    // moved a different asset/party pair.
+    if (!payer || payer === classicPayer) payer = payer || classicPayer;
+    if (classicPayee && (!payee || payee === classicPayee)) payee = classicPayee;
+    else if (classicPayee && payee !== classicPayee) { payer = classicPayer; payee = classicPayee; amount = parseAmount(op.amount) || amount; }
   }
   return { payer, payee, amount };
 }
@@ -126,8 +141,9 @@ export function classifyOp(opIn, network = null) {
   };
   if (op.type === 'payment') pushClassic(op.asset_code, op.asset_issuer, op.amount);
   if (op.type === 'path_payment_strict_receive' || op.type === 'path_payment_strict_send') {
+    // Destination asset is what the payee receives. Source-asset-only
+    // stablecoin (converted away) is not a stablecoin payment amount.
     pushClassic(op.asset_code, op.asset_issuer, op.amount);
-    pushClassic(op.source_asset_code, op.source_asset_issuer, op.source_amount);
   }
   if (op.type === 'create_claimable_balance') {
     const a = assetParts(op.asset);
@@ -137,8 +153,10 @@ export function classifyOp(opIn, network = null) {
     .map(parseAmount).filter((a) => a > 0);
   const codeOnlyAmounts = [...codeOnlyChanges.map((c) => c.amount), ...classicCodeOnly]
     .map(parseAmount).filter((a) => a > 0);
-  const amt = knownAmounts.length ? Math.max(...knownAmounts)
-    : codeOnlyAmounts.length ? Math.max(...codeOnlyAmounts) : 0;
+  const maxOf = (xs) => xs.reduce((a, b) => Math.max(a, b), 0);
+  const amt = knownAmounts.length ? maxOf(knownAmounts)
+    : codeOnlyAmounts.length ? maxOf(codeOnlyAmounts) : 0;
+  const totalKnown = knownAmounts.reduce((a, b) => a + b, 0);
   const { payer, payee } = extractParties(op, network);
   const source = ACCOUNT_RE.test(op.source_account || '') ? op.source_account : null;
   const done = (label, score, evidenceTier) => ({
@@ -190,7 +208,7 @@ export function classifyOp(opIn, network = null) {
     counterevidence.push('mint/burn legs only, no payer-to-payee transfer');
     return done('OTHER', 1, 'COUNTEREVIDENCE');
   }
-  if (amt > 1000) {
+  if (amt > 1000 || totalKnown > 1000) {
     counterevidence.push('treasury-size move > $1000 (not agent-like)');
     return done('OTHER', 2, 'COUNTEREVIDENCE');
   }

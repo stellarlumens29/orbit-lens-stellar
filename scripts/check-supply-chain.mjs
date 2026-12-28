@@ -26,8 +26,18 @@ for (const [name, v] of Object.entries(pkg.devDependencies ?? {}))
 // No install-time code execution from our own manifest, ever.
 check(!Object.keys(pkg.scripts ?? {}).some((k) =>
   /^(pre|post)?install$|^prepare$/.test(k)), "no install/prepare scripts in package.json");
-for (const [name, v] of Object.entries(pkg.overrides ?? {}))
-  check(typeof v === "string" && exact.test(v), `override exact-pinned ${name}@${v}`);
+const checkOverrides = (obj, prefix = "") => {
+  for (const [name, v] of Object.entries(obj ?? {})) {
+    if (typeof v === "string") check(exact.test(v), `override exact-pinned ${prefix}${name}@${v}`);
+    else if (v && typeof v === "object") checkOverrides(v, prefix + name + ">");
+    else check(false, `override exact-pinned ${prefix}${name}`);
+  }
+};
+checkOverrides(pkg.overrides);
+for (const field of ["optionalDependencies", "peerDependencies"]) {
+  for (const [name, v] of Object.entries(pkg[field] ?? {}))
+    check(exact.test(v), `${field} exact-pinned ${name}@${v}`);
+}
 check(pkg.private === true, "package private (no accidental npm publish)");
 check(Boolean(pkg.engines?.node), "engines.node declared");
 
@@ -36,9 +46,10 @@ check(lock.lockfileVersion === 3, "lockfileVersion 3");
 const entries = Object.entries(lock.packages ?? {}).filter(([k]) => k);
 check(entries.length > 0, `lockfile packages present (${entries.length})`);
 for (const [name, v] of entries) {
-  check(String(v.resolved ?? "").startsWith("https://registry.npmjs.org/"),
+  check(/^https:\/\/registry\.npmjs\.org\/[A-Za-z0-9@%._\/-]+$/.test(String(v.resolved ?? "")),
     `lock resolved registry.npmjs.org ${name}`);
-  check(/^sha512-/.test(v.integrity ?? ""), `lock integrity sha512 ${name}`);
+  check(/^sha512-[A-Za-z0-9+/]{86}==$/.test(v.integrity ?? ""), `lock integrity sha512 ${name}`);
+  check(exact.test(String(v.version ?? "")), `lock version exact ${name}@${v.version}`);
   check(!/^(git|file|link):/.test(v.version ?? ""), `lock no git/file dep ${name}`);
 }
 
@@ -64,7 +75,9 @@ for (const [name, v] of Object.entries(pkg.overrides ?? {})) {
 // Cargo: exact soroban-sdk pin in both manifests, every locked crate
 // from crates.io with a sha256 checksum, locked version == pin.
 for (const dir of ["contracts/orbit-guard-policy", "contracts/orbit-guard-policy-opt"]) {
-  const toml = read(`${dir}/Cargo.toml`);
+  const tomlRaw = read(`${dir}/Cargo.toml`);
+  const toml = tomlRaw.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  check(!/^\s*build\s*=/m.test(toml), `${dir} no custom build script`);
   const pin = toml.match(/soroban-sdk = "=(\d+\.\d+\.\d+)"/)?.[1];
   check(Boolean(pin), `${dir} soroban-sdk exact-pinned (=x.y.z)`);
   const devPin = toml.match(/soroban-sdk = \{ version = "=(\d+\.\d+\.\d+)"/)?.[1];
@@ -85,34 +98,49 @@ try {
   const expected = buildSbom();
   check(JSON.stringify(committed.components) === JSON.stringify(expected.components),
     `sbom.cdx.json matches lockfiles (${expected.components.length} components)`);
-  check(committed.bomFormat === "CycloneDX", "sbom is CycloneDX");
+  check(committed.bomFormat === "CycloneDX" && committed.specVersion === expected.specVersion
+    && committed.serialNumber === expected.serialNumber
+    && JSON.stringify(committed.metadata) === JSON.stringify(expected.metadata),
+  "sbom metadata/serial/spec match generator");
 } catch (e) {
   check(false, "sbom.cdx.json readable: " + e.message);
 }
 
-// Prepared CI: token here has no workflow scope, so the workflow lives in
-// docs/workflows/ until the owner activates it via the GitHub web UI.
-// The contract below is what activation must preserve verbatim.
-const ci = read("docs/workflows/ci.yml");
-check(/actions\/checkout@[0-9a-f]{40}\b/.test(ci), "ci checkout SHA-pinned");
-check(!/uses:\s*\S+@(v\d|main|master)\b/.test(ci), "ci no tag/branch action refs");
-// Every action ref, not just checkout, must be a full 40-hex SHA:
-// a branch-named ref (release, stable) is as mutable as main.
-const usesRefs = [...ci.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
-check(usesRefs.length > 0 && usesRefs.every((r) => /@[0-9a-f]{40}$/.test(r)),
-  `ci all ${usesRefs.length} action refs SHA-pinned`);
-check(ci.includes("persist-credentials: false"), "ci persist-credentials false");
-check(/permissions:\s*\n\s+contents: read/.test(ci), "ci permissions contents:read only");
-check(!ci.includes("write-all"), "ci no write-all");
-check(!ci.includes("pull_request_target"), "ci no pull_request_target");
-check(!ci.includes("secrets."), "ci no secrets");
-check(!/\|\s*(sh|bash)\b/.test(ci), "ci no pipe-to-shell");
-check(/timeout-minutes:\s*\d+/.test(ci), "ci job timeout set");
-check(ci.includes("npm ci"), "ci installs from lockfile (npm ci)");
-check(ci.includes("npm audit --audit-level=high"), "ci npm audit high gate");
-check(ci.includes("node scripts/check-supply-chain.mjs"), "ci runs this checker");
-check(ci.includes("npm test"), "ci runs test suite");
-check(ci.includes("Node >=20 required"), "ci asserts Node >=20 (engines)");
+// CI contract: validate BOTH the prepared docs copy and the actual
+// workflow GitHub runs. Checking only the docs copy let the live
+// workflow drift weaker while the checker stayed green.
+function checkWorkflow(label, ci, { nodeAssert }) {
+  const noComments = ci.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+  check(/actions\/checkout@[0-9a-f]{40}\b/.test(noComments), `${label} checkout SHA-pinned`);
+  check(!/uses:\s*\S+@(v\d|main|master)\b/.test(noComments), `${label} no tag/branch action refs`);
+  const usesRefs = [...noComments.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+  check(usesRefs.length > 0 && usesRefs.every((r) => /@[0-9a-f]{40}$/.test(r)),
+    `${label} all ${usesRefs.length} action refs SHA-pinned`);
+  check(noComments.includes("persist-credentials: false"), `${label} persist-credentials false`);
+  check(/permissions:\s*\n\s+contents:\s*read\s*(\n|$)/.test(noComments),
+    `${label} permissions contents:read`);
+  check(!/:\s*write\b/.test(noComments.split("jobs:")[0]), `${label} no write permissions`);
+  check(!noComments.includes("write-all"), `${label} no write-all`);
+  check(!noComments.includes("pull_request_target"), `${label} no pull_request_target`);
+  check(!/secrets\s*\./.test(noComments), `${label} no secrets`);
+  check(!/\|\s*(sh|bash|zsh)\b/.test(noComments)
+    && !/curl[^\n]*\|/.test(noComments) && !/wget[^\n]*\|/.test(noComments),
+  `${label} no pipe-to-shell`);
+  check(/timeout-minutes:\s*\d+/.test(noComments), `${label} job timeout set`);
+  check(/npm ci(\s|$)/.test(noComments), `${label} installs from lockfile (npm ci)`);
+  check(noComments.includes("npm audit --audit-level=high"), `${label} npm audit high gate`);
+  check(noComments.includes("node scripts/check-supply-chain.mjs"), `${label} runs this checker`);
+  check(noComments.includes("npm test"), `${label} runs test suite`);
+  if (nodeAssert) check(noComments.includes(nodeAssert), `${label} asserts Node version`);
+}
+checkWorkflow("docs-ci", read("docs/workflows/ci.yml"), { nodeAssert: "Node >=20 required" });
+if (existsSync(join(root, ".github/workflows/ci.yml"))) {
+  checkWorkflow("actual-ci", read(".github/workflows/ci.yml"), { nodeAssert: "node-version: 22" });
+  check(read(".github/workflows/ci.yml").includes("npm ci --ignore-scripts"),
+    "actual-ci npm ci --ignore-scripts");
+} else {
+  check(false, "actual-ci workflow present");
+}
 
 const dependabot = read(".github/dependabot.yml");
 check(dependabot.includes("package-ecosystem: npm"), "dependabot npm ecosystem");
@@ -126,17 +154,20 @@ check(existsSync(join(root, ".github/CODEOWNERS")), "CODEOWNERS present");
 check(read(".github/CODEOWNERS").includes("@stellarlumens29"), "CODEOWNERS owner set");
 
 const gitignore = read(".gitignore");
-for (const pat of [".keys/", ".env", "node_modules/", ".orbit-state.json", "*.pem"])
+for (const pat of [".keys/", ".env", ".envrc", "node_modules/", ".orbit-state.json", "*.pem", "*.keystore"])
   check(gitignore.includes(pat), `gitignore covers ${pat}`);
 
 let tracked = [];
+let gitOk = true;
 try {
   tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })
     .split("\n").filter(Boolean);
-} catch { /* not a git checkout (tarball) — tracked-file checks skipped */ }
+} catch { gitOk = false; }
+check(gitOk, "git ls-files available for tracked-file checks");
 for (const f of tracked)
   check(!/(^|\/)(\.keys\/|\.env|\.orbit-state\.json|\.orbit-index\.json|\.mainnet-progress\.json)/.test(f)
-    && !/\.(pem|key)$/.test(f), `tracked file not secret/state: ${f}`);
+    && !/\.(pem|key|keystore|p12|pfx)$/.test(f)
+    && !/(^|\/)\.envrc$/.test(f), `tracked file not secret/state: ${f}`);
 
 // Content scan, not just filenames: a Stellar secret key, PEM private
 // key or cloud-key-shaped string inside any tracked text file fails.
@@ -144,15 +175,22 @@ for (const f of tracked)
 // that proof JSON / public keys never match.)
 const SECRET_PATTERNS = [
   /\bS[A-Z2-7]{55}\b/,
+  /\bs[a-z2-7]{55}\b/,
   /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{36,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bsk-[A-Za-z0-9_-]{20,}\b/,
 ];
 const secretHits = [];
 for (const f of tracked) {
   if (/\.(wasm|png|jpg|jpeg|gif|ico)$/i.test(f)) continue;
   let text;
-  try { text = read(f); } catch { continue; }
+  try { text = read(f); } catch {
+    check(false, `tracked file readable for secret scan: ${f}`);
+    continue;
+  }
   if (SECRET_PATTERNS.some((re) => re.test(text))) secretHits.push(f);
 }
 check(secretHits.length === 0,

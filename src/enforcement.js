@@ -6,8 +6,10 @@
 // human-APPROVED decisions, with the receipt hash anchored in the memo.
 export const ENFORCEMENT = { masterWeight: 1, guardWeight: 1, lowThreshold: 1, medThreshold: 2, highThreshold: 2 };
 
-export function canSettle({ agentSigned, guardSigned }) {
-  const weight = (agentSigned ? ENFORCEMENT.masterWeight : 0) + (guardSigned ? ENFORCEMENT.guardWeight : 0);
+export function canSettle(opts = {}) {
+  const { agentSigned, guardSigned } = opts && typeof opts === 'object' ? opts : {};
+  const weight = (agentSigned === true ? ENFORCEMENT.masterWeight : 0)
+    + (guardSigned === true ? ENFORCEMENT.guardWeight : 0);
   return weight >= ENFORCEMENT.medThreshold;
 }
 
