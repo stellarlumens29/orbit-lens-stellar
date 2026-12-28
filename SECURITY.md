@@ -12,6 +12,14 @@ has to reverse-engineer which claims are enforced and which are not.
   directly during the hackathon, so this is a guardrail, not a
   review gate). Dependabot alerts + security updates are on, secret
   scanning with push protection is on, unused wiki/projects are off.
+  Honest open item: enabling Dependabot surfaced 4 alerts (2 medium
+  `stellar-xdr`, 2 low `soroban-env-host`, both contracts) in the
+  contract build/test dependency tree. `soroban-sdk =25.3.2` pins
+  `stellar-xdr =25.0.0` exactly, so no patch update resolves them;
+  the fix is the major SDK bump in Dependabot PRs #1/#2
+  (soroban-sdk 30.1.0), deliberately not merged until `cargo test`
+  and a wasm rebuild are proven on it. The live v2 contract is
+  already deployed on mainnet and is unchanged by repo dependencies.
 
 - **Public paid endpoint** (Cloudflare Worker, mainnet): x402 exact
   USDC terms on unpaid `GET` (402), forged payloads rejected, replay
