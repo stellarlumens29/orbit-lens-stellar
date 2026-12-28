@@ -1,0 +1,52 @@
+// Judge-path wording regression: every judge-facing surface must point
+// at the CURRENT mainnet v2 contract + latest settle, keep honest
+// scope (external payer zero, authorize_bound not live), and the
+// read-only verify scripts must check the same constants as the
+// machine-readable proof. Stale v1-as-current wording fails here
+// instead of in front of a judge.
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+const proof = JSON.parse(read('public/soroban-proof-mainnet-v2.json'));
+const V2 = proof.contract_id;
+const ALLOW = proof.steps.allow.hash;
+const APPROVED = proof.steps.approved.hash;
+const SETTLE = '25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700';
+assert.equal(proof.all_checks_pass, true);
+assert.notEqual(proof.admin, proof.facilitator_v2, 'cold admin must differ from hot facilitator');
+assert.match(proof.payment_bound_status, /NOT live/, 'payment-bound honest scope stays in proof');
+
+const surfaces = [
+  'README.md', 'JUDGE-DOSSIER.md', 'docs/INTEGRATION.md',
+  'docs/TOP3-DEMO-V2-PACK.md', 'public/index.html', 'public/app.js',
+];
+for (const f of surfaces) {
+  const t = read(f);
+  assert.ok(t.includes(V2), `${f} must name current v2 contract`);
+  assert.ok(!/one settled payment/i.test(t), `${f} stale singular settle wording`);
+  assert.ok(!/CI pending|pending activation/i.test(t), `${f} stale CI wording`);
+}
+for (const f of ['README.md', 'JUDGE-DOSSIER.md', 'docs/TOP3-DEMO-V2-PACK.md', 'public/index.html']) {
+  assert.ok(read(f).includes(SETTLE.slice(0, 8)), `${f} must name latest settle`);
+}
+// Honest caps never silently dropped from judge surfaces.
+assert.match(read('README.md'), /External users\/customers claimed: none yet/);
+assert.match(read('JUDGE-DOSSIER.md'), /No external users or customers are claimed/);
+assert.match(read('public/index.html'), /No external users are claimed yet/);
+assert.match(read('README.md'), /authorize_bound.*not in the live wasm|not payment-bound/s);
+
+// Verify scripts check exactly the proof constants (no drift).
+const verify = read('scripts/verify-mainnet.mjs');
+for (const c of [V2, ALLOW, APPROVED, SETTLE, proof.facilitator_v2]) {
+  assert.ok(verify.includes(c), `verify-mainnet must check ${c.slice(0, 12)}…`);
+}
+const smoke = read('scripts/judge-smoke.mjs');
+assert.ok(smoke.includes(V2), 'judge-smoke must check v2 guardContract');
+assert.ok(smoke.includes(proof.facilitator_v2), 'judge-smoke must check rotated facilitator');
+// Site proof panel loads v2 proof, not v1.
+assert.ok(read('public/app.js').includes("fetch('soroban-proof-mainnet-v2.json')"));
+console.log('judge-path ok: v2 contract + latest settle on every judge surface, honest caps intact');

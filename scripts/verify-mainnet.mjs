@@ -9,9 +9,10 @@
 //   2. Public paid endpoint answers 402 with exact pubnet USDC terms
 //      unpaid; discovery + OpenAPI live (27 Dec 2026 redeploy)
 // Exits non-zero if any check fails. Nothing is signed or submitted.
-const CONTRACT = 'CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I';
-const ALLOW_TX = '55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2e2ee0609d8c7f';
-const SETTLE_TX = 'c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8';
+const CONTRACT = 'CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ';
+const ALLOW_TX = '5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64';
+const APPROVED_TX = '56dbac126e4d774425b4ac619dc2088d24ff6b8f95504b31a2e08ff731e4525e';
+const SETTLE_TX = '25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700';
 const PAID_URL = 'https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot';
 
 let failed = 0;
@@ -32,9 +33,9 @@ const get = async (url) => {
   }
 };
 
-console.log(`Orbit Guard contract (mainnet): https://stellar.expert/explorer/public/contract/${CONTRACT}`);
+console.log(`Orbit Guard contract v2 admin-distinct (mainnet): https://stellar.expert/explorer/public/contract/${CONTRACT}`);
 
-for (const [name, hash] of [['ALLOW authorize tx', ALLOW_TX], ['paid-endpoint settle tx', SETTLE_TX]]) {
+for (const [name, hash] of [['v2 ALLOW authorize tx', ALLOW_TX], ['v2 APPROVED authorize tx', APPROVED_TX], ['paid-endpoint settle tx (rotated facilitator)', SETTLE_TX]]) {
   const tx = await get(`https://horizon.stellar.org/transactions/${hash}`);
   check(name, tx.status === 200 && tx.json?.successful === true && tx.json?.hash === hash,
     `ledger ${tx.json?.ledger ?? '?'} https://stellar.expert/explorer/public/tx/${hash}`);
@@ -58,7 +59,8 @@ check('discovery manifest live', disc.status === 200
   && disc.json?.resources?.[0]?.amount === '100000'
   && disc.json?.resources?.[0]?.payTo === 'GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL'
   && disc.json?.resources?.[0]?.asset === 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75'
-  && disc.json?.guardContract === CONTRACT,
+  && disc.json?.guardContract === CONTRACT
+  && disc.json?.resources?.[0]?.facilitator === 'GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I',
   `status=${disc.status}`);
 const openapi = await get(WORKER + '/openapi.json');
 check('openapi live', openapi.status === 200 && openapi.json?.openapi === '3.1.0',

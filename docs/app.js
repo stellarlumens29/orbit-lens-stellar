@@ -158,7 +158,7 @@ async function loadProof() {
     ? `<a href="https://stellar.expert/explorer/public/tx/${esc(hash)}" target="_blank" rel="noopener">${esc(label || ('tx ' + shortTx(hash)))} ↗</a>` : '';
   try {
     const [guard, usdc, endpoint] = await Promise.all([
-      fetch('soroban-proof-mainnet.json').then((r) => r.json()),
+      fetch('soroban-proof-mainnet-v2.json').then((r) => r.json()),
       fetch('usdc-mainnet-proof.json').then((r) => r.json()),
       fetch('paid-endpoint-proof.json').then((r) => r.json()),
     ]);
@@ -175,17 +175,18 @@ async function loadProof() {
         <button class="copyBtn" data-action="copy" data-copy="${esc(guard.contract_id)}" data-label="Contract id">Copy contract</button>
         <a class="btn small green" href="${safeHref(guard.explorer)}" target="_blank" rel="noopener">Verify contract on explorer ↗</a>
       </div>
-      <p class="hint" style="margin:12px 0 0">Guard on mainnet: allow settled ${txLink(guard.steps?.allow?.hash)} · needs-approval recorded nothing until a human approved, then the same nonce settled ${txLink(guard.steps?.approved?.hash)} · over-cap and stranger payee rejected on-chain.</p>
+      <p class="hint" style="margin:12px 0 0">Guard v2 on mainnet (cold admin ≠ hot facilitator): allow settled ${txLink(guard.steps?.allow?.hash)} · needs-approval recorded nothing until a human approved, then the same nonce settled ${txLink(guard.steps?.approved?.hash)} · over-cap and stranger payee rejected on-chain.</p>
       <p class="hint" style="margin:10px 0 0">Real Circle USDC moved agent → merchant through Orbit's own facilitator: ${txLink(usdc.steps?.settle_first?.hash, 'settle 0.05 USDC')} · ${txLink(usdc.txHash, 'settle 0.05 USDC')} · forged signature and replayed payment both rejected.</p>
       <p class="hint" style="margin:10px 0 0">Anyone can call the <a href="${safeHref(endpoint.endpoint)}" target="_blank" rel="noopener">public paid endpoint</a>: without payment it answers 402 with pubnet terms, after paying ${esc(endpoint.priceUsdc)} USDC it settles on mainnet and returns the data ${txLink(endpoint.paid200?.txHash)} · replay rejected 409.</p>`;
   } catch {
-    $('proof').innerHTML = '<div class="empty">Mainnet proof: Orbit Guard contract <a href="https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I" target="_blank" rel="noopener">CCK5PKUX…FWTC4I on the explorer ↗</a> · USDC settlement and the public paid endpoint are linked in the analytics section below.</div>';
+    $('proof').innerHTML = '<div class="empty">Mainnet proof: Orbit Guard contract <a href="https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ" target="_blank" rel="noopener">CBFOJAVP…CRUSQ on the explorer ↗</a> · USDC settlement and the public paid endpoint are linked in the analytics section below.</div>';
   }
 }
 
-// Mainnet receipts already settled on-chain (26 Dec 2026) — the ledger
+// Mainnet receipts already settled on-chain (latest 28 Dec 2026 v2) — the ledger
 // opens with real proof, then your own gate decisions stack on top.
 const MAINNET_RECEIPTS = [
+  { seed: true, at: '2026-12-28T06:19:17Z', api: 'Public paid endpoint · rotated facilitator', amountUsdc: 0.01, decision: 'ALLOW', reasons: ['paid 0.01 USDC on mainnet', 'cold admin distinct from hot facilitator', 'replay rejected 409'], receipt: 'endpoint-v2-402-200', txHash: '25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700', explorer: 'https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700', settlement: 'settled on Stellar mainnet' },
   { seed: true, at: '2026-12-26T16:18:25Z', api: 'Public paid endpoint · 402 → 200', amountUsdc: 0.01, decision: 'ALLOW', reasons: ['paid 0.01 USDC on mainnet', 'replay rejected 409'], receipt: 'endpoint-402-200', txHash: 'c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8', explorer: 'https://stellar.expert/explorer/public/tx/c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8', settlement: 'settled on Stellar mainnet' },
   { seed: true, at: '2026-12-26T16:07:46Z', api: 'Facilitator settle · agent → merchant', amountUsdc: 0.05, decision: 'ALLOW', reasons: ['Circle USDC on mainnet', 'forged + replay rejected'], receipt: 'facilitator-settle-2', txHash: '4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28', explorer: 'https://stellar.expert/explorer/public/tx/4f17c372aa43b9c130dcbfd9992bb26fefc35d5313bb02bcfbfddd5ce55b6c28', settlement: 'settled on Stellar mainnet' },
   { seed: true, at: '2026-12-26T16:05:00Z', api: 'Facilitator settle · agent → merchant', amountUsdc: 0.05, decision: 'ALLOW', reasons: ['Circle USDC on mainnet'], receipt: 'facilitator-settle-1', txHash: 'af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690', explorer: 'https://stellar.expert/explorer/public/tx/af762e7d9ce55eb9efbd6d8ecb25ef8aa11a9a323166b40d0b0a9f54eb709690', settlement: 'settled on Stellar mainnet' },

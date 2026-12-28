@@ -8,12 +8,12 @@ Repo: https://github.com/stellarlumens29/orbit-lens-stellar
 
 ## Verify in 60 seconds (read-only, no keys, nothing spent)
 ```bash
-node scripts/verify-mainnet.mjs   # ALLOW + settle txs on Horizon mainnet, 402 terms live
+node scripts/verify-mainnet.mjs   # v2 ALLOW/APPROVED + settle txs on Horizon mainnet, 402 terms live
 curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot  # 402 pubnet USDC terms
 ```
 Then open the live demo and run the 30-second judge tour, or eyeball the
 mainnet contract:
-https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
+https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ (v2, 28 Dec 2026: distinct cold admin, fresh hot facilitator, worker secret rotated; v1 CCK5PKUX…FWTC4I is history)
 Honest scope up front: mainnet `authorize` records the policy decision
 (spend + nonce) after caps/allowlist/pause checks; it does not itself
 move USDC and is not bound to a transfer — payment enforcement (denied
@@ -22,8 +22,8 @@ co-signer, and mainnet USDC settlement is proven via the facilitator.
 
 ## Traction, honestly
 No external users or customers are claimed. The public paid endpoint is
-live and callable by anyone (402 unpaid); its one settled payment was
-our own agent — self-traffic proving the rail, not adoption. The
+live and callable by anyone (402 unpaid); its settled payments were
+our own agent (latest 28 Dec 2026 via rotated facilitator, tx 25c521fc…) — self-traffic proving the rail, not adoption. The
 indexer measured the market instead of inflating it: 233,154 mainnet
 operations seen cumulative, tier counts over 12,478 retained rows —
 211 envelopes graded (0 verified, 1 strong $20.00 92/100, 210
@@ -49,12 +49,13 @@ npm run demo:intent            # OFFLINE: intent attestation + counterfactual + 
 - facilitator-proof.json — self-hosted x402 facilitator verify+settle, forged rejected
 - x402-proof.json — paid Stellar official x402 demo endpoint, exact scheme USDC
 - indexer-proof.json — persistent mainnet Horizon indexer snapshot 26 Dec 2026 02:35 UTC (233,154 ops seen cumulative; 12,478 retained; 211 envelopes graded = 0 verified / 1 strong / 210 counter-evidence demotions, +46 triage counter-evidence, 2,267 possible, 1 catalog payee; denominators in file)
-- paid-endpoint-proof.json — public mainnet paid endpoint (Cloudflare Worker, Durable Object atomic replay/cap/rate guard live 27 Dec 2026, fails closed 503 without the DO binding): 402 unpaid, 0.01 USDC settle tx c1b92314, forged rejected, replay 409
+- soroban-proof-mainnet-v2.json — Orbit Guard v2 MAINNET CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ, distinct cold admin + fresh hot facilitator, ALLOW 5109263c, APPROVED 56dbac12, deny cap/stranger, decision_count 2; payment_bound NOT live in this wasm (authorize_bound upload simulates 16.87 XLM, waits on top-up)
+- paid-endpoint-proof.json — public mainnet paid endpoint (Cloudflare Worker, Durable Object atomic replay/cap/rate guard live 27 Dec 2026, fails closed 503 without the DO binding): 402 unpaid, latest 0.01 USDC settle tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700 via rotated facilitator (28 Dec 2026), forged rejected, replay 409; first settle c1b92314 is history
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
 - /api/analytics — concentration (HHI/top shares), payer-payee graph, amount distribution, evidence funnel, temporal + anomaly signals, all derived from indexed rows
 - usdc-mainnet-proof.json — x402 exact-scheme USDC settlement on Stellar MAINNET: agent DEX-bought 0.10 Circle USDC (0.8628128 XLM, tx 0be48c2d), paid merchant 0.05 USDC twice via Orbit's own facilitator (settle txs af762e7d + 4f17c372, fee 0.0012104 XLM each), forged PAYMENT-SIGNATURE rejected, replay rejected, merchant holds 0.10 mainnet USDC, total outlay 2.4651736 XLM
-- soroban-proof-mainnet.json — Orbit Guard optimized variant DEPLOYED + INVOKED Stellar MAINNET CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I (https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I), allow tx 55be1c69, needs-approval #11 records nothing, authorize_approved tx 24c796bd, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), upload fee charged 11.1018135 XLM
+- soroban-proof-mainnet.json — Orbit Guard v1 (history) optimized variant DEPLOYED + INVOKED Stellar MAINNET CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I (https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I), allow tx 55be1c69, needs-approval #11 records nothing, authorize_approved tx 24c796bd, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), upload fee charged 11.1018135 XLM
 - contracts/orbit-guard-policy — custom Soroban policy contract DEPLOYED testnet CDIIQLJSNKMGSH4ZH2F33NRL3QAJF7MYFHUEZZXHHAYPFDB6ESZAWXZK, fixed revision, allow tx ba6c4354, needs-approval #11 records nothing, authorize_approved tx d66b280e, deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5), proof public/soroban-proof.json
 
 ## Why this is deep, not a demo shell
@@ -87,12 +88,11 @@ users claimed remain: none yet.
 ## Honest limitations
 Classifier grades protocol shape, not agent intent. No external users
 or customers yet (see Traction); every settled payment so far is our
-own agent proving the rails. The Orbit Guard policy
-contract and x402/USDC settlement are both deployed/proven on Stellar
-mainnet (soroban-proof-mainnet.json + usdc-mainnet-proof.json, optimized
-no-events contract variant), and the paid endpoint is public on mainnet at
+own agent proving the rails. The Orbit Guard v2 policy
+contract (distinct cold admin ≠ hot facilitator) and x402/USDC settlement are both deployed/proven on Stellar
+mainnet (soroban-proof-mainnet-v2.json + usdc-mainnet-proof.json), and the paid endpoint is public on mainnet at
 https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot (402 pubnet terms, 0.01 USDC payment verified+settled by Orbit's
-facilitator, settle tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8, forged rejected, replay rejected 409,
+facilitator, latest settle tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700 (28 Dec 2026, rotated facilitator), forged rejected, replay rejected 409,
 proof paid-endpoint-proof.json). Competitors with mainnet wallets (Veil) and deeper dossiers
 (Stellar Policy Pay) remain ahead on those axes; Orbit Lens leads on the
 combined observe+guard+facilitate+receipt loop with measured evidence.

@@ -81,7 +81,7 @@ USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
 npm run x402-selftest. The classifier is issuer-verified and envelope-graded (a spoofed "USDC"
 code from an unknown issuer is counter-evidence). Honest scope: indexer retention is two-tier (scored rows kept long-term,
 unscored operations in a rolling window, backfill on demand). Both the Orbit
-Guard policy contract (CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I,
+Guard policy contract v2 (CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ, 28 Dec 2026 distinct cold admin + fresh hot facilitator; v1 CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I history,
 proof public/soroban-proof-mainnet.json) and x402/USDC settlement are proven
 on Stellar mainnet: the agent DEX-bought 0.10 Circle USDC and paid the
 merchant 0.05 USDC twice through Orbit's own facilitator (settle txs
@@ -89,7 +89,7 @@ af762e7d + 4f17c372), forged and replayed payloads rejected, proof
 public/usdc-mainnet-proof.json. The paid endpoint is public on mainnet:
 https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot returns 402 with pubnet USDC terms (0.01 USDC), verifies and settles
 payment via Orbit's own facilitator, then serves 200 — proven end to end
-(settle tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8, forged rejected, replay rejected 409, proof
+(latest settle tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700 via rotated facilitator, forged rejected, replay rejected 409, proof
 public/paid-endpoint-proof.json).
 
 ## Links
@@ -102,8 +102,8 @@ public/paid-endpoint-proof.json).
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)
 
 ## On-chain proof (Stellar mainnet contract + mainnet USDC settlement)
-- Orbit Guard mainnet contract: CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
-  https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I
+- Orbit Guard mainnet contract v2: CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
+  https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
   allow tx 55be1c69e12a4c4f9897d913fb69d598482238197781bb7d1d2ee0609d8c7f,
   needs-approval Error(Contract,#11) records nothing, authorize_approved tx
   24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f,
@@ -118,7 +118,7 @@ public/paid-endpoint-proof.json).
   holds 0.11 mainnet USDC after the public-endpoint payment, proof
   public/usdc-mainnet-proof.json
 - Public paid endpoint (mainnet): https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot
-  402 without payment, 0.01 USDC exact-scheme payment settled tx c1b923143c76b0f9a09bb13c5aded43781b442130513cb070dbe633f412e7bc8,
+  402 without payment, latest 0.01 USDC exact-scheme payment settled tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700,
   forged rejected, replay rejected 409, proof public/paid-endpoint-proof.json
 - Tx: de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf
   https://horizon-testnet.stellar.org/transactions/de19125c7ce2ef596c5fe833790ed6a2a4515f4d0bf53a247bba1c1e276733bf

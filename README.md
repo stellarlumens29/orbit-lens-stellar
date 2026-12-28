@@ -128,8 +128,8 @@ never has to guess which numbers are customers:
 
 | Signal | Evidence | What it proves / does not prove |
 | --- | --- | --- |
-| Public paid endpoint, live on mainnet | `GET https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` answers `402` to anyone, no signup | The product is callable by third parties today. The one settled payment through it (0.01 USDC, tx `c1b92314…`) was **our own agent** — self-traffic that proves the rail, not a customer |
-| Mainnet policy contract invoked | `decision_count` 2, `spent_today` 4_000_000 at proof time (26 Dec 2026; day-scoped) on `CCK5PKUX…FWTC4I` | Real policy decisions recorded on mainnet. Both were ours; no third-party agent is gated by it yet |
+| Public paid endpoint, live on mainnet | `GET https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` answers `402` to anyone, no signup | The product is callable by third parties today. Settled payments through it (latest 0.01 USDC 28 Dec 2026 via rotated facilitator, tx `25c521fc…`; first `c1b92314…`) were **our own agent** — self-traffic that proves the rail, not a customer |
+| Mainnet policy contract invoked | v2 `CBFOJAVP…CRUSQ` (28 Dec 2026, distinct cold admin + fresh hot facilitator): ALLOW + APPROVED recorded, `decision_count` 2, `spent_today` 4_000_000 at proof time (day-scoped); v1 `CCK5PKUX…FWTC4I` is history | Real policy decisions recorded on mainnet with separated keys. Both were ours; no third-party agent is gated by it yet |
 | Market evidence from the indexer | 233,154 mainnet operations seen cumulative; over 12,478 retained rows, 211 candidate envelopes graded (0 verified, 1 strong SAC transfer $20.00 92/100, 210 counter-evidence demotions) + 46 triage counter-evidence, 2,267 possible, 1 catalog payee (snapshot 26 Dec 2026 02:35 UTC, `public/indexer-proof.json`) | Agent-payment-shaped traffic on Stellar mainnet is real but rare in this window — which is exactly why an evidence layer, not another inflated tracker, is the wedge. These are observed payments, not Orbit Lens users |
 | Public surface | Live demo, demo video and launch post linked at the top; MIT repo; full test suite (`npm test`) | Anyone can run, fork and verify it in minutes. No waitlist, stars or download counts are claimed |
 
@@ -145,7 +145,8 @@ grading this product ships.
 
 ### Mainnet
 
-- **Orbit Guard policy contract, deployed + invoked on Stellar MAINNET
+- **Orbit Guard v2, deployed + invoked on Stellar MAINNET (28 Dec 2026):** distinct cold admin + fresh hot facilitator (worker secret rotated), ALLOW tx `5109263c…b64`, APPROVED tx `56dbac12…25e`, settle through rotated facilitator tx `25c521fc…700`, proof [`public/soroban-proof-mainnet-v2.json`](public/soroban-proof-mainnet-v2.json). Honest scope: policy-decision ledger, not payment-bound; `authorize_bound` source is tested, its wasm upload (16.87 XLM simulated) waits on a top-up.
+- **Orbit Guard v1 (history), deployed + invoked on Stellar MAINNET
   (26 Dec 2026):** optimized no-events variant (7,193-byte wasm) live at
   contract [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I).
   Same checks as testnet, with real funds: ALLOW `authorize(1_000_000)` recorded on-chain (spend + nonce; the contract records policy decisions, it does not itself settle USDC — see Judge path)

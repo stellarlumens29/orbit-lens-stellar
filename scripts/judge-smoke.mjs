@@ -65,7 +65,8 @@ check('discovery terms match paid terms',
   && disc.json?.resources?.[0]?.facilitator === 'GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I'
   && typeof disc.json?.resources?.[0]?.url === 'string'
   && disc.json.resources[0].url.endsWith('/api/paid/orbit-snapshot')
-  && disc.json?.network === EXPECT.network);
+  && disc.json?.network === EXPECT.network
+  && disc.json?.guardContract === 'CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ');
 
 const openapi = await get('/openapi.json');
 check('openapi 200 + 3.1', openapi.status === 200

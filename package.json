@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node test/audit-regressions.mjs && node scripts/check-supply-chain.mjs",
+    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node test/audit-regressions.mjs && node test/judge-path.mjs && node scripts/check-supply-chain.mjs",
     "settle": "node scripts/settle.mjs",
     "usdc": "node scripts/usdc-testnet.mjs",
     "usdc-mainnet": "node scripts/usdc-mainnet-settle.mjs",
