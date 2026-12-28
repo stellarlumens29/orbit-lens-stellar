@@ -6,6 +6,13 @@ has to reverse-engineer which claims are enforced and which are not.
 
 ## What is enforced today
 
+- **Repo guardrails** (GitHub, 28 Dec 2026): `main` is a protected
+  branch — force pushes and branch deletion are blocked and the CI
+  `test` check is required before merging (admins can still push
+  directly during the hackathon, so this is a guardrail, not a
+  review gate). Dependabot alerts + security updates are on, secret
+  scanning with push protection is on, unused wiki/projects are off.
+
 - **Public paid endpoint** (Cloudflare Worker, mainnet): x402 exact
   USDC terms on unpaid `GET` (402), forged payloads rejected, replay
   rejected 409. Replay, daily-cap and rate-limit state is atomic in a

@@ -49,4 +49,11 @@ assert.ok(smoke.includes(V2), 'judge-smoke must check v2 guardContract');
 assert.ok(smoke.includes(proof.facilitator_v2), 'judge-smoke must check rotated facilitator');
 // Site proof panel loads v2 proof, not v1.
 assert.ok(read('public/app.js').includes("fetch('soroban-proof-mainnet-v2.json')"));
+// Headline wording must say mainnet, never testnet-as-current (the
+// GitHub About line once lagged the mainnet launch; package.json is
+// the in-repo mirror of that headline and is gated here).
+const pkg = JSON.parse(read('package.json'));
+assert.match(pkg.description, /mainnet/, 'package description must name mainnet');
+assert.ok(!/testnet settlement proof/i.test(pkg.description), 'package description stale testnet headline');
+assert.ok(!/real testnet settlement proof/i.test(read('README.md').slice(0, 2000)), 'README headline stale testnet wording');
 console.log('judge-path ok: v2 contract + latest settle on every judge surface, honest caps intact');
