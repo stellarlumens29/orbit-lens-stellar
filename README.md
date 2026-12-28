@@ -99,18 +99,20 @@ headers present, paid resource still 402 pubnet USDC); check with
   `npm run demo:intent`. API map: [`docs/API.md`](docs/API.md),
   threat model: [`SECURITY.md`](SECURITY.md), runnable integration:
   [`examples/agent-integration.mjs`](examples/agent-integration.mjs).
-- **Supply chain (offline-enforced, CI pending owner activation):**
+- **Supply chain (offline-enforced + GitHub CI active):**
   exact-pinned npm deps + lockfile integrity/registry checks, no
   install scripts, exact-pinned `soroban-sdk` with crates.io +
   checksum verification for both contracts, Dependabot (npm +
   actions + cargo, weekly + cooldown), deterministic CycloneDX SBOM
   (`sbom.cdx.json`, 468 components, drift-checked), tracked-file
   secret-content scan — all inside `npm test`
-  (`scripts/check-supply-chain.mjs`). Honest gaps: GitHub CI is not
-  active yet (prepared SHA-pinned workflow in `docs/workflows/`,
-  token has no `workflow` scope), `npm audit` is unverified in this
-  environment (registry 403), and the SBOM is an unsigned inventory,
-  not provenance. Detail: [`docs/SUPPLY_CHAIN.md`](docs/SUPPLY_CHAIN.md).
+  (`scripts/check-supply-chain.mjs`). GitHub CI is active and green
+  (`.github/workflows/ci.yml`, activated 28 Dec 2026 via the web UI;
+  runs: https://github.com/stellarlumens29/orbit-lens-stellar/actions).
+  Honest gaps: `npm audit` is unverified in this local environment
+  (registry 403; the CI audit gate runs on GitHub runners), and the
+  SBOM is an unsigned inventory, not provenance. Detail:
+  [`docs/SUPPLY_CHAIN.md`](docs/SUPPLY_CHAIN.md).
 
 ## Traction, honestly (no fake users)
 
@@ -415,7 +417,14 @@ machine. Optional env: `HOST`/`PORT` (default `127.0.0.1:4177`),
   unknown agentId is 404 (never another agent's caps), SDK reserve path so
   velocity caps bind, indexer rows whitelist-reconstructed on load, and
   the Soroban approval path above.
-- **Not yet:** facilitator allowlist learned from observed settlements.
+- **Learned allowlist (proposal-only):** `src/learned-allowlist.js`
+  derives facilitator-allowlist *proposals* from observed settlements
+  (>=5 successes, >=3 distinct external payers, >=0.9 success rate,
+  fresh within 30d; self-traffic and declared own-payer rows never
+  count, wash patterns never qualify). `autoApply` is always false —
+  an operator must approve each proposal, because settlement history
+  can be wash-manufactured. Regression-tested in
+  `test/audit-regressions.mjs`.
   The Orbit Guard policy contract and x402/USDC settlement are both proven
   on mainnet (proofs above), and the paid endpoint is public on mainnet:
   https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot (402 -> pay 0.01 USDC -> 200, replay/forged rejected).

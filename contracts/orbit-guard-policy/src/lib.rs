@@ -11,7 +11,7 @@
 //! cannot settle a denied or unapproved payment.
 //! Amounts are i128 base units (USDC stroops, 7 decimals). Cap 0 = deny-all.
 #![no_std]
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, Vec};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, BytesN, Env, Vec};
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -30,6 +30,8 @@ pub enum Error {
     NeedsApproval = 11,
     SelfPayment = 12,
     SameAdmin = 13,
+    Expired = 14,
+    InvalidBinding = 15,
 }
 
 // Storage TTL: instance + persistent entries archive if never extended,
@@ -49,6 +51,23 @@ pub struct Policy {
     pub killed: bool,
 }
 
+
+/// Payment-bound authorization record: the exact transfer terms an
+/// `authorize_bound` decision approved. A facilitator must settle
+/// only a transfer matching payee+amount+asset before expiry_ledger
+/// with this intent hash; anything else was never authorized.
+/// NOTE: live mainnet contract predates this entrypoint; binding is
+/// enforced only after an owner-ACC redeploy (no deploy in repo).
+#[contracttype]
+#[derive(Clone)]
+pub struct BoundAuthorization {
+    pub payee: Address,
+    pub amount: i128,
+    pub asset: Address,
+    pub expiry_ledger: u32,
+    pub intent_hash: BytesN<32>,
+}
+
 #[contracttype]
 pub enum DataKey {
     Admin,
@@ -56,6 +75,7 @@ pub enum DataKey {
     Policy(Address),
     SpentDay(Address, u64),
     Nonce(Address, u64),
+    Bound(Address, u64),
     DecisionCount,
 }
 
@@ -204,6 +224,44 @@ impl OrbitGuardPolicy {
         Ok(needs_approval)
     }
 
+
+    /// Authorize bound to exact payment terms (asset + expiry +
+    /// intent hash). Validation runs before any state change, so a
+    /// rejected binding burns no nonce and records no spend.
+    pub fn authorize_bound(env: Env, agent: Address, payee: Address, amount: i128,
+        nonce: u64, asset: Address, expiry_ledger: u32, intent_hash: BytesN<32>)
+        -> Result<bool, Error> {
+        agent.require_auth();
+        Self::check_binding(&env, &agent, &asset, expiry_ledger, &intent_hash)?;
+        let needs = Self::authorize_inner(&env, &agent, &payee, amount, nonce, false)?;
+        let key = DataKey::Bound(agent.clone(), nonce);
+        env.storage().persistent().set(&key, &BoundAuthorization {
+            payee, amount, asset, expiry_ledger, intent_hash });
+        env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(needs)
+    }
+
+    fn check_binding(env: &Env, agent: &Address, asset: &Address,
+        expiry_ledger: u32, intent_hash: &BytesN<32>) -> Result<(), Error> {
+        let seq = env.ledger().sequence();
+        if expiry_ledger < seq { return Err(Error::Expired); }
+        // Cap validity window (~58 days) so a stale approval cannot
+        // be settled far in the future under changed conditions.
+        if expiry_ledger > seq.saturating_add(1_000_000) {
+            return Err(Error::InvalidBinding);
+        }
+        if asset == agent { return Err(Error::InvalidBinding); }
+        if intent_hash.to_array() == [0u8; 32] {
+            return Err(Error::InvalidBinding);
+        }
+        Ok(())
+    }
+
+    pub fn get_bound(env: Env, agent: Address, nonce: u64)
+        -> Option<BoundAuthorization> {
+        env.storage().persistent().get(&DataKey::Bound(agent, nonce))
+    }
+
     pub fn get_policy(env: Env, agent: Address) -> Option<Policy> {
         env.storage().persistent().get(&DataKey::Policy(agent))
     }
@@ -289,5 +347,35 @@ mod test {
         client.set_paused(&false);
         client.kill_agent(&agent);
         assert!(client.try_authorize(&agent, &payee, &1, &101).is_err());
+    }
+
+    #[test]
+    fn authorize_bound_records_exact_terms_and_rejects_bad_binding() {
+        let (env, client, _admin, agent, payee) = setup();
+        let asset = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[7u8; 32]);
+        use soroban_sdk::testutils::Ledger as _;
+        env.ledger().set_sequence_number(1000);
+        let seq = env.ledger().sequence();
+        // Expired, zero-hash and agent-as-asset bindings record nothing.
+        assert!(client.try_authorize_bound(&agent, &payee, &1_000_000, &1,
+            &asset, &seq.saturating_sub(1), &hash).is_err());
+        assert!(client.try_authorize_bound(&agent, &payee, &1_000_000, &1,
+            &asset, &(seq + 100), &BytesN::from_array(&env, &[0u8; 32])).is_err());
+        assert!(client.try_authorize_bound(&agent, &payee, &1_000_000, &1,
+            &agent, &(seq + 100), &hash).is_err());
+        assert_eq!(client.spent_today(&agent), 0);
+        assert!(client.get_bound(&agent, &1).is_none());
+        // Valid binding records exact terms; nonce replay then fails.
+        assert_eq!(client.authorize_bound(&agent, &payee, &1_000_000, &1,
+            &asset, &(seq + 100), &hash), false);
+        let bound = client.get_bound(&agent, &1).unwrap();
+        assert_eq!(bound.payee, payee);
+        assert_eq!(bound.amount, 1_000_000);
+        assert_eq!(bound.asset, asset);
+        assert_eq!(bound.expiry_ledger, seq + 100);
+        assert_eq!(bound.intent_hash, hash);
+        assert!(client.try_authorize_bound(&agent, &payee, &1_000_000, &1,
+            &asset, &(seq + 100), &hash).is_err());
     }
 }

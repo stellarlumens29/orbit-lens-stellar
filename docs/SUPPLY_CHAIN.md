@@ -1,12 +1,12 @@
 # Supply chain — Orbit Lens
 
-Honest status as of 27 Dec 2026: the contract below is enforced
-locally by `scripts/check-supply-chain.mjs` (wired into `npm test`),
-but **CI is not yet active on GitHub**. The automation token used to
-push this repo has no `workflow` scope, so `.github/workflows/` files
-cannot be pushed from here. The prepared workflow lives at
-`docs/workflows/ci.yml`; activation is a one-time owner step (below).
-Until then there is no green CI badge to claim, and none is claimed.
+Honest status as of 28 Dec 2026: the contract below is enforced
+locally by `scripts/check-supply-chain.mjs` (wired into `npm test`)
+**and GitHub CI is active and green** (`.github/workflows/ci.yml`,
+activated 28 Dec 2026 via the GitHub web UI because the automation
+token has no `workflow` scope; first green run ci #5 on commit
+`1467442`, 39s). Runs:
+https://github.com/stellarlumens29/orbit-lens-stellar/actions
 
 ## What is enforced today (offline checker, in `npm test`)
 
@@ -44,29 +44,24 @@ Until then there is no green CI badge to claim, and none is claimed.
 
 ## Known gaps (not enforced — read before trusting)
 
-1. **CI not active remotely** until the owner activates the prepared
-   workflow (below). Local `npm test` green is the only test evidence
-   until the first green run exists.
-2. **`npm audit` could not run in the build environment** (registry
+1. **`npm audit` could not run in the local build environment** (registry
    policy returned 403 on the audit endpoint, 27 Dec 2026). That is
    *unverified*, not zero vulnerabilities. The prepared CI runs the
    audit gate on GitHub's runners, where the endpoint is reachable.
-3. **No signed provenance attestation** for the Worker bundle or
+2. **No signed provenance attestation** for the Worker bundle or
    the site build (the SBOM above is an unsigned inventory). The
    deploy script already refuses stale bundles and requires
    canonical-fingerprint/discovery markers; signed provenance is
    future work.
-4. **Cargo audit / contract tests are not in the prepared CI** (no
+3. **Cargo audit / contract tests are not in CI** (no
    `cargo audit` gate; the workflow only reports cargo presence).
    Contract deps are checker- and Dependabot-covered, but a RustSec
    advisory would not fail CI today.
 
-## Activation (owner, one time, ~1 minute)
+## CI activation (done 28 Dec 2026)
 
-1. Open the repo on GitHub → **Add file → Create new file**.
-2. Name it `.github/workflows/ci.yml`.
-3. Paste the exact contents of `docs/workflows/ci.yml` from this
-   repo and commit to `main`.
-4. Confirm the first **ci** run goes green (tests + checker +
-   `npm audit --audit-level=high`). If the audit gate flags a real
-   high advisory, fix the pin — do not lower the gate.
+The workflow was created at `.github/workflows/ci.yml` via the
+GitHub web UI (the automation token has no `workflow` scope, so
+workflow-file changes still need the web UI or a scoped token) and
+its first green run is recorded above. If the audit gate flags a
+real high advisory, fix the pin — do not lower the gate.

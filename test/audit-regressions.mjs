@@ -460,4 +460,36 @@ assert.equal(evaluate({ ...DEFAULT_POLICY, blockedCategories: ['GAMBLING'] }, 0,
   assert.match(read('scripts/key-separation-check.mjs'), /secret-shaped/);
 }
 
+{
+  // Learned allowlist (28 Dec): proposal-only, self-traffic and wash
+  // patterns never qualify, operator approval always required.
+  const { deriveAllowlistProposals } = await import('../src/learned-allowlist.js');
+  const now = Date.parse('2026-12-28T12:00:00Z');
+  const payers = [B, 'GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446', 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'];
+  const seller = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+  const rows = [];
+  for (let i = 0; i < 6; i++) rows.push({ payer: payers[i % 3], payee: seller,
+    success: true, amountStroops: '100000', at: now - i * 86_400_000 });
+  // Self-traffic + own-payer rows must not inflate a second payee.
+  const wash = 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBRY4';
+  for (let i = 0; i < 9; i++) rows.push({ payer: wash, payee: wash, success: true, at: now });
+  for (let i = 0; i < 9; i++) rows.push({ payer: A, payee: wash, success: true, at: now });
+  rows.push({ payer: 'junk', payee: seller, success: true, at: now });
+  rows.push({ payer: payers[0], payee: seller, success: true, at: now + 86_400_000 });
+  const out = deriveAllowlistProposals(rows, { now, ownPayers: [A] });
+  assert.equal(out.proposals.length, 1);
+  assert.equal(out.proposals[0].payee, seller);
+  assert.equal(out.proposals[0].autoApply, false);
+  assert.equal(out.proposals[0].requiresOperatorApproval, true);
+  assert.equal(out.proposals[0].distinctPayers, 3);
+  assert.ok(!out.proposals.some((r) => r.payee === wash), 'wash payee never proposed');
+  assert.ok(!out.rejected.some((r) => r.payee === wash), 'self/own traffic is not evidence at all');
+  const stale = deriveAllowlistProposals(rows.map((r) => ({ ...r, at: now - 90 * 86_400_000 })), { now });
+  assert.equal(stale.proposals.length, 0, 'stale history never proposes');
+  const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+  assert.match(read('contracts/orbit-guard-policy/src/lib.rs'), /authorize_bound/);
+  assert.match(read('contracts/orbit-guard-policy-opt/src/lib.rs'), /authorize_bound/);
+  assert.match(read('contracts/orbit-guard-policy/src/lib.rs'), /get_bound/);
+}
+
 console.log('audit-regressions: all assertions passed');

@@ -47,7 +47,13 @@ has to reverse-engineer which claims are enforced and which are not.
    transfer/asset/expiry. No code path requires `authorize` in the
    same transaction as a payment. Payment enforcement (denied cannot
    settle, `op_bad_auth`) is proven on **testnet** via the multisig
-   co-signer only.
+   co-signer only. **In-control fix, not live:** both contract
+   sources now implement `authorize_bound` + `get_bound` (exact
+   payee+amount+asset+expiry-ledger+intent-hash recorded, expired /
+   zero-hash / agent-as-asset / >~58d window rejected before any
+   state change, Rust tests 5/5 per contract). The live mainnet
+   contract predates it, so binding is enforced only after an
+   owner-ACC redeploy — until then this limitation stands.
 2. **Facilitator key = contract admin key (live).** Everything
    inside our control is now maximal and fail-closed: the guard
    covers facilitator/contractAdmin/deployer/merchant/agent,

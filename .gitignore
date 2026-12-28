@@ -24,3 +24,13 @@ scripts/__pycache__/
 
 .envrc
 *.keystore
+
+# Local scratch from contract optimisation / readiness notes (stale,
+# superseded by README + SECURITY.md; never repo content)
+MAINNET-READINESS.md
+contracts/*/*.orig
+contracts/*/baseline-*.wasm
+contracts/*/lib-micro.rs
+contracts/*/sim-*.cjs
+contracts/*/simulate-*.cjs
+contracts/*/tests-orig.txt

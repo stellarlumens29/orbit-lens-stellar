@@ -5,7 +5,8 @@
     ".": "./src/client.js",
     "./intent": "./src/intent.js",
     "./policy": "./src/policy.js",
-    "./mcp": "./src/mcp-server.mjs"
+    "./mcp": "./src/mcp-server.mjs",
+    "./learned-allowlist": "./src/learned-allowlist.js"
   },
   "files": [
     "src",
