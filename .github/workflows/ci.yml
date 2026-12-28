@@ -30,10 +30,14 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Require Node >=20
+        run: node -e "if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Node >=20 required')"
       - name: Install exact-locked deps
         run: npm ci --ignore-scripts
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
       - name: Supply-chain contract (pins, permissions, bounds, secrets)
-        run: node scripts/check_supply_chain.mjs
+        run: node scripts/check-supply-chain.mjs
       - name: Syntax check every shipped module
         run: |
           for f in server.mjs src/*.mjs scripts/*.mjs; do node --check "$f"; done
@@ -41,9 +45,13 @@ jobs:
         run: npm test
 
   rust:
-    name: soroban contract (cargo test + wasm build)
+    name: soroban contract ${{ matrix.contract }} (cargo test + wasm build)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        contract: [orbit-guard-policy, orbit-guard-policy-opt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,8 +59,8 @@ jobs:
       - name: Install wasm32 target (runner ships stable rustc/cargo)
         run: rustup target add wasm32v1-none
       - name: Contract unit tests
-        working-directory: contracts/policy-firewall
+        working-directory: contracts/${{ matrix.contract }}
         run: cargo test --locked
       - name: Contract wasm build (release, locked)
-        working-directory: contracts/policy-firewall
+        working-directory: contracts/${{ matrix.contract }}
         run: cargo build --locked --release --target wasm32v1-none
