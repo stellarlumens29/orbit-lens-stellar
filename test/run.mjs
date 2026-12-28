@@ -418,7 +418,7 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 function spawnServer(env) {
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: repoRoot,
-    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ORBIT_TOKEN: '', ORBIT_INDEXER: 'off', ORBIT_INDEX_FILE: 'none', ...env },
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ORBIT_TOKEN: '', ORBIT_INDEXER: 'off', ORBIT_INDEX_FILE: 'none', ORBIT_MERCHANT_PUBKEY: USDC_ISSUER, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = ''; let err = '';
