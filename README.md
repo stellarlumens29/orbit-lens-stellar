@@ -18,7 +18,7 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
 ![Orbit Lens — live on Stellar mainnet, judge rail ALLOW → SETTLE → RECEIPT → EXPLORER → 402](public/assets/orbit-thumbnail-v5.png)
 
-**Judge in one breath:** 1 ALLOW (Guard policy gate) → 2 SETTLE (0.01 USDC mainnet) → 3 RECEIPT (decision ledger) → 4 EXPLORER (public tx) → 5 ENDPOINT (402 → pay → 200, replay 409). Paste-ready video/DoraHacks wording + thumbnail: [`docs/YOUTUBE-DORAHACKS-PACK.md`](docs/YOUTUBE-DORAHACKS-PACK.md) (v15 demo rendered, upload only on owner ACC).
+**Judge in one breath:** 1 ALLOW (Guard policy gate) → 2 SETTLE (0.01 USDC mainnet) → 3 RECEIPT (decision ledger) → 4 EXPLORER (public tx) → 5 ENDPOINT (402 → pay → 200, replay 409). Paste-ready video/DoraHacks wording + thumbnail: [`docs/YOUTUBE-DORAHACKS-PACK.md`](docs/YOUTUBE-DORAHACKS-PACK.md) (v15 demo public on YouTube).
 
 ## Judge path (60 seconds, read-only, no keys)
 
