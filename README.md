@@ -22,22 +22,28 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 
 ## Judge path (60 seconds, read-only, no keys)
 
-1. **Mainnet contract (v2, admin-distinct):** Orbit Guard policy contract
-   [`CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ`](https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ)
-   on Stellar mainnet, redeployed 28 Dec 2026 with a distinct cold admin
-   (`GBSXF7SL…Q6ZSP`) and a fresh hot facilitator (`GBLIFPUX…IJV7I`,
-   Worker secret rotated, settle-proven below); ALLOW `authorize` tx
-   [`5109263c…b64`](https://stellar.expert/explorer/public/tx/5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64),
-   proof [`public/soroban-proof-mainnet-v2.json`](public/soroban-proof-mainnet-v2.json).
-   The v1 contract `CCK5PKUX…FWTC4I` remains on-chain as history.
-   Honest scope: `authorize` records the spend and burns the nonce
-   on-chain after checking caps/allowlist/pause; it does not itself move
-   USDC and is not bound to a transfer/asset/expiry — on mainnet it is
-   a policy-decision ledger, not payment enforcement. No current code
-   path requires `authorize` in the same transaction as a payment.
-   The enforcement proof is separate and testnet-only: the multisig
-   co-signer setup below, where an agent-only payment is rejected
-   on-chain (`op_bad_auth`) and only a guard co-signature settles.
+1. **Mainnet contract (v3, payment-bound, admin-distinct):** Orbit Guard
+   [`CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7`](https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7)
+   on Stellar mainnet, deployed 29 Dec 2026 (wasm 10,413 B, sha256
+   `41b0defb…`, upload tx
+   [`7deb35ff…`](https://stellar.expert/explorer/public/tx/7deb35ffddc86f84f28922626c5583034d0c9836c397fe3671d574246cc519ba))
+   with a distinct cold admin (`GBSXF7SL…Q6ZSP`) and hot facilitator
+   (`GBLIFPUX…IJV7I`, settle-proven below). `authorize_bound` ALLOW tx
+   [`7ca8eec1…`](https://stellar.expert/explorer/public/tx/7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228)
+   records the exact payee+amount+asset+expiry-ledger+intent-hash
+   on-chain (`get_bound` reads it back); human-APPROVED tx
+   [`7ae978e4…`](https://stellar.expert/explorer/public/tx/7ae978e47f62bb23110b762982439c4e4bf732ac322e07f3ea02ffaa7545af92);
+   expired/zero-hash/stranger/over-cap/replay/needs-approval rejected
+   (#14/#15/#5/#6/#10/#11, simulation); proof
+   [`public/soroban-proof-mainnet-v3.json`](public/soroban-proof-mainnet-v3.json).
+   v2 `CBFOJAVP…CRUSQ` and v1 `CCK5PKUX…FWTC4I` remain on-chain as
+   history. Honest scope: the bound record fixes the exact terms a
+   facilitator may settle before expiry; the contract does not itself
+   move USDC, and no code path yet requires the bound record in the
+   same transaction as settlement. The enforcement proof is separate
+   and testnet-only: the multisig co-signer setup below, where an
+   agent-only payment is rejected on-chain (`op_bad_auth`) and only a
+   guard co-signature settles.
 2. **Mainnet USDC settle:** the public paid endpoint was paid 0.01 USDC
    end to end through the rotated facilitator (28 Dec 2026), settle tx
    [`25c521fc…700`](https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700)
@@ -89,10 +95,10 @@ headers present, paid resource still 402 pubnet USDC); check with
   `transfer_admin` (both admins authenticate). Every intent decision
   hash-links into a tamper-evident audit chain (secret-shaped fields
   stripped). Undeclared roles are unknown, not proven separate — the
-  live v2 contract (28 Dec 2026) runs a distinct cold admin and a
-  fresh facilitator; `transfer_admin`/`authorize_bound` source is
-  not in the live wasm yet — its upload simulates 16.87 XLM, above
-  held balances, so that step waits on a top-up (see SECURITY.md).
+  live v3 contract (29 Dec 2026) runs a distinct cold admin and hot
+  facilitator, and `transfer_admin`/`authorize_bound`/`get_bound` are
+  live in its mainnet wasm (proof
+  `public/soroban-proof-mainnet-v3.json`).
 - **SDK + stdio MCP server + pricing model** (`src/client.js`, `src/mcp-server.mjs`,
   `src/pricing.js`, `GET /api/mcp`, `GET /api/pricing`): zero-dependency
   client and MCP-shaped decision/read tools (no signing, no custody),
@@ -133,7 +139,7 @@ never has to guess which numbers are customers:
 | Signal | Evidence | What it proves / does not prove |
 | --- | --- | --- |
 | Public paid endpoint, live on mainnet | `GET https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` answers `402` to anyone, no signup | The product is callable by third parties today. Settled payments through it (latest 0.01 USDC 28 Dec 2026 via rotated facilitator, tx `25c521fc…`; first `c1b92314…`) were **our own agent** — self-traffic that proves the rail, not a customer |
-| Mainnet policy contract invoked | v2 `CBFOJAVP…CRUSQ` (28 Dec 2026, distinct cold admin + fresh hot facilitator): ALLOW + APPROVED recorded, `decision_count` 2, `spent_today` 4_000_000 at proof time (day-scoped); v1 `CCK5PKUX…FWTC4I` is history | Real policy decisions recorded on mainnet with separated keys. Both were ours; no third-party agent is gated by it yet |
+| Mainnet policy contract invoked | v3 `CCFXBVBF…P4LZ7` (29 Dec 2026, payment-bound wasm, distinct cold admin + hot facilitator): `authorize_bound` ALLOW + APPROVED recorded, `get_bound` exact terms, `decision_count` 2, `spent_today` 4_000_000 at proof time (day-scoped); v2/v1 are history | Real payment-bound policy decisions recorded on mainnet with separated keys. All were ours; no third-party agent is gated by it yet |
 | Market evidence from the indexer | 233,154 mainnet operations seen cumulative; over 12,478 retained rows, 211 candidate envelopes graded (0 verified, 1 strong SAC transfer $20.00 92/100, 210 counter-evidence demotions) + 46 triage counter-evidence, 2,267 possible, 1 catalog payee (snapshot 26 Dec 2026 02:35 UTC, `public/indexer-proof.json`) | Agent-payment-shaped traffic on Stellar mainnet is real but rare in this window — which is exactly why an evidence layer, not another inflated tracker, is the wedge. These are observed payments, not Orbit Lens users |
 | Public surface | Live demo, demo video and launch post linked at the top; MIT repo; full test suite (`npm test`) | Anyone can run, fork and verify it in minutes. No waitlist, stars or download counts are claimed |
 
@@ -149,7 +155,8 @@ grading this product ships.
 
 ### Mainnet
 
-- **Orbit Guard v2, deployed + invoked on Stellar MAINNET (28 Dec 2026):** distinct cold admin + fresh hot facilitator (worker secret rotated), ALLOW tx `5109263c…b64`, APPROVED tx `56dbac12…25e`, settle through rotated facilitator tx `25c521fc…700`, proof [`public/soroban-proof-mainnet-v2.json`](public/soroban-proof-mainnet-v2.json). Honest scope: policy-decision ledger, not payment-bound; `authorize_bound` source is tested, its wasm upload (16.87 XLM simulated) waits on a top-up.
+- **Orbit Guard v3 payment-bound, deployed + invoked on Stellar MAINNET (29 Dec 2026):** wasm 10,413 B sha256 `41b0defb…` uploaded (tx `7deb35ff…`, simulated resource fee 16.8737853 XLM, admin charged down to 3.3133647 XLM after refund), fresh instance [`CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7`](https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7), distinct cold admin + hot facilitator. `authorize_bound` ALLOW tx `7ca8eec1…` records exact payee/amount 1_000_000/asset USDC SAC/expiry ledger/intent hash, `get_bound` verified exact, APPROVED tx `7ae978e4…`, deny simulations #14 expired / #15 zero-hash / #5 stranger / #6 over-cap / #10 replay / #11 needs-approval, proof [`public/soroban-proof-mainnet-v3.json`](public/soroban-proof-mainnet-v3.json). Funded by owner 15 XLM top-up + pooled legacy spendable 0.865437 + 0.65 facilitator (refunded after upload; legacy left at 1.0 reserve, no live role). Honest scope: bound terms are recorded on-chain for a facilitator to settle against; the contract does not itself move USDC.
+- **Orbit Guard v2 (history), deployed + invoked on Stellar MAINNET (28 Dec 2026):** distinct cold admin + fresh hot facilitator (worker secret rotated), ALLOW tx `5109263c…b64`, APPROVED tx `56dbac12…25e`, settle through rotated facilitator tx `25c521fc…700`, proof [`public/soroban-proof-mainnet-v2.json`](public/soroban-proof-mainnet-v2.json).
 - **Orbit Guard v1 (history), deployed + invoked on Stellar MAINNET
   (26 Dec 2026):** optimized no-events variant (7,193-byte wasm) live at
   contract [`CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I`](https://stellar.expert/explorer/public/contract/CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I).

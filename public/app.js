@@ -158,7 +158,7 @@ async function loadProof() {
     ? `<a href="https://stellar.expert/explorer/public/tx/${esc(hash)}" target="_blank" rel="noopener">${esc(label || ('tx ' + shortTx(hash)))} ↗</a>` : '';
   try {
     const [guard, usdc, endpoint] = await Promise.all([
-      fetch('soroban-proof-mainnet-v2.json').then((r) => r.json()),
+      fetch('soroban-proof-mainnet-v3.json').then((r) => r.json()),
       fetch('usdc-mainnet-proof.json').then((r) => r.json()),
       fetch('paid-endpoint-proof.json').then((r) => r.json()),
     ]);
@@ -175,11 +175,11 @@ async function loadProof() {
         <button class="copyBtn" data-action="copy" data-copy="${esc(guard.contract_id)}" data-label="Contract id">Copy contract</button>
         <a class="btn small green" href="${safeHref(guard.explorer)}" target="_blank" rel="noopener">Verify contract on explorer ↗</a>
       </div>
-      <p class="hint" style="margin:12px 0 0">Guard v2 on mainnet (cold admin ≠ hot facilitator): allow settled ${txLink(guard.steps?.allow?.hash)} · needs-approval recorded nothing until a human approved, then the same nonce settled ${txLink(guard.steps?.approved?.hash)} · over-cap and stranger payee rejected on-chain.</p>
+      <p class="hint" style="margin:12px 0 0">Guard v3 payment-bound on mainnet (cold admin ≠ hot facilitator): authorize_bound ALLOW ${txLink(guard.steps?.bound_allow?.hash)} records exact payee+amount+asset+expiry+intent-hash, get_bound verified · human APPROVED ${txLink(guard.steps?.approved?.hash)} · expired/zero-hash/stranger/over-cap/replay rejected.</p>
       <p class="hint" style="margin:10px 0 0">Real Circle USDC moved agent → merchant through Orbit's own facilitator: ${txLink(usdc.steps?.settle_first?.hash, 'settle 0.05 USDC')} · ${txLink(usdc.txHash, 'settle 0.05 USDC')} · forged signature and replayed payment both rejected.</p>
       <p class="hint" style="margin:10px 0 0">Anyone can call the <a href="${safeHref(endpoint.endpoint)}" target="_blank" rel="noopener">public paid endpoint</a>: without payment it answers 402 with pubnet terms, after paying ${esc(endpoint.priceUsdc)} USDC it settles on mainnet and returns the data ${txLink(endpoint.paid200?.txHash)} · replay rejected 409.</p>`;
   } catch {
-    $('proof').innerHTML = '<div class="empty">Mainnet proof: Orbit Guard contract <a href="https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ" target="_blank" rel="noopener">CBFOJAVP…CRUSQ on the explorer ↗</a> · USDC settlement and the public paid endpoint are linked in the analytics section below.</div>';
+    $('proof').innerHTML = '<div class="empty">Mainnet proof: Orbit Guard contract <a href="https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7" target="_blank" rel="noopener">CCFXBVBF…P4LZ7 on the explorer ↗</a> · USDC settlement and the public paid endpoint are linked in the analytics section below.</div>';
   }
 }
 

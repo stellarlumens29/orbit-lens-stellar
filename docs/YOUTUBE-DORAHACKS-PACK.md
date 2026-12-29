@@ -16,18 +16,18 @@ thumbnail was superseded and removed.
 3. See Agent Payments on Stellar. Then Guard Them. — Orbit Lens Demo
 
 ## YouTube description (paste-ready)
-Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every local guard decision (mainnet contract records ALLOW/APPROVED only).
+Orbit Lens is the evidence-and-policy layer for agent payments on Stellar: it grades live x402/MPP-shaped payments check by check, gates an agent's spend behind allowlists, caps and human approval, and settles exact-scheme USDC payments on mainnet through its own facilitator — with a receipt for every local guard decision (mainnet v3 contract records bound ALLOW/APPROVED terms).
 
 Judge path in this video, one breath: 1 ALLOW → 2 SETTLE → 3 RECEIPT → 4 EXPLORER → 5 ENDPOINT (402 → pay 0.01 USDC → 200, replay 409).
 
 Live demo (read-only, no wallet, no keys): https://stellarlumens29.github.io/orbit-lens-stellar/
 Repo (MIT): https://github.com/stellarlumens29/orbit-lens-stellar
-Mainnet contract v2 (cold admin ≠ hot facilitator): https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
+Mainnet contract v3 payment-bound (cold admin ≠ hot facilitator): https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7
 Latest settle tx: https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700
 Probe the 402 unpaid: https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot
 Verify read-only, nothing spent: node scripts/verify-mainnet.mjs
 
-Honest scope: no external users or customers are claimed yet — settled payments so far were our own agent proving the rail, not adoption. Mainnet authorize records the policy decision (spend + nonce); it is a policy-decision ledger, not payment-bound enforcement. authorize_bound is tested in source; its wasm upload simulates 16.87 XLM and waits on a top-up, so it is not claimed live. Enforcement (denied cannot settle, op_bad_auth) is proven on testnet via the multisig co-signer.
+Honest scope: no external users or customers are claimed yet — settled payments so far were our own agent proving the rail, not adoption. Mainnet authorize_bound (v3, 29 Dec 2026) records exact payee+amount+asset+expiry+intent-hash terms on-chain, get_bound verified; settlement is not yet forced through the bound record. Enforcement (denied cannot settle, op_bad_auth) is proven on testnet via the multisig co-signer.
 
 Chapters:
 00:00 Hook — live site
@@ -46,10 +46,10 @@ Stellar, Soroban, x402, MPP, agent payments, AI agents, USDC, stablecoin, facili
 Orbit Lens — live on Stellar mainnet. Agent payments graded and guarded. Judge rail: 1 Allow, 2 Settle, 3 Receipt, 4 Explorer, 5 402 to 200. x402 USDC, cold admin not equal hot facilitator, receipt for every decision.
 
 ## DoraHacks short description (paste-ready, edit only on ACC)
-Orbit Lens is the evidence-and-policy layer for agent payments on Stellar. Observatory: a persistent Horizon mainnet indexer grades x402/MPP-shaped payments check by check with counter-evidence shown (233,154 ops seen, 211 envelopes graded, honest rare-traffic wedge). Guard: Orbit Guard v2 live on mainnet 28 Dec 2026 with distinct cold admin and fresh hot facilitator — ALLOW/APPROVED recorded, over-cap and stranger payee rejected. Facilitator: exact-scheme USDC settled on mainnet through our own facilitator; public paid endpoint answers 402 pubnet terms, forged rejected, replay 409, latest settle 25c521fc. Receipt: every local guard decision hashed; mainnet contract records ALLOW/APPROVED only. Judge path (60s, read-only): live demo → discovery → 402 terms → v2 contract → settle tx → node scripts/verify-mainnet.mjs. Honest caps: external users none yet, authorize is a policy ledger not payment-bound (authorize_bound tested, upload waits on a 16.87 XLM top-up), enforcement proof is testnet multisig.
+Orbit Lens is the evidence-and-policy layer for agent payments on Stellar. Observatory: a persistent Horizon mainnet indexer grades x402/MPP-shaped payments check by check with counter-evidence shown (233,154 ops seen, 211 envelopes graded, honest rare-traffic wedge). Guard: Orbit Guard v3 payment-bound live on mainnet 29 Dec 2026 with distinct cold admin and hot facilitator — authorize_bound ALLOW/APPROVED recorded, get_bound exact terms, expired/zero-hash/stranger/over-cap/replay rejected. Facilitator: exact-scheme USDC settled on mainnet through our own facilitator; public paid endpoint answers 402 pubnet terms, forged rejected, replay 409, latest settle 25c521fc. Receipt: every local guard decision hashed; mainnet v3 contract records bound ALLOW/APPROVED terms. Judge path (60s, read-only): live demo → discovery → 402 terms → v3 contract → settle tx → node scripts/verify-mainnet.mjs. Honest caps: external users none yet, authorize_bound live on mainnet, settlement not yet forced through bound record, enforcement proof is testnet multisig.
 
 ## Upload checklist (done 28 Dec 2026)
 - [x] stellar ACC exact: upload v15 + set thumbnail v5 + title/description above
 - [x] stellar ACC exact: replace DoraHacks video link (build 56747 updated)
 - [x] Verified live: https://youtu.be/95CmLMSA_fw
-- [ ] Never claim external payer, payment-bound live, or traction that is self-traffic
+- [ ] Never claim external payer or traction that is self-traffic; payment-bound v3 is live, settlement-forced is not

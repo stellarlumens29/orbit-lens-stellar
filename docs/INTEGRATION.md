@@ -26,10 +26,11 @@ subscription for agent fleets. External users claimed: none yet.
 
 ## 2. Gate your agent's spend (Orbit Guard)
 
-- Mainnet policy contract v2 (28 Dec 2026, distinct cold admin + fresh hot facilitator, worker secret rotated) `CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ`:
-  allowlist, per-call cap, daily cap, approval threshold, pause.
-  Honest scope: `authorize` records the decision and burns the nonce;
-  it does not itself move USDC or bind a transfer.
+- Mainnet payment-bound policy contract v3 (29 Dec 2026, distinct cold admin + hot facilitator) `CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7`:
+  allowlist, per-call cap, daily cap, approval threshold, pause,
+  `authorize_bound`/`get_bound` exact payee+amount+asset+expiry+intent-hash.
+  Honest scope: bound terms are recorded on-chain; the contract does
+  not itself move USDC and settlement is not yet forced through them.
 - Enforcement proof is testnet multisig co-signer: agent-only payment
   rejected `op_bad_auth`, guard co-signature settles.
 - Local dry-run before signing: `POST /api/control/evaluate`,
@@ -40,7 +41,7 @@ subscription for agent fleets. External users claimed: none yet.
 
 ```bash
 npm ci && npm test
-node scripts/verify-mainnet.mjs   # v2 ALLOW/APPROVED + settle tx on Horizon, 402 terms
+node scripts/verify-mainnet.mjs   # v3 bound ALLOW/APPROVED + settle tx on Horizon, 402 terms
 node scripts/judge-smoke.mjs      # unpaid 402 + discovery status, no spend
 ```
 

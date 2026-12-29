@@ -2,16 +2,16 @@
 // One-command, read-only mainnet verification (no keys, no spend):
 //   node scripts/verify-mainnet.mjs
 // Checks, against public endpoints only:
-//   1. ALLOW authorize tx + public-endpoint settle tx succeeded on
+//   1. authorize_bound ALLOW + APPROVED + settle txs succeeded on
 //      Stellar mainnet (Horizon). The Orbit Guard contract explorer
 //      link is printed for eyeballing; Horizon does not expose the
 //      invoked contract id in plain operation JSON.
 //   2. Public paid endpoint answers 402 with exact pubnet USDC terms
 //      unpaid; discovery + OpenAPI live (27 Dec 2026 redeploy)
 // Exits non-zero if any check fails. Nothing is signed or submitted.
-const CONTRACT = 'CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ';
-const ALLOW_TX = '5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64';
-const APPROVED_TX = '56dbac126e4d774425b4ac619dc2088d24ff6b8f95504b31a2e08ff731e4525e';
+const CONTRACT = 'CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7';
+const ALLOW_TX = '7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228';
+const APPROVED_TX = '7ae978e47f62bb23110b762982439c4e4bf732ac322e07f3ea02ffaa7545af92';
 const SETTLE_TX = '25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700';
 const PAID_URL = 'https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot';
 
@@ -33,9 +33,9 @@ const get = async (url) => {
   }
 };
 
-console.log(`Orbit Guard contract v2 admin-distinct (mainnet): https://stellar.expert/explorer/public/contract/${CONTRACT}`);
+console.log(`Orbit Guard contract v3 payment-bound admin-distinct (mainnet): https://stellar.expert/explorer/public/contract/${CONTRACT}`);
 
-for (const [name, hash] of [['v2 ALLOW authorize tx', ALLOW_TX], ['v2 APPROVED authorize tx', APPROVED_TX], ['paid-endpoint settle tx (rotated facilitator)', SETTLE_TX]]) {
+for (const [name, hash] of [['v3 authorize_bound ALLOW tx', ALLOW_TX], ['v3 APPROVED authorize tx', APPROVED_TX], ['paid-endpoint settle tx (rotated facilitator)', SETTLE_TX]]) {
   const tx = await get(`https://horizon.stellar.org/transactions/${hash}`);
   check(name, tx.status === 200 && tx.json?.successful === true && tx.json?.hash === hash,
     `ledger ${tx.json?.ledger ?? '?'} https://stellar.expert/explorer/public/tx/${hash}`);

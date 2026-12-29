@@ -51,9 +51,10 @@ decision gets a receipt. Allowed payments settle for real on Stellar mainnet
 (x402 exact-scheme USDC through Orbit's own facilitator) and on testnet,
 with the receipt hash anchored in the transaction memo on the testnet
 settlement proof, so the policy decision and the on-chain payment verify
-each other there. Honest scope: the mainnet Orbit Guard contract authorize
-records spend and burns a nonce — it is a policy ledger, not bound to the
-USDC transfer itself; enforcement proof (co-signer op_bad_auth) is testnet
+each other there. Honest scope: mainnet Orbit Guard v3 authorize_bound
+records exact payee+amount+asset+expiry+intent-hash terms on-chain;
+settlement is not yet forced through the bound record; enforcement
+proof (co-signer op_bad_auth) is testnet
 multisig. The public paid endpoint's replay/cap/rate guard is an atomic
 Cloudflare Durable Object, live and verified (402 pubnet terms). External
 traction is still zero — all traffic so far is our own, labelled as such. A paid endpoint demo
@@ -81,8 +82,8 @@ USDC exact-scheme payment to its own paid endpoint (tx 8bbe635e, ledger
 npm run x402-selftest. The classifier is issuer-verified and envelope-graded (a spoofed "USDC"
 code from an unknown issuer is counter-evidence). Honest scope: indexer retention is two-tier (scored rows kept long-term,
 unscored operations in a rolling window, backfill on demand). Both the Orbit
-Guard policy contract v2 (CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ, 28 Dec 2026 distinct cold admin + fresh hot facilitator; v1 CCK5PKUXLMPMWMKNBODSLXVBW7TWJMTUOY743B2LJNAHJGGRKMFWTC4I history,
-proof public/soroban-proof-mainnet.json) and x402/USDC settlement are proven
+Guard payment-bound contract v3 (CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7, 29 Dec 2026 distinct cold admin + hot facilitator; v2/v1 history,
+proof public/soroban-proof-mainnet-v3.json) and x402/USDC settlement are proven
 on Stellar mainnet: the agent DEX-bought 0.10 Circle USDC and paid the
 merchant 0.05 USDC twice through Orbit's own facilitator (settle txs
 af762e7d + 4f17c372), forged and replayed payloads rejected, proof
@@ -102,9 +103,9 @@ public/paid-endpoint-proof.json).
 - Real settlement: npm run settle (fresh testnet keypair, friendbot, memo anchor)
 
 ## On-chain proof (Stellar mainnet contract + mainnet USDC settlement)
-- Orbit Guard mainnet contract v2: CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
-  https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ
-  ALLOW tx 5109263c7624f6e2db98ae2fcfb512e6898b2495994f6a30ea7697ab61111b64, APPROVED tx 56dbac12 (see public/soroban-proof-mainnet-v2.json), v1 allow tx 55be1c69 is history,
+- Orbit Guard mainnet contract v3 payment-bound: CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7
+  https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7
+  authorize_bound ALLOW tx 7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228, APPROVED tx 7ae978e4 (see public/soroban-proof-mainnet-v3.json), v2/v1 are history,
   needs-approval Error(Contract,#11) records nothing, authorize_approved tx
   24c796bd3a25e103b00a47aed93156e3e67dee078b17211f88c69a6ef7a1b95f,
   deny over-cap Error(Contract,#6), deny stranger Error(Contract,#5),

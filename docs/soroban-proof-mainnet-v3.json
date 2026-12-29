@@ -1,0 +1,115 @@
+{
+  "contract": "orbit-guard-policy-opt-bound",
+  "network": "mainnet",
+  "revision": "v3 payment-bound instance deployed 29 Dec 2026 owner ACC (15 XLM top-up to cold admin + pooled legacy/facilitator, facilitator refunded): authorize_bound/get_bound/transfer_admin wasm live on mainnet",
+  "wasm_bytes": 10413,
+  "wasm_sha256": "41b0defbebddb3ea1f340fa9e25b417125e1bea7b061c7e474bfe56c61d41d42",
+  "wasm_hash": "41b0defbebddb3ea1f340fa9e25b417125e1bea7b061c7e474bfe56c61d41d42",
+  "payment_bound_status": "LIVE: authorize_bound records exact payee+amount+asset+expiry_ledger+intent_hash on mainnet; get_bound reads it back; expired/zero-hash/stranger/over-cap/replay rejected in simulation; facilitator must settle only matching terms before expiry",
+  "contract_id": "CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7",
+  "admin": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP",
+  "facilitator_v2": "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I",
+  "legacy_facilitator": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+  "agent": "GAWKHZ5EFZB2FLVW5K3B4B2TCFMPTTBFKEIBVXQGU5B6SNYA453EPYK6",
+  "merchant": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+  "bound_terms": {
+    "payee": "GDSKCQ4YJ6EYWQHPKXVOABTCX66434SNNJNIUVZOPGWNKTDQ53RAWHDL",
+    "amount": "1000000",
+    "asset": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+    "expiry_ledger": 66254544,
+    "intent_hash": "54045032b2768dd30baaa34790cf2887f9efb277702d00e31e4a80077361fe4b",
+    "nonce": 1
+  },
+  "steps": {
+    "pool_legacy": {
+      "hash": "97b77871d2c45b2d52a99146d012b638a6dc290ea220bea6566cd5bb45b9694e",
+      "amount_xlm": "0.8654370",
+      "from": "GBGEGVP3YMCJJZLYG4AT6VZPJWC52TWULR637HMS7SQP3DZQ6IDU7446",
+      "to": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP"
+    },
+    "pool_facilitator": {
+      "hash": "af3fd3bfd5d459e4ed8ac4c1c0199b7d2c6fb0547206a760ef458ea2074a596c",
+      "amount_xlm": "0.65",
+      "from": "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I",
+      "to": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP"
+    },
+    "upload": {
+      "hash": "7deb35ffddc86f84f28922626c5583034d0c9836c397fe3671d574246cc519ba",
+      "ledger": 66244539,
+      "sim_min_resource_fee_stroops": "168737853"
+    },
+    "create": {
+      "hash": "2ca1883f7989230b0bb5d4c46fa13166071259486d7ea75c6693e303a4db403a",
+      "ledger": 66244541,
+      "sim_min_resource_fee_stroops": "209035"
+    },
+    "init": {
+      "hash": "eb8f1ff936eda4b8ad67cdd54bde11f8b34deeb3297934a17d2df08b877c988a",
+      "ledger": 66244543,
+      "sim_min_resource_fee_stroops": "222640"
+    },
+    "set_policy": {
+      "hash": "545eb1131042a3cfe903e46ebaf3e54436f8cf8899acfd26a34909a0bd6e69c5",
+      "ledger": 66244544,
+      "sim_min_resource_fee_stroops": "716190"
+    },
+    "bound_allow": {
+      "hash": "7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228",
+      "ledger": 66244546,
+      "sim_min_resource_fee_stroops": "1344662"
+    },
+    "approved": {
+      "hash": "7ae978e47f62bb23110b762982439c4e4bf732ac322e07f3ea02ffaa7545af92",
+      "ledger": 66244548,
+      "sim_min_resource_fee_stroops": "418511"
+    },
+    "refund_facilitator": {
+      "hash": "12ed4ee6939435dae975cb6ea82d12c46451d2bddd22274154b1915faac44559",
+      "amount_xlm": "0.65",
+      "from": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP",
+      "to": "GBLIFPUXIGNVJUELQ544VQAR5XEUKGBZ53KL5IHMFIRISQWS4C7IJV7I"
+    }
+  },
+  "deny_simulations": {
+    "expired": "ERR:HostError: Error(Contract, #14)",
+    "zero_hash": "ERR:HostError: Error(Contract, #15)",
+    "stranger": "ERR:HostError: Error(Contract, #5)",
+    "over_cap": "ERR:HostError: Error(Contract, #6)",
+    "needs_approval": "ERR:HostError: Error(Contract, #11)",
+    "replay": "ERR:HostError: Error(Contract, #10)"
+  },
+  "state_after": {
+    "spent_today": "4000000",
+    "decision_count": "2",
+    "get_admin": "GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP"
+  },
+  "balances_end_xlm": {
+    "admin": "2.5379116",
+    "legacy": "1.0000000",
+    "facilitator_v2": "1.9987796",
+    "agent": "1.7515519",
+    "merchant": "1.6000900"
+  },
+  "checks": {
+    "wasm_10413_sha_verified": true,
+    "bound_allow_returned_false": true,
+    "get_bound_payee_exact": true,
+    "get_bound_amount_exact": true,
+    "get_bound_asset_exact": true,
+    "get_bound_expiry_exact": true,
+    "get_bound_intent_hash_exact": true,
+    "needs_approval_error_11": true,
+    "approved_returned_true": true,
+    "deny_expired_error_14": true,
+    "deny_zero_hash_error_15": true,
+    "deny_stranger_error_5": true,
+    "deny_cap_error_6": true,
+    "deny_replay_error_10": true,
+    "spent_final_4000000": true,
+    "count_final_2": true,
+    "admin_onchain_distinct": true
+  },
+  "all_checks_pass": true,
+  "explorer": "https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7",
+  "verified_at": "2026-12-29T03:17:39.036Z"
+}

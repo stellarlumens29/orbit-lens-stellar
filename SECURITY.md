@@ -56,36 +56,28 @@ has to reverse-engineer which claims are enforced and which are not.
 
 ## Known limitations (not enforced — read before trusting)
 
-1. **Mainnet `authorize` is a policy-decision ledger, not payment
-   enforcement.** It records spend + nonce after caps/allowlist/pause
-   checks; it does not move USDC and is not bound to a
-   transfer/asset/expiry. No code path requires `authorize` in the
-   same transaction as a payment. Payment enforcement (denied cannot
-   settle, `op_bad_auth`) is proven on **testnet** via the multisig
-   co-signer only. **In-control fix, not live:** both contract
-   sources now implement `authorize_bound` + `get_bound` (exact
-   payee+amount+asset+expiry-ledger+intent-hash recorded, expired /
-   zero-hash / agent-as-asset / >~58d window rejected before any
-   state change, Rust tests 5/5 per contract). The live mainnet
-   v2 contract (`CBFOJAVP…RUSQ`, 28 Dec 2026) is a fresh instance
-   of the already-uploaded wasm, so binding is not live yet: the
-   payment-bound wasm (10,413 B) simulates a 16.8737853 XLM upload
-   fee on mainnet RPC, exceeding held balances. Re-verified live
-   28 Dec 2026 evening: all five demo accounts hold 8.8071784 XLM
-   total (admin 1.4746617, facilitator 1.9987896, legacy 1.8654470,
-   agent 1.8681901, merchant 1.6000900), so pooling every demo
-   wallet still cannot fund the upload without breaking reserves
-   and key separation. A micro variant (tuple bound record, two
-   getters dropped, Rust tests 5/5) measured 9,477 B / 16.2759447
-   XLM simulated — only ~0.6 XLM cheaper for a worse API, rejected.
-   soroban-sdk 30.1.0 passes `cargo test` 5/5 on that variant but
-   its wasm build requires stellar-cli v30 tooling, so the live
-   25.3.2 build path stays. Exact unblock: transfer 16 XLM to the
-   cold admin `GBSXF7SLBVNIRKGEE5GCKGMPMQVMGJA62JP74R6JLHHPCVWSFPEQ6ZSP`
-   (admin then holds ~17.47 XLM, covering the 16.87 XLM simulated
-   upload plus create/init/set_policy/authorize_bound invokes),
-   then upload + fresh instance + proof + docs in one run. Until
-   then this limitation stands, honestly.
+1. **Mainnet payment-bound authorization is live (29 Dec 2026), but
+   settlement is not yet forced through it.** Orbit Guard v3
+   [`CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7`](https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7)
+   runs the `authorize_bound`/`get_bound`/`transfer_admin` wasm
+   (10,413 B, sha256 `41b0defb…`, upload tx `7deb35ff…`) on mainnet
+   with a distinct cold admin. `authorize_bound` ALLOW tx
+   `7ca8eec1…` records exact payee+amount+asset+expiry-ledger+
+   intent-hash; `get_bound` reads the exact terms back; expired
+   (#14), zero-hash (#15), stranger (#5), over-cap (#6), replay
+   (#10) and needs-approval (#11) are rejected before state change
+   (simulation proofs in `public/soroban-proof-mainnet-v3.json`,
+   Rust tests 5/5). Honest limit: the contract records the bound
+   terms, it does not move USDC, and no facilitator code path yet
+   requires a matching unexpired bound record in the same
+   transaction as settlement — a facilitator that ignores
+   `get_bound` could still settle other terms with its own key.
+   Payment enforcement (denied cannot settle, `op_bad_auth`) remains
+   proven on **testnet** via the multisig co-signer. Funding note:
+   owner topped up 15 XLM; legacy spendable 0.865437 + 0.65 XLM
+   facilitator pooling (refunded) covered the reserve-aware upload
+   declaration; no further mainnet top-up is planned for this
+   project.
 2. **Facilitator key = contract admin key (fixed live 28 Dec 2026).** Everything
    inside our control is now maximal and fail-closed: the guard
    covers facilitator/contractAdmin/deployer/merchant/agent,
@@ -110,8 +102,8 @@ has to reverse-engineer which claims are enforced and which are not.
    (tx `25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700`,
    forged rejected, replay 409). The legacy shared key
    `GBGEGVP3…7446` no longer serves either live role. Remaining:
-   `transfer_admin` itself is source-only until the payment-bound
-   wasm upload is funded (limitation 1).
+   `transfer_admin` is live in the v3 payment-bound wasm
+   (limitation 1); it has not been exercised on mainnet.
 3. **No external users yet.** Every settled payment so far is our own
    agent proving the rails. Self-traffic is never presented as
    adoption anywhere in this repo.

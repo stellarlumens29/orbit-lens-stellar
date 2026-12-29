@@ -35,3 +35,4 @@ contracts/*/sim-*.cjs
 contracts/*/simulate-*.cjs
 contracts/*/tests-orig.txt
 .mainnet-redeploy-progress.json
+.bound-progress.json

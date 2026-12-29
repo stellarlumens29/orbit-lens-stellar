@@ -1403,7 +1403,8 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
       'docs/API.md route not in code: ' + r);
   }
   const secDoc = fs.readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
-  assert.match(secDoc, /not payment\s+enforcement/);
+  assert.match(secDoc, /payment-bound authorization is live/);
+  assert.match(secDoc, /settlement is not yet\s+forced/);
   assert.match(secDoc, /No external users yet/);
   assert.ok(!/S[A-Z2-7]{55}/.test(apiDoc + secDoc), 'no secret-shaped strings in docs');
 }

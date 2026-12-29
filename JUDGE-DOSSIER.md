@@ -8,16 +8,17 @@ Repo: https://github.com/stellarlumens29/orbit-lens-stellar
 
 ## Verify in 60 seconds (read-only, no keys, nothing spent)
 ```bash
-node scripts/verify-mainnet.mjs   # v2 ALLOW/APPROVED + settle txs on Horizon mainnet, 402 terms live
+node scripts/verify-mainnet.mjs   # v3 bound ALLOW/APPROVED + settle txs on Horizon mainnet, 402 terms live
 curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot  # 402 pubnet USDC terms
 ```
 Then open the live demo and run the 30-second judge tour, or eyeball the
 mainnet contract:
-https://stellar.expert/explorer/public/contract/CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ (v2, 28 Dec 2026: distinct cold admin, fresh hot facilitator, worker secret rotated; v1 CCK5PKUX…FWTC4I is history)
-Honest scope up front: mainnet `authorize` records the policy decision
-(spend + nonce) after caps/allowlist/pause checks; it does not itself
-move USDC and is not bound to a transfer — payment enforcement (denied
-cannot settle, `op_bad_auth`) is proven on testnet via the multisig
+https://stellar.expert/explorer/public/contract/CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7 (v3 payment-bound, 29 Dec 2026: distinct cold admin, hot facilitator; v2 CBFOJAVP…CRUSQ and v1 CCK5PKUX…FWTC4I are history)
+Honest scope up front: mainnet `authorize_bound` records the exact
+payee+amount+asset+expiry+intent-hash terms on-chain (`get_bound`
+verified); it does not itself move USDC and settlement is not yet
+forced through the bound record — payment enforcement (denied cannot
+settle, `op_bad_auth`) is proven on testnet via the multisig
 co-signer, and mainnet USDC settlement is proven via the facilitator.
 
 ## Traction, honestly
@@ -49,7 +50,8 @@ npm run demo:intent            # OFFLINE: intent attestation + counterfactual + 
 - facilitator-proof.json — self-hosted x402 facilitator verify+settle, forged rejected
 - x402-proof.json — paid Stellar official x402 demo endpoint, exact scheme USDC
 - indexer-proof.json — persistent mainnet Horizon indexer snapshot 26 Dec 2026 02:35 UTC (233,154 ops seen cumulative; 12,478 retained; 211 envelopes graded = 0 verified / 1 strong / 210 counter-evidence demotions, +46 triage counter-evidence, 2,267 possible, 1 catalog payee; denominators in file)
-- soroban-proof-mainnet-v2.json — Orbit Guard v2 MAINNET CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ, distinct cold admin + fresh hot facilitator, ALLOW 5109263c, APPROVED 56dbac12, deny cap/stranger, decision_count 2; payment_bound NOT live in this wasm (authorize_bound upload simulates 16.87 XLM, waits on top-up)
+- soroban-proof-mainnet-v3.json — Orbit Guard v3 PAYMENT-BOUND MAINNET CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7, wasm 10,413 B sha256 41b0defb…, upload 7deb35ff, authorize_bound ALLOW 7ca8eec1 exact terms + get_bound verified, APPROVED 7ae978e4, deny #14/#15/#5/#6/#10/#11 simulations, decision_count 2, distinct cold admin + hot facilitator (facilitator pooling refunded)
+- soroban-proof-mainnet-v2.json — Orbit Guard v2 (history) MAINNET CBFOJAVPJ4NZCBSLOHRQE475JMCEK25TY7BKF7XP7ANVMXGIEDCKRUSQ, ALLOW 5109263c, APPROVED 56dbac12
 - paid-endpoint-proof.json — public mainnet paid endpoint (Cloudflare Worker, Durable Object atomic replay/cap/rate guard live 27 Dec 2026, fails closed 503 without the DO binding): 402 unpaid, latest 0.01 USDC settle tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700 via rotated facilitator (28 Dec 2026), forged rejected, replay 409; first settle c1b92314 is history
 - proof.json / usdc-proof.json — anchored-receipt settlement + USDC trustline/DEX buy
 - /api/bundle?tx= — indexer row + catalog + independent Horizon verification + retention checkpoint + eval in one bundle
