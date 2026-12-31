@@ -68,9 +68,13 @@ has to reverse-engineer which claims are enforced and which are not.
    (#10) and needs-approval (#11) are rejected before state change
    (simulation proofs in `public/soroban-proof-mainnet-v3.json`,
    Rust tests 5/5). Honest limit: the contract records the bound
-   terms, it does not move USDC, and no facilitator code path yet
-   requires a matching unexpired bound record in the same
-   transaction as settlement — a facilitator that ignores
+   terms, it does not move USDC. Since 31 Dec 2026 the paid
+   endpoint enforces the bound record server-side pre-settle
+   (opt-in via `x-orbit-bound-nonce`, mandatory under
+   `ORBIT_REQUIRE_BOUND=1`; missing/mismatch/expired refuses
+   settle, payload unburned — matrix in `docs/ENFORCEMENT.md`),
+   but settlement is still not one atomic contract+transfer
+   transaction — a different facilitator that ignores
    `get_bound` could still settle other terms with its own key.
    Payment enforcement (denied cannot settle, `op_bad_auth`) remains
    proven on **testnet** via the multisig co-signer. Funding note:

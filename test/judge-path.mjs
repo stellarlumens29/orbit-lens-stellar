@@ -83,4 +83,14 @@ const keysScript = read('scripts/key-separation-check.mjs');
 for (const k of [proof.admin, proof.facilitator_v2, proof.merchant, proof.agent]) {
   assert.ok(keysScript.includes(k), 'check:keys default must match proof key ' + k.slice(0, 8));
 }
+
+// Machine-readable evidence + enforcement matrix must stay in sync
+// and honest (external=0, non-atomic disclosed, no stale SECURITY claim).
+const ev = JSON.parse(read('public/evidence.json'));
+assert.equal(ev.traction.externalPayers, 0);
+assert.equal(ev.boundEnforcement.atomicContractPlusTransfer, false);
+assert.match(ev.mainnet.guardV3Contract, /^C[A-Z2-7]{55}$/);
+assert.ok(read('docs/ENFORCEMENT.md').includes('opt-in-header'));
+assert.ok(!/no facilitator code path yet/.test(read('SECURITY.md')), 'stale SECURITY bound claim');
+
 console.log('judge-path ok: v3 payment-bound contract + latest settle on every judge surface, honest caps intact');

@@ -1,0 +1,26 @@
+{
+  "project": "Orbit Lens",
+  "hackathon": "Stellar Hacks: Full Orbit",
+  "dorahacksBuild": 56747,
+  "demoVideo": "https://youtu.be/9x4sND7yZzg",
+  "liveSite": "https://stellarlumens29.github.io/orbit-lens-stellar/",
+  "repo": "https://github.com/stellarlumens29/orbit-lens-stellar",
+  "paidEndpoint": "https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot",
+  "mainnet": {
+    "guardV3Contract": "CCFXBVBFVSDC7F56SNNH574JNYM2HCLLU52XUZSJ2QZ3G46GZS3P4LZ7",
+    "authorizeBoundTx": "7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228",
+    "approvedTx": "7ae978e47f62bb23110b762982439c4e4bf732ac322e07f3ea02ffaa7545af92",
+    "settleTx": "25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700",
+    "settleAmountUsdc": "0.01",
+    "replayStatus": 409,
+    "unpaidStatus": 402
+  },
+  "boundEnforcement": {
+    "mode": "opt-in-header",
+    "requiredEnv": "ORBIT_REQUIRE_BOUND=1",
+    "failClosedPreSettle": true,
+    "atomicContractPlusTransfer": false
+  },
+  "traction": { "externalPayers": 0, "externalUsersClaimed": 0, "settledPaymentsAreSelfTraffic": true },
+  "verify": ["npm test", "node scripts/verify-mainnet.mjs", "node scripts/judge-smoke.mjs", "node scripts/check-links.mjs"]
+}

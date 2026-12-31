@@ -28,9 +28,10 @@ the receipt-hash-in-memo anchor is the testnet receipt settlement path.
 | ALLOW bound record exact terms | tx [`7ca8eec1…`](https://stellar.expert/explorer/public/tx/7ca8eec1aaefa8d2ff8b2985a4dedc9585dd33b48f9471c5be7120a19ffb3228) payee+amount 1_000_000+asset+expiry+intent-hash, `get_bound` read back | `node scripts/verify-mainnet.mjs` |
 | Human APPROVED recorded | tx [`7ae978e4…`](https://stellar.expert/explorer/public/tx/7ae978e47f62bb23110b762982439c4e4bf732ac322e07f3ea02ffaa7545af92) | proof JSON above |
 | Rejects fail closed | expired #14, zero-hash #15, stranger #5, over-cap #6, replay #10, needs-approval #11 (simulation) | proof JSON `deny_simulations` |
-| Bound enforcement in paid endpoint | server re-reads `get_bound` pre-settle when bound headers sent or `ORBIT_REQUIRE_BOUND=1`; missing/mismatch/expired refuses settle, payload not burned | `node test/bound-enforcement.mjs` |
+| Bound enforcement in paid endpoint | server re-reads `get_bound` pre-settle when bound headers sent or `ORBIT_REQUIRE_BOUND=1`; missing/mismatch/expired refuses settle, payload not burned | `node test/bound-enforcement.mjs` · [matrix](docs/ENFORCEMENT.md) |
 | 0.01 USDC settle via public endpoint | tx [`25c521fc…700`](https://stellar.expert/explorer/public/tx/25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c28ead2c05eae700), forged rejected, replay `409` | `curl -i https://orbit-lens-paid.shocking-axolotl.workers.dev/api/paid/orbit-snapshot` → `402` unpaid |
 | Demo + live site | [demo video v16](https://youtu.be/9x4sND7yZzg) · [live demo](https://stellarlumens29.github.io/orbit-lens-stellar/) | `node scripts/check-links.mjs` |
+| Machine-readable evidence | [`public/evidence.json`](public/evidence.json) — contract, tx hashes, enforcement mode, traction=0, verify commands | `node -e "JSON.parse(require('fs').readFileSync('public/evidence.json'))"` |
 | Honest disclosure | settled payments so far are **self-traffic** proving the rail; **external payer = 0**, no external users claimed | Traction section below |
 
 ## Judge path (60 seconds, read-only, no keys)
