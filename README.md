@@ -554,6 +554,21 @@ evidence + policy layer between them — its honest limitation is
 zero external traction and a mainnet contract that records policy
 decisions rather than binding the payment itself.
 
+## Known limitations
+
+- Bound-record enforcement is server-side pre-settle, not one atomic
+  contract+transfer transaction; the contract records exact terms and
+  the endpoint re-reads and refuses settle on missing/mismatch when
+  bound headers are sent or `ORBIT_REQUIRE_BOUND=1`. It is opt-in by
+  default so external payers without a bound record are not broken.
+- External payer/users = 0; settled payments are self-traffic proving
+  the rail, not traction.
+- Dependabot: 4 open alerts in contract Cargo.lock (stellar-xdr
+  medium, soroban-env-host low, x2 crates) pinned by soroban-sdk
+  25.3.2; fixing needs the soroban-sdk 26 toolchain upgrade, not a
+  same-night contract change. The deployed mainnet contract is not
+  rebuilt from these dev/test dependencies.
+
 ## License
 
 MIT

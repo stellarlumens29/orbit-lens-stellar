@@ -98,3 +98,5 @@ facilitator, latest settle tx 25c521fc42e1e1ee3c157a33b8273230ad4f85ed47ff9320c2
 proof paid-endpoint-proof.json). Competitors with mainnet wallets (Veil) and deeper dossiers
 (Stellar Policy Pay) remain ahead on those axes; Orbit Lens leads on the
 combined observe+guard+facilitate+receipt loop with measured evidence.
+
+Worker parity 31 Dec 2026: live endpoint redeployed from current source (build `bound-enforcement-v1`, `/health` reports `boundEnforcement: opt-in-header`), judge smoke + link check 40/40 pass read-only.

@@ -574,6 +574,8 @@ export default {
         payTo: MERCHANT,
         facilitator: FACILITATOR,
         guardContract: GUARD_CONTRACT,
+        boundEnforcement: env.ORBIT_REQUIRE_BOUND === '1' ? 'required' : 'opt-in-header',
+        build: 'bound-enforcement-v1',
         live: 'https://stellarlumens29.github.io/orbit-lens-stellar/',
       }));
     }

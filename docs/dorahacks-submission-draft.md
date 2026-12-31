@@ -164,3 +164,5 @@ stellar (@stellarlumens29) — solo.
 - Registration: DoraHacks account needed. Do not create a new account or
   submit final without stellar ACC. If an existing stellarlumens29@gmail.com
   Google login works on DoraHacks, prepare the form up to the final button.
+
+Worker parity 31 Dec 2026: live endpoint redeployed from current source (build `bound-enforcement-v1`, `/health` reports `boundEnforcement: opt-in-header`), judge smoke + link check 40/40 pass read-only.

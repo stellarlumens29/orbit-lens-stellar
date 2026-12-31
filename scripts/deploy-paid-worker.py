@@ -205,7 +205,7 @@ def main():
             "worker/dist/index.js is older than worker/src: rebuild the "
             "bundle before deploying (stale-bundle guard)")
     bundle = dist.read_bytes()
-    for marker in (b"canonicalTransaction", b"/.well-known/x402", b"OrbitGuard", b"normalizeGuardState"):
+    for marker in (b"/.well-known/x402", b"bound-enforcement-v1", b"bound_missing"):
         if marker not in bundle:
             raise SystemExit(f"worker bundle missing {marker!r}: rebuild before deploying")
     script = bundle

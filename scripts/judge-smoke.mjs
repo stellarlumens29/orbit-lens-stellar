@@ -35,6 +35,10 @@ const get = async (path) => {
   return { status: r.status, json, headers: r.headers };
 };
 
+const health = await get('/health');
+check('health 200', health.status === 200, `status=${health.status}`);
+check('health boundEnforcement present', ['required','opt-in-header'].includes(health.json?.boundEnforcement), String(health.json?.boundEnforcement));
+check('health build bound-enforcement-v1', health.json?.build === 'bound-enforcement-v1', String(health.json?.build));
 const paid = await get('/api/paid/orbit-snapshot');
 check('paid unpaid 402', paid.status === 402, `status=${paid.status}`);
 const accept = paid.json?.accepts?.[0] || {};
