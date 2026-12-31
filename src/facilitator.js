@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { loadKeys, ensureKeys, EXPLORER_TX } from './settle.js';
 import { TESTNET, NETWORKS } from './stellar.js';
 import { createSerialQueue } from './queue.js';
+import { validateBoundRecord, fetchBoundRecord, GUARD_CONTRACT_MAINNET } from './bound.js';
 
 // Fallbacks for standalone use (scripts). server.mjs injects its shared
 // settle queue and the persistent replay guard from src/state.js, so a
@@ -185,6 +186,14 @@ export async function verifyAndSettle(header, requirements, optsIn = {}) {
     || (opts.queue !== undefined && typeof opts.queue?.enqueue !== 'function')) {
     return { ok: false, error: 'facilitator unavailable (guard misconfigured)' };
   }
+  const bound = opts.bound && typeof opts.bound === 'object' && !Array.isArray(opts.bound)
+    ? opts.bound : null;
+  if (opts.bound !== undefined && !bound) {
+    return { ok: false, error: 'facilitator unavailable (bound guard misconfigured)', code: 'bound_misconfigured' };
+  }
+  if (bound && (bound.fetchBound !== undefined && typeof bound.fetchBound !== 'function')) {
+    return { ok: false, error: 'facilitator unavailable (bound guard misconfigured)', code: 'bound_misconfigured' };
+  }
   const hasReplay = opts.hasReplay || ((fp) => seenPayloads.has(fp));
   const markReplay = opts.markReplay || ((fp) => {
     seenPayloads.add(fp);
@@ -222,6 +231,45 @@ export async function verifyAndSettle(header, requirements, optsIn = {}) {
     }
     if (!verified?.isValid) {
       return { ok: false, error: 'facilitator verify failed: ' + sanitizeReason(verified?.invalidReason, 'invalid payment') };
+    }
+    // Payment-bound enforcement: when required (operator env) or opted
+    // into by bound headers, re-read the authorize_bound record from
+    // chain and refuse to settle unless payee+amount+asset+expiry+
+    // intent match this exact payment and the payer is the bound agent.
+    // Runs after verify (payer known) and BEFORE the replay burn, so a
+    // rejected bound attempt does not burn the payload: the agent can
+    // authorize_bound first, then retry the same signed payment.
+    if (bound && (bound.required || bound.nonce !== undefined)) {
+      const payer = /^[GC][A-Z2-7]{55}$/.test(String(verified.payer || ''))
+        ? verified.payer : null;
+      if (!payer) return { ok: false, error: 'bound check failed: payer unknown', code: 'bound_payer_unknown' };
+      if (bound.agent && bound.agent !== payer) {
+        return { ok: false, error: 'bound agent does not match payment payer', code: 'bound_agent_mismatch' };
+      }
+      if (bound.nonce === undefined || bound.nonce === null) {
+        return { ok: false, error: 'bound record required: send x-orbit-bound-nonce', code: 'bound_missing' };
+      }
+      let fetched;
+      try {
+        fetched = bound.fetchBound
+          ? await bound.fetchBound({ agent: payer, nonce: bound.nonce })
+          : await fetchBoundRecord({
+            rpcUrl: net.rpc,
+            contractId: bound.contractId || GUARD_CONTRACT_MAINNET,
+            agent: payer, nonce: bound.nonce,
+            networkPassphrase: net.network === 'stellar:pubnet'
+              ? 'Public Global Stellar Network ; September 2015'
+              : 'Test SDF Network ; September 2015',
+          });
+      } catch {
+        return { ok: false, error: 'bound record unreadable, refusing to settle', code: 'bound_unreadable' };
+      }
+      const check = validateBoundRecord(fetched?.record ?? null, {
+        payee: requirements.payTo, amount: requirements.amount,
+        asset: requirements.asset, intentHash: bound.intentHash ?? null,
+        latestLedger: fetched?.latestLedger,
+      });
+      if (!check.ok) return { ok: false, error: check.error, code: check.code };
     }
     // Burn the payload (persisted by the injected guard) BEFORE settling:
     // a crash or a settle failure must never make it reusable, because the

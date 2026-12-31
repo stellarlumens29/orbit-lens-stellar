@@ -40,7 +40,8 @@ assert.match(read('README.md'), /External users\/customers claimed: none yet/);
 assert.match(read('JUDGE-DOSSIER.md'), /No external users or customers are claimed/);
 assert.match(read('public/index.html'), /No external users are claimed yet/);
 assert.match(read('README.md'), /authorize_bound[\s\S]*live|payment-bound[\s\S]*mainnet/);
-assert.match(read('README.md'), /no code path yet requires|not yet forced/);
+assert.match(read('README.md'), /bound enforcement now runs server-side pre-settle/);
+assert.match(read('README.md'), /not one atomic contract\+transfer tx/);
 
 // Verify scripts check exactly the proof constants (no drift).
 const verify = read('scripts/verify-mainnet.mjs');
@@ -74,7 +75,7 @@ const pack = read('docs/YOUTUBE-DORAHACKS-PACK.md');
 for (const needle of [V2, SETTLE, 'No external users', 'authorize_bound live', 'uploaded on stellar acc']) {
   assert.ok(pack.toLowerCase().includes(needle.toLowerCase()), `pack must keep ${needle.slice(0, 24)}`);
 }
-for (const f of ['README.md','JUDGE-DOSSIER.md','public/index.html','docs/YOUTUBE-DORAHACKS-PACK.md']) assert.ok(read(f).includes('youtu.be/95CmLMSA_fw'), `${f} must link v15 demo video`);
+for (const f of ['README.md','JUDGE-DOSSIER.md','public/index.html','docs/YOUTUBE-DORAHACKS-PACK.md']) assert.ok(read(f).includes('youtu.be/9x4sND7yZzg'), `${f} must link v16 demo video`);
 assert.ok(!/rotation pending/i.test(read('public/index.html') + read('docs/dorahacks-submission-draft.md')), 'stale rotation-pending wording');
 
 // check:keys defaults must be the live proof keys, never stale/empty.

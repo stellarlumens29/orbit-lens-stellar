@@ -1,9 +1,9 @@
-# Orbit Lens — YouTube + DoraHacks pack (v15 uploaded + DoraHacks updated 28 Dec 2026)
+# Orbit Lens — YouTube + DoraHacks pack (v16 demo current; v15 superseded/deleted)
 
-Prepared 28 Dec 2026 for the v15 judge-path demo
+Prepared 28 Dec 2026 for the judge-path demo; current public cut is v16
 (`orbit-lens-demo-v15-judge-path-20261228.mp4`, 60s, 1920×1080, 24fps,
 score 90/100: visual 90, motion 89, VO 92, demo proof 92, technical 90).
-Uploaded on stellar ACC 28 Dec 2026: https://youtu.be/95CmLMSA_fw
+Current demo v16 uploaded on stellar ACC: https://youtu.be/9x4sND7yZzg
 (thumbnail v5 set, DoraHacks build 56747 video link updated to match).
 Thumbnail: `public/assets/orbit-thumbnail-v5.png` (1280×720, Muse
 Image 2, official Stellar symbol composited unmodified inside the
@@ -51,5 +51,5 @@ Orbit Lens is the evidence-and-policy layer for agent payments on Stellar. Obser
 ## Upload checklist (done 28 Dec 2026)
 - [x] stellar ACC exact: upload v15 + set thumbnail v5 + title/description above
 - [x] stellar ACC exact: replace DoraHacks video link (build 56747 updated)
-- [x] Verified live: https://youtu.be/95CmLMSA_fw
+- [x] Verified live: https://youtu.be/9x4sND7yZzg
 - [ ] Never claim external payer or traction that is self-traffic; payment-bound v3 is live, settlement-forced is not

@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node test/audit-regressions.mjs && node test/judge-path.mjs && node scripts/check-supply-chain.mjs",
+    "test": "node test/run.mjs && node test/client-worker-hardening.mjs && node test/audit-regressions.mjs && node test/judge-path.mjs && node test/bound-enforcement.mjs && node scripts/check-links.mjs --offline && node scripts/check-supply-chain.mjs",
     "settle": "node scripts/settle.mjs",
     "usdc": "node scripts/usdc-testnet.mjs",
     "usdc-mainnet": "node scripts/usdc-mainnet-settle.mjs",
@@ -32,7 +32,8 @@
     "test:hardening": "node test/client-worker-hardening.mjs",
     "check:supply": "node scripts/check-supply-chain.mjs",
     "sbom": "node scripts/generate-sbom.mjs",
-    "check:keys": "node scripts/key-separation-check.mjs"
+    "check:keys": "node scripts/key-separation-check.mjs",
+    "check:links": "node scripts/check-links.mjs"
   },
   "type": "module",
   "version": "1.0.0",

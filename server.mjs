@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluate, receiptHash, validatePolicyPatch } from './src/policy.js';
 import { verifyAndSettle, facilitatorReady } from './src/facilitator.js';
+import { parseBoundHeaders } from './src/bound.js';
 import { classifyOp, aggregate } from './src/classify.js';
 import { classifyEvidence } from './src/evidence.js';
 import { evaluateClassifier } from './src/evaluate.js';
@@ -449,7 +450,14 @@ async function handle(req, res) {
     if (!facilitatorReady()) {
       return send(res, 503, { error: 'facilitator not configured; run npm run settle first' });
     }
+    const boundHeaders = parseBoundHeaders((n) => req.headers[n] ?? null);
+    if (boundHeaders?.error) return send(res, 400, { error: boundHeaders.error, code: 'bound_malformed' });
     const outcome = await verifyAndSettle(signature, terms.accepts[0], {
+      bound: {
+        required: process.env.ORBIT_REQUIRE_BOUND === '1',
+        ...(boundHeaders || {}),
+        ...(process.env.ORBIT_GUARD_CONTRACT ? { contractId: process.env.ORBIT_GUARD_CONTRACT } : {}),
+      },
       queue: settleQueue,
       hasReplay: (fp) => store.hasReplay(fp),
       markReplay: (fp) => store.markReplay(fp), // persisted before settle; throws = fail closed

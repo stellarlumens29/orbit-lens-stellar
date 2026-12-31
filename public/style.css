@@ -424,3 +424,10 @@ code{overflow-wrap:anywhere}
   .topbar{padding:11px 13px;gap:12px}
   .brandText strong{font-size:18px}
 }
+.proofStrip{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:0 0 18px}
+.proofStrip a{display:block;padding:14px 16px;border:1px solid rgba(94,234,160,.45);border-radius:14px;background:rgba(10,18,28,.88);color:var(--text);text-decoration:none}
+.proofStrip a:hover{border-color:var(--green)}
+.proofStrip b{display:block;font-size:15px}
+.proofStrip span{display:block;color:#c7d2e0;font-size:13px;margin-top:3px}
+@media (max-width:820px){.proofStrip{grid-template-columns:1fr 1fr}}
+@media (max-width:480px){.proofStrip{grid-template-columns:1fr}}

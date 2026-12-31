@@ -25,6 +25,7 @@ import {
   emptyGuardState, normalizeGuardState, guardRate, guardReserve, guardRelease, guardCommit,
   fingerprintMaterial, canonicalJson,
 } from './guard.js';
+import { validateBoundRecord, parseBoundHeaders, fetchBoundRecord } from './bound.js';
 
 const NETWORK = 'stellar:pubnet';
 const RPC = 'https://mainnet.sorobanrpc.com';
@@ -51,7 +52,7 @@ const SECURITY = {
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, OPTIONS',
-  'access-control-allow-headers': 'content-type, payment-signature',
+  'access-control-allow-headers': 'content-type, payment-signature, x-orbit-bound-nonce, x-orbit-bound-agent, x-orbit-bound-intent-hash',
   'access-control-expose-headers': 'payment-required, payment-response, x-request-id',
 };
 
@@ -98,7 +99,7 @@ function terms(resourceUrl) {
   };
 }
 
-const HONEST_SCOPE = 'authorize records policy decisions on mainnet; it does not itself move USDC or bind a transfer. Enforcement proof is testnet multisig. External users claimed: none yet.';
+const HONEST_SCOPE = 'authorize_bound records exact terms on mainnet; this endpoint re-reads the bound record and refuses settle on missing/mismatch when bound headers are sent or ORBIT_REQUIRE_BOUND=1. Contract does not itself move USDC. External users claimed: none yet.';
 
 // x402 discovery manifest (/.well-known/x402). Machine terms first:
 // price, asset, payTo, facilitator, and the honest scope.
@@ -649,6 +650,40 @@ export default {
       await release();
       return json(402, { error: 'facilitator verify failed: '
         + sanitizeReason(verified?.invalidReason, 'invalid payment'), code: 'verify_failed' });
+    }
+
+    // Payment-bound enforcement (same decision logic as src/bound.js):
+    // required when ORBIT_REQUIRE_BOUND=1, or opted into by bound
+    // headers. Re-read authorize_bound from chain; missing/mismatched
+    // record refuses settle BEFORE the replay burn, so the agent can
+    // authorize first and retry the same signed payment.
+    const boundHeaders = parseBoundHeaders((n) => request.headers.get(n));
+    if (boundHeaders?.error) { await release(); return json(400, { error: boundHeaders.error, code: 'bound_malformed' }); }
+    if (env.ORBIT_REQUIRE_BOUND === '1' || boundHeaders) {
+      const payer = /^[GC][A-Z2-7]{55}$/.test(String(verified.payer || '')) ? verified.payer : null;
+      if (!payer) { await release(); return json(402, { error: 'bound check failed: payer unknown', code: 'bound_payer_unknown' }); }
+      if (boundHeaders?.agent && boundHeaders.agent !== payer) {
+        await release(); return json(402, { error: 'bound agent does not match payment payer', code: 'bound_agent_mismatch' });
+      }
+      if (!boundHeaders || boundHeaders.nonce === undefined) {
+        await release(); return json(402, { error: 'bound record required: send x-orbit-bound-nonce', code: 'bound_missing' });
+      }
+      let fetched;
+      try {
+        fetched = await fetchBoundRecord({
+          rpcUrl: RPC, contractId: GUARD_CONTRACT, agent: payer,
+          nonce: boundHeaders.nonce,
+          networkPassphrase: 'Public Global Stellar Network ; September 2015',
+        });
+      } catch {
+        await release(); return json(503, { error: 'bound record unreadable, refusing to settle', code: 'bound_unreadable' });
+      }
+      const check = validateBoundRecord(fetched?.record ?? null, {
+        payee: requirements.payTo, amount: requirements.amount,
+        asset: requirements.asset, intentHash: boundHeaders.intentHash ?? null,
+        latestLedger: fetched?.latestLedger,
+      });
+      if (!check.ok) { await release(); return json(402, { error: check.error, code: check.code }); }
     }
 
     // Burn before settle (persisted): a landed transfer must never be

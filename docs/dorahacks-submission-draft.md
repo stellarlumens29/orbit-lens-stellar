@@ -95,7 +95,7 @@ public/paid-endpoint-proof.json).
 
 ## Links
 - Live demo: https://stellarlumens29.github.io/orbit-lens-stellar/
-- Demo video: https://youtu.be/95CmLMSA_fw
+- Demo video: https://youtu.be/9x4sND7yZzg
 - Repo (public, MIT): https://github.com/stellarlumens29/orbit-lens-stellar
 - Integrate: docs/INTEGRATION.md (paid endpoint live; discovery live since 27 Dec 2026 worker redeploy) · API: docs/API.md · Pricing model: GET /api/pricing (self-hosted)
 - Run: npm ci && npm start  ->  http://localhost:4177

@@ -1188,7 +1188,7 @@ const post = (base, p, bodyObj, headers = {}) => fetch(base + p, {
   assert.ok(norm(indexHtml).includes('No external users are claimed yet'));
   assert.ok(readme2.indexOf('Traction, honestly') < readme2.indexOf('## Proof it runs on Stellar'));
   assert.ok(dossier.indexOf('Verify in 60 seconds') < dossier.indexOf('Verify deeper in 5 minutes'));
-  assert.ok(readme2.includes('https://youtu.be/95CmLMSA_fw'));
+  assert.ok(readme2.includes('https://youtu.be/9x4sND7yZzg'));
 }
 
 // Classifier + indexer stats honesty: denominators, intervals and
